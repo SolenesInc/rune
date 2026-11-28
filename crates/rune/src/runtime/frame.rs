@@ -61,7 +61,7 @@ impl RuntimeCore {
     /// Losing focus is also `keys_lost`.
     pub fn window_focus(&mut self, focused: bool) {
         // Every focus gain, even one a hide without blur left unreported.
-        if focused { self.keys_lost = false; }
+        if focused && std::mem::replace(&mut self.keys_lost, false) && self.focus_handler().is_some() { self.queue.push(Action::FocusReturned); }
         if self.window_focused != Some(focused) {
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }

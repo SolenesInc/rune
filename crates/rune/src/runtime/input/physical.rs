@@ -217,6 +217,32 @@ impl RuntimeCore {
         merge(&mut self.pending, tx);
         changed
     }
+    /// Focus reaching an element inside the window, or the window coming back with it: its
+    /// `on_focus` runs.
+    pub(super) fn physical_focus_gained(&mut self) -> bool {
+        if self.focus_handler().is_none() { return false; }
+        let mut tx = self.transaction();
+        let changed = self.focus_focused(&mut tx);
+        self.latch_requests(&mut tx);
+        merge(&mut self.pending, tx);
+        changed
+    }
+    /// The focused element's `on_focus`. A commit focuses an element its tree mounts before the
+    /// scene holds it, so this looks in the tree alone.
+    pub(crate) fn focus_handler(&self) -> Option<crate::el::PressFn> {
+        let path = self.focus.path()?;
+        (0..self.nodes.len())
+            .find(|&i| self.nodes[i].path == path && !self.subtree_exiting(i))
+            .and_then(|i| self.nodes[i].focus.focus.clone())
+    }
+    /// Runs the focused element's `on_focus`; whether it had one.
+    pub(super) fn focus_focused(&mut self, tx: &mut Tx) -> bool {
+        let Some(handler) = self.focus_handler() else { return false };
+        let mut one = self.transaction();
+        handler(self.app.states(), &mut one);
+        merge(tx, one);
+        true
+    }
     /// Runs the `on_blur` of the focused element a rebuild removed.
     pub(super) fn blur_unmounted(&mut self, blur: crate::el::PressFn) -> bool {
         let mut tx = self.transaction();

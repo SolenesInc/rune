@@ -58,6 +58,8 @@ pub(crate) struct FocusSpec {
     pub key: Option<InputKeyFn>,
     /// `El::on_blur`.
     pub blur: Option<PressFn>,
+    /// `El::on_focus`.
+    pub focus: Option<PressFn>,
 }
 
 impl crate::cold::Empty for FocusSpec {
@@ -86,6 +88,7 @@ impl crate::cold::Empty for FocusSpec {
         key_up: None,
         key: None,
         blur: None,
+        focus: None,
     };
 }
 
@@ -197,6 +200,15 @@ impl El {
     /// with the window. It runs in the input that moved focus, so it needs no later frame.
     pub fn on_blur<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.cold_mut().focus.blur = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+        self
+    }
+    /// Focus reached this element, as an input's `focus` event: by Tab, a press, `Tx::focus`, a
+    /// rebuild that moved focus to it, or the window coming back with it focused. It pairs with
+    /// [`El::on_blur`], so state that follows the focused element is set here and cleared there.
+    /// It runs in the input or commit that moved focus, so it needs no later frame. While the
+    /// window is away, focus that moves here waits for the window to come back.
+    pub fn on_focus<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        self.cold_mut().focus.focus = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
         self
     }
     /// The window's default button, which Return presses (AppKit's `keyEquivalent = "\r"`).

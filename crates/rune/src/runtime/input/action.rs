@@ -5,6 +5,8 @@ use crate::time::Instant;
 
 pub(super) enum Action {
     WindowFocus(bool),
+    /// The window came back after it lost the keys: the focused element's `on_focus` runs again.
+    FocusReturned,
     Physical(crate::PhysicalInput, Option<physical_dispatch::Fallback>),
     FocusControl(String),
     /// The pointer entered a `focus_highlight` row (`Some`) or left every such row.
@@ -164,6 +166,7 @@ pub(super) fn action_path(action: &Action) -> Option<&str> {
 fn handler_name(action: &Action) -> &'static str {
     live_only_handler(action).unwrap_or(match action {
         Action::Physical(..) => "on_key",
+        Action::FocusReturned => "on_focus",
         Action::FocusControl(_) | Action::HoverFocus(_) | Action::Focus(..) | Action::Blur => "a focus change",
         Action::Dismiss(_) => "a modal's dismiss",
         Action::AtBottom(..) => "on_at_bottom",
@@ -322,6 +325,7 @@ impl RuntimeCore {
                 f(self.app.states(), focused, &mut one);
                 true
             }
+            Action::FocusReturned => self.focus_focused(&mut one),
             Action::Physical(event, fallback) => {
                 // The window lost key focus (an internal focus move also notifies handlers).
                 if matches!(event, crate::PhysicalInput::FocusLost) { self.held = physical_dispatch::Activation::Up; }

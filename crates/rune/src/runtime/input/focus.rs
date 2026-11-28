@@ -372,6 +372,9 @@ impl RuntimeCore {
             let (mark, at) = (self.nodes[mark].path.clone(), self.nodes[at].path.clone());
             self.focus.remember_scope(mark, at);
         }
+        if moved && !self.keys_lost {
+            changed |= self.physical_focus_gained();
+        }
         self.sync_side_focus();
         // A hover group keyboard focus enters or leaves hovers or rests now (`El::hover_group`).
         if self.nodes.iter().any(|n| n.vis_flags.hover_group()) {
