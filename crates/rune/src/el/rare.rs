@@ -67,6 +67,8 @@ pub(crate) struct ElCold {
     pub(crate) animated_changes: bool,
     /// `El::ime_option_as_alt` / `El::ime_option_as_alt_mode`.
     pub(crate) option_as_alt: OptionAsAlt,
+    /// `El::ime_cursor_at`.
+    pub(crate) ime_at: Option<crate::live::Live<[f32; 4]>>,
     /// `El::window_resize` edge, read when `ElFlags` holds the resize tag.
     pub(crate) window_resize: Option<crate::ResizeEdge>,
     pub(crate) transition: Option<Box<Transition>>,
@@ -157,6 +159,7 @@ impl Empty for ElCold {
         lead: None,
         animated_changes: false,
         option_as_alt: OptionAsAlt::None,
+        ime_at: None,
         window_resize: None,
         transition: None,
         transition_motion: None,

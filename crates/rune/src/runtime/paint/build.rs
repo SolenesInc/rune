@@ -581,7 +581,8 @@ impl RuntimeCore {
                     self.edit.ime_option_as_alt = crate::OptionAsAlt::None;
                 }
             } else if n.ime_cursor && self.ime_area.is_none() && self.allowed(i) && !self.subtree_exiting(i) {
-                self.ime_area = Some(app_ime::area(r, s));
+                let caret = n.ime_at.as_ref().map_or(r, |at| app_ime::within(r, at.get(), s));
+                self.ime_area = Some(app_ime::area(caret, s));
                 self.edit.ime_option_as_alt = n.ime_option_as_alt;
             }
             let paint_visible = if in_cache {

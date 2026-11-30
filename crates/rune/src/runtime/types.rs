@@ -212,6 +212,8 @@ pub(crate) struct Node {
     pub(super) ime_cursor: bool,
     /// `El::ime_option_as_alt` / `El::ime_option_as_alt_mode`.
     pub(super) ime_option_as_alt: crate::OptionAsAlt,
+    /// `El::ime_cursor_at`.
+    pub(super) ime_at: Option<crate::live::Live<[f32; 4]>>,
     /// Participates in its parent's normal flow (`position != Absolute && display != None`).
     pub(super) in_flow: bool,
     /// Exiting in-flow child whose main-axis slot is collapsing analytically (`hold_layout`).
@@ -298,6 +300,7 @@ impl Node {
             window_drag: crate::el::WindowDrag::None,
             ime_cursor: false,
             ime_option_as_alt: crate::OptionAsAlt::None,
+            ime_at: None,
             in_flow: old.in_flow,
             collapsing: false,
             moved_stub: true,

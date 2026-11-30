@@ -824,6 +824,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
     let time_scale = el_r.cold.time_scale;
     let row_or_column = el_r.cold.row_or_column;
     let option_as_alt = el_r.cold.option_as_alt;
+    let ime_at = el_r.cold.ime_at.clone();
     let window_drag = el_r.window_drag_mode();
     let virtual_list = el_r.cold.virtual_estimate.is_some();
     let virtual_items = el_r.cold.virtual_items.is_some();
@@ -877,6 +878,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
         window_drag,
         ime_cursor: flags.has(ElFlags::IME_CURSOR),
         ime_option_as_alt: option_as_alt,
+        ime_at,
         in_flow,
         collapsing: false,
         moved_stub: false,
