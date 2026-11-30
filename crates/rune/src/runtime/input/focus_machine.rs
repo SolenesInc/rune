@@ -359,6 +359,8 @@ pub(crate) struct KeyboardState {
     /// This commit's focus is a `Tx::return_focus` hand-back, which a modal opening in it
     /// doesn't take as where focus was.
     focus_returned: bool,
+    /// The path a `Tx::focus` moved focus to this commit, which the frame then scrolls into view.
+    pub(in crate::runtime) focus_asked_reveal: Option<String>,
     /// Whether the most recently dispatched key press was consumed by a Rune handler or editor.
     last_key_consumed: bool,
 }
@@ -387,6 +389,7 @@ impl KeyboardState {
             focus_request: None,
             focus_owed: None,
             focus_returned: false,
+            focus_asked_reveal: None,
             last_key_consumed: false,
             unmounted_focused: Vec::new(),
             synced_inputs: rustc_hash::FxHashMap::default(),

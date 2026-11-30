@@ -22,6 +22,33 @@ impl focus_machine::KeyboardState {
 }
 
 impl RuntimeCore {
+    /// What showing the focused node at `path` scrolls: the control that draws its ring, the
+    /// outermost one inside the node's own viewport, with the ring's reach; then each viewport
+    /// around that in the one around it, as far out as they go.
+    pub(in crate::runtime) fn focus_reveals(&self, path: &str) -> Vec<crate::runtime::ScrollReveal> {
+        use crate::runtime::ScrollReveal;
+        let nodes = &self.tree.nodes;
+        let Some(i) = nodes.iter().position(|n| n.path == path) else {
+            return vec![ScrollReveal::into_view(None, path.to_owned())];
+        };
+        let viewport = self.viewport_of(i);
+        let own = nodes[i].focus.ring.map(|ring| (i, ring));
+        let (owner, ring) = std::iter::successors(nodes[i].parent, |&p| nodes[p].parent)
+            .take_while(|&p| Some(p) != viewport)
+            .filter(|&p| nodes[p].focus.within)
+            .filter_map(|p| nodes[p].focus.ring.map(|ring| (p, ring)))
+            .last()
+            .or(own)
+            .map_or((i, None), |(p, ring)| (p, Some(ring)));
+        let reach = ring.filter(|_| !nodes[owner].focus.ring_off).map_or(0.0, |r| (r.width + r.offset).max(0.0));
+        let shown = |through: Option<String>| ScrollReveal { reach, through, ..ScrollReveal::into_view(None, nodes[owner].path.clone()) };
+        std::iter::once(shown(None))
+            .chain(std::iter::successors(viewport, |&v| self.viewport_of(v))
+                .skip(1)
+                .map(|v| shown(Some(nodes[v].path.clone()))))
+            .collect()
+    }
+
     #[inline]
     pub(crate) fn active_modal(&self) -> Option<usize> {
         self.kbd.active_modal()

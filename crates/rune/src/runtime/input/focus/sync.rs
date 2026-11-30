@@ -125,6 +125,10 @@ impl RuntimeCore {
         let keep_entry = explicit.is_none() && next.as_deref() == self.kbd.focus.path();
         let keyboard = explicit.map_or_else(|| self.kbd.focus.keyboard(), |(_, _, ring, _)| *ring);
         self.kbd.set_focus_returned(matches!(explicit, Some((_, _, _, crate::el::FocusAsk::Return))));
+        let reveals_caret = |p: &str| nodes.iter().find(|n| n.path == p).and_then(|n| n.input.as_ref()).is_some_and(|i| i.reveal_caret_on_focus);
+        if let Some((p, ..)) = explicit && !self.kbd.focus.is(p) && !reveals_caret(p) {
+            self.kbd.focus_asked_reveal = Some(p.clone());
+        }
         if asked.is_none() && let Some(owed) = waits { self.kbd.focus_owed = Some(owed); }
         let old_path = self.kbd.focus.owned();
         let moved = old_path.as_deref() != next.as_deref();

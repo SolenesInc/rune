@@ -50,7 +50,7 @@ impl RuntimeCore {
         let reveal_caret = self.tree.nodes[target].input.as_ref().is_some_and(|i| i.reveal_caret_on_focus);
         self.set_focus(app, Some(path.clone()), true);
         if !reveal_caret {
-            tx.cold_mut().scroll_to.push(crate::runtime::ScrollReveal::into_view(None, path));
+            tx.cold_mut().scroll_to.extend(self.focus_reveals(&path));
         }
         true
     }
@@ -112,7 +112,7 @@ impl RuntimeCore {
             let reveal_caret = self.tree.nodes[target].input.as_ref().is_some_and(|i| i.reveal_caret_on_focus);
             self.set_focus(app, Some(path.clone()), true);
             if !reveal_caret {
-                tx.cold_mut().scroll_to.push(crate::runtime::ScrollReveal::into_view(None, path));
+                tx.cold_mut().scroll_to.extend(self.focus_reveals(&path));
             }
             self.edit.enter_links(&self.tree.nodes[target], ev.mods.shift);
             return true;
@@ -187,7 +187,7 @@ impl RuntimeCore {
                     let action = follows.then(|| n.handlers.on_press.clone()).flatten();
                     let path = n.path.clone();
                     self.set_focus(app, Some(path.clone()), true);
-                    tx.cold_mut().scroll_to.push(crate::runtime::ScrollReveal::into_view(None, path));
+                    tx.cold_mut().scroll_to.extend(self.focus_reveals(&path));
                     if let Some(f) = action { f(app.states(), tx); }
                     return true;
                 }

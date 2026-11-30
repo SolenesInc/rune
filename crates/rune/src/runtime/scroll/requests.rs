@@ -344,6 +344,10 @@ impl RuntimeCore {
     /// Resolve stops, reveals and destinations against the tree from the update that requested them.
     pub(in crate::runtime) fn finish_scroll_requests(&mut self, app: &mut dyn AppDriver, tx: &mut Tx, follow: bool) {
         let snaps = tx.commit.snaps();
+        if let Some(path) = self.kbd.focus_asked_reveal.take() {
+            let reveals = self.focus_reveals(&path);
+            tx.cold_mut().scroll_to.splice(0..0, reveals);
+        }
         let Some(cold) = tx.cold.as_deref_mut().filter(|cold| cold.scrolls()) else {
             // No request: only the caret to follow, if that.
             if follow {

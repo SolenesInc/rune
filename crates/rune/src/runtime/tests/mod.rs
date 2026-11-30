@@ -13,6 +13,7 @@ mod edit;
 mod enter_in_instant;
 mod event_markers;
 mod find_key;
+mod focus_reveal;
 mod fold_glide;
 mod glyph_replay;
 mod group_member;
