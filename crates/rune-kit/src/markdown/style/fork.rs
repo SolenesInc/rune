@@ -89,6 +89,17 @@ impl MarkdownStyle {
         self
     }
 
+    /// The widest a top-level paragraph, heading, list or quote runs, centered in the column,
+    /// as a web page's `max-width` and `margin-inline: auto` on those blocks keep a reading
+    /// measure while tables, code, diagrams and rules take the whole column and a picture
+    /// narrower than the column sits centered (none by default). A top-level list or quote
+    /// starts where the measure starts and runs to the column's end: its lines, code and
+    /// diagrams keep the measure, and its pictures and tables run on to the column's end.
+    pub fn prose_measure(mut self, points: f32) -> Self {
+        self.prose_measure = (points.is_finite() && points > 0.0).then_some(points);
+        self
+    }
+
     pub(in crate::markdown) fn para_font(&self, lists: u32) -> TextStyle {
         if lists > 0 { self.item_font() } else { self.body }
     }

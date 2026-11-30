@@ -50,6 +50,8 @@ pub struct MarkdownStyle {
     /// Inline code chip's room above and below the mono font's ascent and descent (`None`:
     /// upstream's chip).
     pub(super) inline_code_pad_y: Option<f32>,
+    /// The widest a top-level prose block runs (see [`MarkdownStyle::prose_measure`]).
+    pub(super) prose_measure: Option<f32>,
     pub(super) code_block: TextStyle,
     /// Code blocks' text where the highlighter leaves it (the body text colour by default).
     pub(super) code_text: Option<Color>,
@@ -226,6 +228,7 @@ impl MarkdownStyle {
             inline_code_size: None,
             table_text: None,
             inline_code_pad_y: None,
+            prose_measure: None,
             code_block: TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono },
             code_text: None,
             plain_code_text: None,
@@ -798,6 +801,7 @@ impl std::hash::Hash for MarkdownStyle {
             inline_code_size,
             table_text,
             inline_code_pad_y,
+            prose_measure,
             code_block,
             code_text,
             plain_code_text,
@@ -868,7 +872,7 @@ impl std::hash::Hash for MarkdownStyle {
         } = *self;
         (text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule).hash(state);
         (list_font, list_marker, heading_text).hash(state);
-        (f32_bits(line), heading_margins_collapse, list_marker_gap.map(f32_bits), inline_code_size.map(f32_bits), table_text, inline_code_pad_y.map(f32_bits)).hash(state);
+        (f32_bits(line), heading_margins_collapse, list_marker_gap.map(f32_bits), inline_code_size.map(f32_bits), table_text, inline_code_pad_y.map(f32_bits), prose_measure.map(f32_bits)).hash(state);
         (body, headings, heading_color, code_block, (code_text, plain_code_text, inline_code_text, strong_color), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text, quote.italic).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], code_block_radius, list_indent, list_gap, strong_weight, table_min_column]

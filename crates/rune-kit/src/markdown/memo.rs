@@ -336,8 +336,8 @@ fn hash_align(a: Align, h: &mut impl Hasher) {
 }
 
 fn hash_flow(f: Flow, h: &mut impl Hasher) {
-    let Flow { lists, ink, inset, cols, lead, italic, struck } = f;
-    (lists, ink, inset.to_bits(), cols, italic, struck).hash(h);
+    let Flow { lists, ink, inset, cols, lead, italic, struck, measure } = f;
+    (lists, ink, inset.to_bits(), cols, italic, struck, measure.map(f32::to_bits)).hash(h);
     match lead {
         None => 0u8.hash(h),
         Some((cols, lead, before)) => {

@@ -85,6 +85,9 @@ pub(super) struct Flow {
     pub(super) italic: bool,
     /// Whether their text is struck through, as a finished task's may be.
     pub(super) struck: bool,
+    /// The widest their lines run when they sit in a top-level list or quote held to a
+    /// [`MarkdownStyle::prose_measure`]: the measure less the indents and rules since its start.
+    pub(super) measure: Option<f32>,
 }
 
 /// A list item's marker as copying writes it.

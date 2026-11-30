@@ -2,6 +2,7 @@
 //! leaf block dispatch.
 
 use super::super::*;
+use super::fork::Place;
 use super::{Flow, Lead, Renderer, collapsed, collapsed_bottom, collapsed_top, rendered_keys};
 
 enum RenderFrame<'a> {
@@ -19,7 +20,7 @@ enum RenderFrame<'a> {
         after_heading: bool,
         last_dir: Option<rune::Direction>,
         col: El,
-        pending: Option<(String, f32, bool, bool, Option<rune::Direction>)>,
+        pending: Option<(String, f32, bool, bool, Option<rune::Direction>, Place)>,
     },
     Quote {
         quote_block: &'a Block,
@@ -97,7 +98,7 @@ impl Renderer {
                 let q = self.s.quote;
                 let saved = self.flow.get();
                 let first_task = self.next_task.get();
-                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, ..saved });
+                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, measure: saved.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..saved });
                 self.run_frames(
                     vec![
                         RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task },
@@ -167,11 +168,13 @@ impl Renderer {
             match top_frame {
                 RenderFrame::Blocks { blocks, pre, maps, names, top_level, in_item, open_tail, allow_memo, idx, prev_mb, after_heading, last_dir, col: cur_col, pending } => {
                     if let Some(child_el) = ret.take() {
-                        let (key, top, prose, cap_prose, own) = pending.take().unwrap();
+                        let (key, top, prose, cap_prose, own, place) = pending.take().unwrap();
+                        self.leave(place);
+                        let dir = prose.then(|| own.or(*last_dir)).flatten();
                         let drawn = if prose { bidi::directed(child_el, own.or(*last_dir)) } else { child_el };
                         let drawn = cap_prose_width(drawn, self.s.prose_width.filter(|_| cap_prose), self.s.prose_center);
                         if own.is_some() { *last_dir = own; }
-                        *cur_col = std::mem::replace(cur_col, el()).child(drawn.key(key).mt(top));
+                        *cur_col = std::mem::replace(cur_col, el()).child(self.place(place, drawn, dir, key, top));
                         continue;
                     }
                     let mut descended = false;
@@ -213,6 +216,7 @@ impl Renderer {
                         let child_open_tail = *open_tail && i + 1 == blocks_slice.len();
                         let is_deep_tail = matches!((b, map), (Block::Para(_), BlockMap::DeepTail { .. }));
                         let can_memo_here = *allow_memo && !child_open_tail && !(self.streaming && is_deep_tail);
+                        let place = self.enter_measure(b, *top_level);
                         if can_memo_here {
                             let (src_at, src_n) = (self.next_source.get(), pb.map_or_else(|| memo::source_count(b), |p| p.src_n as usize));
                             let (task_at, task_n) = (self.next_task.get(), pb.map_or_else(|| memo::task_count(b), |p| p.task_n as usize));
@@ -227,8 +231,9 @@ impl Renderer {
                                     debug_assert_eq!(self.next_source.get(), src_at + src_n);
                                     debug_assert_eq!(self.next_task.get(), task_at + task_n);
                                     let drawn = if prose { bidi::directed(child_el, dir) } else { child_el };
-                                    cap_prose_width(drawn, self.s.prose_width.filter(|_| cap_prose), self.s.prose_center).key(key_c).mt(top)
+                                    self.place(place, cap_prose_width(drawn, self.s.prose_width.filter(|_| cap_prose), self.s.prose_center), dir, key_c, top)
                                 });
+                                self.leave(place);
                                 self.next_source.set(src_at + src_n);
                                 self.next_task.set(task_at + task_n);
                                 if own.is_some() { *last_dir = own; }
@@ -239,19 +244,19 @@ impl Renderer {
                         let am = *allow_memo;
                         match b {
                             Block::Quote(inner) => {
-                                *pending = Some((key, top, prose, cap_prose, own));
+                                *pending = Some((key, top, prose, cap_prose, own, place));
                                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
                                 let q = self.s.quote;
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
-                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, ..saved });
+                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, measure: saved.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..saved });
                                 stack.push(RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task });
                                 stack.push(RenderFrame::Blocks { blocks: inner, pre: pb.map(|p| &*p.inner), maps: inner_maps, names: rendered_keys(inner.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
                                 descended = true;
                                 break;
                             }
                             Block::List { start, items } => {
-                                *pending = Some((key, top, prose, cap_prose, own));
+                                *pending = Some((key, top, prose, cap_prose, own, place));
                                 let item_maps = match map { BlockMap::List(m) => m.as_slice(), _ => &[][..] };
                                 let saved = self.flow.get();
                                 let indent = match self.s.list_nested {
@@ -265,10 +270,11 @@ impl Renderer {
                             }
                             _ => {
                                 let child_el = self.leaf_block(b, pb, map, *top_level);
+                                self.leave(place);
                                 let drawn = if prose { bidi::directed(child_el, dir) } else { child_el };
                                 let drawn = cap_prose_width(drawn, self.s.prose_width.filter(|_| cap_prose), self.s.prose_center);
                                 if own.is_some() { *last_dir = own; }
-                                *cur_col = std::mem::replace(cur_col, el()).child(drawn.key(key).mt(top));
+                                *cur_col = std::mem::replace(cur_col, el()).child(self.place(place, drawn, dir, key, top));
                             }
                         }
                     }
@@ -339,7 +345,7 @@ impl Renderer {
                         let st = *start;
                         if is_deep_tail {
                             self.flow.set(Flow { lists: sf.lists + 1, inset: sf.inset + ind, cols: sf.cols, lead: None, ..sf });
-                            self.item_done(None);
+                            self.enter_item(None, ind);
                             *pending_item = Some((k, gap_mt, None, true));
                             stack.push(RenderFrame::Blocks { blocks: item, pre: ipre.map(|p| &*p.inner), maps: imap, names: rendered_keys(item.len(), &[]), top_level: false, in_item: true, open_tail: item_open_tail, allow_memo: false, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
                         } else {
@@ -355,7 +361,7 @@ impl Renderer {
                                 ind
                             };
                             self.flow.set(Flow { lists: sf.lists + 1, inset: sf.inset + item_inset, cols: sf.cols + lead.width(), lead: Some((sf.cols, lead, if k == 0 && sf.lists == 0 { 2 } else { 1 })), ..sf });
-                            self.item_done(task);
+                            self.enter_item(task, item_inset);
                             if task.is_none() && am && !item_open_tail {
                                 let (src_at, src_n) = (self.next_source.get(), ipre.map_or_else(|| item.iter().map(memo::source_count).sum::<usize>(), |p| p.src_n as usize));
                                 let (task_at, task_n) = (self.next_task.get(), ipre.map_or_else(|| item.iter().map(memo::task_count).sum::<usize>(), |p| p.task_n as usize));
@@ -474,10 +480,10 @@ impl Renderer {
         // measure where a block is capped by it (top-level under `prose_center`, or inside a
         // top-level quote or list, which `prose_width` always caps).
         let cap_w = s.prose_width.filter(|_| s.prose_center || !top_level);
-        let eff_w = match (s.text_width, cap_w) {
+        let eff_w = self.measured_width(match (s.text_width, cap_w) {
             (Some(w), Some(pw)) => Some(w.min(pw)),
             (w, pw) => w.or(pw),
-        };
+        });
         if let (Block::Para(inl), BlockMap::DeepTail { lines, map: tail_map }) = (b, map) {
             return self.deep_tail(inl, *lines, tail_map);
         }
