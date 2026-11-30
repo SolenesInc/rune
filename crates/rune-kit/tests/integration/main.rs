@@ -1,3 +1,4 @@
+mod badge_accent_ink;
 mod button_label;
 mod closure_builders;
 mod collapsible;

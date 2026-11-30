@@ -175,6 +175,7 @@ impl Kit {
             text_faint: faint,
             text_inverse: bg,
             text_contrast: bg,
+            text_on_accent: bg,
             text_accent: accent,
             icon_base: fg,
             icon_muted: muted,

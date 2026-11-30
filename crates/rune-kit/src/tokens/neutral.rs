@@ -47,6 +47,7 @@ impl Kit {
             text_faint: t.text_secondary.alpha(0.8),
             text_inverse: t.card,
             text_contrast: t.card,
+            text_on_accent: t.card,
             text_accent: accent,
             icon_base: t.text,
             icon_muted: t.text_secondary,
