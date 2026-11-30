@@ -26,7 +26,7 @@ impl RuntimeCore {
     }
 
     /// The open modal closes on an outside press and passes that press through.
-    fn modal_presses_through(&self) -> bool {
+    pub(in crate::runtime) fn modal_presses_through(&self) -> bool {
         self.active_modal()
             .and_then(|i| self.tree.nodes.get(i)?.handlers.modal.as_ref())
             .is_some_and(|m| m.outside && m.dismiss.is_some() && m.press_through)
