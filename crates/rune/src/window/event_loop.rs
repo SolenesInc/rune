@@ -26,6 +26,15 @@ fn event_loop_error(error: winit::error::EventLoopError) -> String {
     format!("event loop: {error}")
 }
 
+/// winit ends a running loop with `ExitFailure` when it can no longer talk to the display server:
+/// on Wayland, a flush or read on a connection the compositor closed, as WSLg's did when it crashed.
+fn run_error(error: winit::error::EventLoopError) -> String {
+    match error {
+        winit::error::EventLoopError::ExitFailure(code) => format!("run: the connection to the display server failed (winit exit code {code})"),
+        error => format!("run: {error}"),
+    }
+}
+
 /// Whether this process can reach the window server. Over ssh to a Mac no one is logged in to,
 /// AppKit starts but never finishes launching, so the app would wait forever.
 #[cfg(target_os = "macos")]
@@ -94,7 +103,7 @@ fn run_configured(factory: Factory, args: Args, accessory: bool) -> Result<(), S
     crate::render::discard_prewarm();
     crate::clipboard::shutdown(); // Also cover an event-loop error before `exiting`.
     crate::platform::ready_signal::clear();
-    result.map_err(|error| format!("run: {error}"))
+    result.map_err(run_error)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -119,4 +128,10 @@ impl Windows {
 fn an_event_loop_that_cant_start_is_an_error_naming_the_event_loop() {
     let error = event_loop_error(winit::error::EventLoopError::RecreationAttempt);
     assert!(error.starts_with("event loop: ") && error.contains("recreated"), "{error}");
+}
+
+#[test]
+fn a_loop_that_loses_the_display_server_is_an_error_naming_it() {
+    let error = run_error(winit::error::EventLoopError::ExitFailure(1));
+    assert!(error.starts_with("run: ") && error.contains("display server") && error.contains("exit code 1"), "{error}");
 }
