@@ -23,6 +23,8 @@ pub struct Span {
     /// font's ascent and descent; `None` keeps upstream's height.
     pub bg_pad_y: Option<f32>,
     pub underline: Option<Color>,
+    /// Draws the underline in dashes, as a CSS `1px dashed` border does.
+    pub underline_dashed: bool,
     /// The family's italic face, or a synthetic oblique when it has none.
     pub italic: bool,
 }
@@ -101,6 +103,14 @@ impl Span {
 
     pub fn underline(mut self, color: Color) -> Span {
         self.underline = Some(color);
+        self
+    }
+
+    /// An underline in `color` drawn as a CSS `1px dashed` border draws: dashes and gaps three
+    /// times the line's width, starting and ending on a dash.
+    pub fn underline_dashed(mut self, color: Color) -> Span {
+        self.underline = Some(color);
+        self.underline_dashed = true;
         self
     }
 }
@@ -575,6 +585,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             }
             if s.underline.is_some() {
                 m.underline = s.underline;
+                m.underline_dashed = s.underline_dashed;
             }
             m.italic |= s.italic;
         }
@@ -589,6 +600,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
                 && last.bg_pad == m.bg_pad
                 && last.bg_pad_y == m.bg_pad_y
                 && last.underline == m.underline
+                && last.underline_dashed == m.underline_dashed
                 && last.italic == m.italic
             {
                 last.end = m.end;

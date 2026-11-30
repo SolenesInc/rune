@@ -386,7 +386,7 @@ pub(super) fn text_html(spec: &TextSpec) -> String {
             if let Some(z) = s.size { write!(style, "font-size:{};", px(z)).ok(); }
             if let Some(c) = s.color { write!(style, "color:{};", color(c)).ok(); }
             if let Some(c) = s.bg { write!(style, "background:{};border-radius:3px;padding:0 {};", color(c), px(s.bg_pad)).ok(); }
-            if let Some(c) = s.underline { write!(style, "text-decoration:underline {};", color(c)).ok(); }
+            if let Some(c) = s.underline { write!(style, "text-decoration:underline {}{};", if s.underline_dashed { "dashed " } else { "" }, color(c)).ok(); }
             if s.italic { style.push_str("font-style:italic;"); }
         }
         if style.is_empty() {

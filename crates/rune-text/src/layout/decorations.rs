@@ -149,7 +149,14 @@ impl TextSystem {
                     let y = (origin[1] + m.baseline + 2.0 * scale).round();
                     let end = *line_end.get_or_insert_with(|| super::underline::line_end(&line));
                     let (l, r) = super::underline::underline_edges_with_end(end, origin[0], gr.offset(), gr.offset() + w);
-                    out.push(D::new(Deco { rect: [l, y, r - l, scale.max(1.0)], color: uc, radius: 0.0 }, None, 0));
+                    let h = scale.max(1.0);
+                    if s.underline_dashed {
+                        for (x, w) in dashes(l, r, h) {
+                            out.push(D::new(Deco { rect: [x, y, w, h], color: uc, radius: 0.0 }, None, 0));
+                        }
+                    } else {
+                        out.push(D::new(Deco { rect: [l, y, r - l, h], color: uc, radius: 0.0 }, None, 0));
+                    }
                 }
             }
         }
@@ -714,6 +721,21 @@ fn take_deco_ring_visits() -> usize { VISITS.with(|v| v[0].replace(0)) }
 fn take_strike_visits() -> (usize, usize) { VISITS.with(|v| (v[1].replace(0), v[2].replace(0))) }
 #[cfg(test)]
 fn take_highlight_run_visits() -> usize { VISITS.with(|v| v[3].replace(0)) }
+
+/// The dashes of a `width` line from `l` to `r` (device px) as `(x, width)`, as a browser draws a
+/// `dashed` border: dashes three widths long with gaps near that, stretched so the line starts
+/// and ends on a dash, each on whole pixels.
+fn dashes(l: f32, r: f32, width: f32) -> impl Iterator<Item = (f32, f32)> {
+    let dash = 3.0 * width;
+    let room = r - l;
+    let n = (((room + dash) / (2.0 * dash)).floor() as usize).max(1);
+    let gap = if n > 1 { (room - n as f32 * dash) / (n - 1) as f32 } else { 0.0 };
+    (0..n).map(move |i| {
+        let x0 = (l + i as f32 * (dash + gap)).round();
+        let x1 = (l + i as f32 * (dash + gap) + dash).min(r).round();
+        (x0, x1 - x0)
+    })
+}
 
 #[cfg(test)]
 #[path = "decorations_tests.rs"]

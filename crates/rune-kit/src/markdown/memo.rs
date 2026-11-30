@@ -327,8 +327,8 @@ impl Renderer {
 
 /// Compiler-checked destructuring of every [`Span`] field.
 fn hash_span(sp: &Span, h: &mut impl Hasher) {
-    let Span { start, end, weight, mono, size, color, bg, bg_pad, bg_pad_y, underline, italic } = *sp;
-    (start, end, weight.map(f32::to_bits), mono, size.map(f32::to_bits), color, bg, bg_pad.to_bits(), bg_pad_y.map(f32::to_bits), underline, italic).hash(h);
+    let Span { start, end, weight, mono, size, color, bg, bg_pad, bg_pad_y, underline, underline_dashed, italic } = *sp;
+    (start, end, weight.map(f32::to_bits), mono, size.map(f32::to_bits), color, bg, bg_pad.to_bits(), bg_pad_y.map(f32::to_bits), underline, underline_dashed, italic).hash(h);
 }
 
 fn hash_align(a: Align, h: &mut impl Hasher) {

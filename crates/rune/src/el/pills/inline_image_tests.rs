@@ -28,6 +28,7 @@ fn span_struct_literal_remains_unchanged_and_compatible() {
         bg_pad: 0.0,
         bg_pad_y: None,
         underline: None,
+        underline_dashed: false,
         italic: true,
     };
     assert_eq!((s.start, s.end, s.italic), (0, 4, true));
