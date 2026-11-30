@@ -5,7 +5,7 @@ use rune_kit::{Kit, Menu, MenuItem, MenuLabel, root};
 
 fn view(_: &(), _: &mut Cx<()>) -> El {
     let mut k = Kit::neutral(true);
-    k.standard_menu_label = Some(MenuLabel { font: k.ty.text_small, ink: k.c.text_muted });
+    k.standard_menu_label = Some(MenuLabel { font: k.ty.text_small, ink: k.c.text_muted, focused_ink: k.c.text_strong });
     let mut layer = Vec::new();
     let body = Menu::new("snooze")
         .trigger(text("Snooze"))

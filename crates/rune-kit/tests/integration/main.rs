@@ -29,6 +29,7 @@ mod kit_metrics;
 mod kit_motion;
 mod list_keyboard;
 mod menu_description;
+mod menu_focused_ink;
 mod menu_look;
 mod menu_open;
 mod menu_quiet_text;

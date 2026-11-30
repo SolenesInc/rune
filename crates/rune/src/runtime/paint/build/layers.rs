@@ -155,9 +155,7 @@ impl RuntimeCore {
             let i = self.paint.layer_paint_order.get(index).copied().unwrap_or(index);
             let n = &self.tree.nodes[i];
             let inherited_group = n.parent.map_or(0.0, |p| self.paint.inh_scratch[p].group);
-            self.paint.inh_scratch[i].group = if n.vis.tracks_hover_paint() || n.vis_flags.hover_group() {
-                self.scene.get(n.id, P_HOVER).unwrap_or(0.0).clamp(0.0, 1.0)
-            } else { inherited_group };
+            self.paint.inh_scratch[i].group = self.group_level(i).unwrap_or(inherited_group);
             let Some(parent) = n.parent.filter(|&p| self.tree.nodes[p].vis_flags.blend() == crate::render::Blend::PlusLighter) else { continue };
             let Some(p) = self.scene.presented(n.id) else { continue };
             let mut opacity = p.opacity * n.vis.layer_opacity;

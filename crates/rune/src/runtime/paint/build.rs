@@ -237,12 +237,9 @@ impl RuntimeCore {
             own *= g_now;
             let group_hidden = pcold.group_hidden || g_now < g_hov;
             let base_opacity = (own * pinh.opacity).clamp(0.0, 1.0);
-            let hover_owner = n.vis.tracks_hover_paint() || n.vis_flags.hover_group();
-            let group = if hover_owner {
-                self.scene.get(n.id, P_HOVER).unwrap_or(0.0).clamp(0.0, 1.0)
-            } else {
-                pinh.group
-            };
+            let own_group = self.group_level(i);
+            let hover_owner = own_group.is_some();
+            let group = own_group.unwrap_or(pinh.group);
             let (pressed, press_to) = match n.vis.cold.get().and_then(|c| c.press_color) {
                 Some(c) => (self.scene.get(n.id, P_PRESS).unwrap_or(0.0).clamp(0.0, 1.0), Some(c)),
                 None => (pcold.pressed, pcold.press_to),

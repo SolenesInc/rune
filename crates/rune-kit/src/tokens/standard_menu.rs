@@ -17,9 +17,10 @@ pub struct StandardMenu {
 
 /// How a standard menu draws its items' labels when a kit sets one in
 /// [`crate::Kit::standard_menu_label`]: an app whose menus list choices in a quieter face than the
-/// kit's.
+/// kit's. `focused_ink` is the label's ink on the row the keys or pointer reach.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuLabel {
     pub font: TextStyle,
     pub ink: Color,
+    pub focused_ink: Color,
 }
