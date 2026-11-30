@@ -93,6 +93,7 @@ mod script_links;
 mod script_t0;
 mod script_text_selection;
 mod scroll_anchor;
+mod scroll_by;
 mod scroll_edge_fade;
 mod scroll_room;
 mod scroll_to;

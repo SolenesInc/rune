@@ -1,5 +1,6 @@
-//! `Tx`'s scroll requests: revealing a row, moving a viewport to its end, a page or an
-//! offset, and holding an element where it shows.
+//! `Tx`'s scroll requests: revealing a row, moving a viewport to its end, by a page, points
+//! or a fraction of itself, to an offset or the next of a set of elements, and holding an
+//! element where it shows.
 //!
 //! None of them follows the change's motion ([`Tx::motion`], [`Tx::motion_curve`]): a glide
 //! runs on `tok::motion::GLIDE`, or on the spring [`Tx::scroll_to_with`] takes, and every other
@@ -91,11 +92,32 @@ impl Tx {
     /// again. An app routes the page keys itself with it, e.g. from a composer's
     /// `on_input_key` to the message list.
     pub fn scroll_page(&mut self, key: impl Into<String>, pages: i32) {
-        self.cold_mut().scroll_pages.push((key.into(), pages, crate::ScrollSource::Programmatic));
+        self.cold_mut().scroll_pages.push((key.into(), crate::runtime::ScrollStep::Pages(pages), crate::ScrollSource::Programmatic));
     }
     #[doc(hidden)]
     pub fn scroll_bar_page(&mut self, key: impl Into<String>, pages: i32) {
-        self.cold_mut().scroll_pages.push((key.into(), pages, crate::ScrollSource::Direct));
+        self.cold_mut().scroll_pages.push((key.into(), crate::runtime::ScrollStep::Pages(pages), crate::ScrollSource::Direct));
+    }
+    /// Move the vertical scroll viewport keyed `key` (or the one containing it) `dy` points
+    /// from where it stands, down for positive, as a reader's line step does. Instant and
+    /// clamped to its ends; any momentum or glide stops, and a `stick_bottom` viewport that
+    /// lands on its end follows it again.
+    pub fn scroll_by(&mut self, key: impl Into<String>, dy: f32) {
+        self.cold_mut().scroll_pages.push((key.into(), crate::runtime::ScrollStep::Points(dy), crate::ScrollSource::Programmatic));
+    }
+    /// [`Tx::scroll_by`] `pages` of the viewport's whole height: 0.5 and -0.5 step half a
+    /// viewport down and up.
+    pub fn scroll_fraction(&mut self, key: impl Into<String>, pages: f32) {
+        self.cold_mut().scroll_pages.push((key.into(), crate::runtime::ScrollStep::Viewports(pages), crate::ScrollSource::Programmatic));
+    }
+    /// Move the vertical scroll viewport keyed `viewport` (or the one containing it) to the
+    /// nearest laid-out element of `keys` below its top (`forward`) or above it, landing that
+    /// element's top `margin` points below the viewport's top, as a reader's next and previous
+    /// heading do. An element already there doesn't count, so repeated requests step on; with
+    /// none past it, the viewport stays. Keys that aren't laid out, such as unmounted virtual
+    /// rows, are skipped. Instant and clamped as [`Tx::scroll_by`] is.
+    pub fn scroll_adjacent_key(&mut self, viewport: impl Into<String>, keys: Vec<String>, forward: bool, margin: f32) {
+        self.cold_mut().scroll_pages.push((viewport.into(), crate::runtime::ScrollStep::AdjacentKey { keys, forward, margin }, crate::ScrollSource::Programmatic));
     }
     /// Move the horizontal scroll viewport keyed `key` (or the nearest one containing it) so it
     /// shows its content from `x` points in, clamped to its ends: 0 is the start, as a carousel's

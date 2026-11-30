@@ -167,7 +167,8 @@ use paint::shape::push_shape;
 use paint::soft_edges::{in_fade, inherit_fade};
 
 pub(crate) use scroll::offset::{ScrollAnchor, ScrollRequest};
-pub(crate) use scroll::reveal::ScrollReveal;#[doc(hidden)]
+pub(crate) use scroll::reveal::ScrollReveal;
+pub(crate) use scroll::bottom::ScrollStep;#[doc(hidden)]
 pub use commit::path::{child_path, path_segment};
 #[doc(hidden)]
 pub use scroll::watch::scroll_watch_state;

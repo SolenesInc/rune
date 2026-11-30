@@ -10,6 +10,22 @@ pub(in crate::runtime) const GLIDE_REACH: f64 = 2.0;
 const AT_BOTTOM: f64 = 1.0;
 /// Slack starts closing once its stack has stopped growing for this long (seconds).
 const SLACK_WAIT: f64 = 0.12;
+/// A key within this many points of the viewport's top counts as passed (`Tx::scroll_adjacent_key`).
+const PAST_KEY: f64 = 2.0;
+
+/// How a relative scroll request moves its viewport.
+#[derive(Clone, Debug)]
+pub(crate) enum ScrollStep {
+    /// Pages of 90% of the viewport's height (`Tx::scroll_page`).
+    Pages(i32),
+    /// Whole viewport heights (`Tx::scroll_fraction`).
+    Viewports(f32),
+    /// Points (`Tx::scroll_by`).
+    Points(f32),
+    /// To the nearest of `keys` past the viewport's top, landing it `margin` points below it
+    /// (`Tx::scroll_adjacent_key`).
+    AdjacentKey { keys: Vec<String>, forward: bool, margin: f32 },
+}
 
 /// Room a pinned viewport gains at its bottom (a composer shrinking under it), held under its
 /// growth stack's last row instead of carrying the rows down. Rows growing in fill it first;
@@ -223,13 +239,30 @@ impl RuntimeCore {
         }
     }
 
-    /// `Tx::scroll_page`: each viewport moves by its requested pages.
-    pub(in crate::runtime) fn scroll_pages(&mut self, app: &mut dyn AppDriver, requests: Vec<(String, i32, crate::ScrollSource)>) {
+    /// `Tx::scroll_page`, `Tx::scroll_by`, `Tx::scroll_fraction` and `Tx::scroll_adjacent_key`:
+    /// each viewport steps from where it stands.
+    pub(in crate::runtime) fn scroll_pages(&mut self, app: &mut dyn AppDriver, requests: Vec<(String, ScrollStep, crate::ScrollSource)>) {
         // This frame's commit may have changed the content: measure the extent first.
         self.step_scroll(0.0);
-        for (key, pages, source) in requests {
+        for (key, step, source) in requests {
             let Some(i) = self.scroll_viewport(&key) else { continue };
-            self.page_to_with(i, source, |offset, _, page| offset + page * f64::from(pages));
+            let (view_top, view_h) = (self.tree.nodes[i].target[1], f64::from(self.tree.nodes[i].local.h));
+            let tops: Vec<f64> = match &step {
+                ScrollStep::AdjacentKey { keys, margin, .. } => keys.iter()
+                    .filter_map(|k| self.tree.nodes.iter().enumerate().find(|&(j, n)| n.named(k) && !self.subtree_exiting(j)))
+                    .map(|(_, n)| f64::from(n.target[1] - view_top - margin))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.page_to_with(i, source, |offset, _, page| match step {
+                ScrollStep::Pages(pages) => offset + page * f64::from(pages),
+                ScrollStep::Viewports(viewports) => offset + view_h * f64::from(viewports),
+                ScrollStep::Points(dy) => offset + f64::from(dy),
+                ScrollStep::AdjacentKey { forward: true, .. } =>
+                    tops.iter().copied().filter(|&top| top > offset + PAST_KEY).reduce(f64::min).unwrap_or(offset),
+                ScrollStep::AdjacentKey { forward: false, .. } =>
+                    tops.iter().copied().filter(|&top| top < offset - PAST_KEY).reduce(f64::max).unwrap_or(offset),
+            });
         }
         if self.virtual_window_changed() {
             self.commit_virtual_scroll(app, &Tx::default());

@@ -22,7 +22,7 @@ pub(crate) struct TxCold {
     /// Scroll viewports to send to their bottom: (key, animated).
     pub(crate) scroll_bottom: Vec<(String, bool)>,
     /// Scroll viewports to page: (key, pages).
-    pub(crate) scroll_pages: Vec<(String, i32, crate::ScrollSource)>,
+    pub(crate) scroll_pages: Vec<(String, crate::runtime::ScrollStep, crate::ScrollSource)>,
     /// Scroll viewports to move to offsets (`Tx::scroll_to` and kin).
     pub(crate) scroll_offsets: Vec<crate::runtime::ScrollRequest>,
     /// Scroll viewports to halt where they stand (`Tx::stop_scroll`).
