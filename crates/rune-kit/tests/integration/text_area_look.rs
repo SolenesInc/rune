@@ -4,8 +4,6 @@ use rune::{Color, Cx, El, Env, Runtime, TextEdit, TextStyle};
 use rune_kit::{Kit, TextArea, root};
 
 const INK: Color = Color { r: 0.2, g: 0.6, b: 0.4, a: 1.0 };
-/// The kind `params[1]` gives a painted glyph.
-const GLYPH: f32 = 2.0;
 
 fn view(edit: &TextEdit, _: &mut Cx<TextEdit>) -> El {
     let k = Kit::neutral(true);
@@ -28,7 +26,7 @@ fn an_area_takes_its_own_type_padding_and_placeholder_ink() {
         .iter()
         .filter(|p| {
             let (x, y) = (p.rect[0] + p.rect[2] / 2.0, p.rect[1] + p.rect[3] / 2.0);
-            p.params[1] == GLYPH && x >= editor[0] && y >= editor[1] && x < editor[0] + editor[2] && y < editor[1] + editor[3]
+            p.params[1] == rune::render::KIND_GLYPH && x >= editor[0] && y >= editor[1] && x < editor[0] + editor[2] && y < editor[1] + editor[3]
         })
         .map(|p| p.fill)
         .collect();

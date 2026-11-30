@@ -4,8 +4,6 @@ use rune::{Color, Cx, El, Env, Runtime, TextEdit};
 use rune_kit::{Kit, TextArea, TextInput, root};
 
 const INK: Color = Color { r: 0.2, g: 0.6, b: 0.4, a: 1.0 };
-/// The kind `params[1]` gives a painted glyph.
-const GLYPH: f32 = 2.0;
 
 fn view(inked: &bool, _: &mut Cx<bool>) -> El {
     let k = Kit::neutral(true);
@@ -21,7 +19,7 @@ fn faded_and_glyph_fills(inked: bool) -> (Vec<f32>, Vec<[f32; 4]>) {
     let mut rt = Runtime::new(inked, view, (400.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let faded = rt.elements().iter().map(|e| e.layer_opacity).filter(|o| *o < 1.0).collect();
-    let fills = rt.instances.iter().filter(|p| p.params[1] == GLYPH).map(|p| p.fill).collect();
+    let fills = rt.instances.iter().filter(|p| p.params[1] == rune::render::KIND_GLYPH).map(|p| p.fill).collect();
     (faded, fills)
 }
 
