@@ -34,6 +34,7 @@ pub(super) enum Fence {
     Diff(bool),
     /// A mermaid fence; whether its closing fence has arrived.
     Mermaid(bool),
+    FrontMatter,
 }
 
 /// An emphasis, strong, strike or link run that has started and not yet ended.
@@ -254,7 +255,7 @@ impl Builder {
                 let (lang, closed) = match fence {
                     Fence::Plain(lang, closed) => (lang, closed),
                     Fence::Mermaid(closed) => (Some("mermaid".into()), closed),
-                    Fence::Diff(_) => unreachable!(),
+                    Fence::Diff(_) | Fence::FrontMatter => unreachable!(),
                 };
                 let coloured = if closed || line_ended { code.len() } else { code.rfind('\n').unwrap_or(0) };
                 self.sources.push(Source { lang, len: code.len(), coloured, open: !closed });
@@ -407,6 +408,7 @@ fn code_block(text: String, fence: &Fence) -> Block {
         Fence::Plain(..) => Block::Code(text),
         Fence::Diff(_) => Block::Diff(text),
         Fence::Mermaid(_) => Block::Mermaid(text),
+        Fence::FrontMatter => Block::FrontMatter(text),
     }
 }
 

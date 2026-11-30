@@ -56,6 +56,8 @@ pub(super) struct Renderer {
     pub(super) diff_frame: Option<DiffFrameFn>,
     /// `Markdown::quote_frame`.
     pub(super) quote_frame: Option<QuoteWire>,
+    /// `Markdown::front_matter_frame`.
+    pub(super) front_matter_frame: Option<FrontMatterWire>,
     /// `Markdown::link_favicon`.
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
     /// `Markdown::emoji`.
@@ -156,6 +158,7 @@ pub(super) fn margins(b: &Block, s: &MarkdownStyle) -> (f32, f32) {
         Block::Code { .. } | Block::Diff(_) | Block::Mermaid(_) => (s.code_margin[0], s.code_margin[1]),
         Block::List { .. } => (s.block_margin[0][0], s.block_margin[0][1]),
         Block::Quote(_) | Block::Alert(..) => (s.block_margin[1][0], s.block_margin[1][1]),
+        Block::FrontMatter(_) => (0.0, 16.0),
         Block::Rule => (s.block_margin[2][0], s.block_margin[2][1]),
         Block::Table(_) => (s.table_margin[0], s.table_margin[1]),
         Block::Image { .. } => (s.image_margin[0], s.image_margin[1]),

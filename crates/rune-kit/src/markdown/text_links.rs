@@ -29,7 +29,7 @@ pub(super) fn link_blocks(blocks: &mut [Block], f: &FindLinks) {
                 Block::List { items, .. } => stack.extend(items.iter_mut().map(Vec::as_mut_slice)),
                 Block::Quote(inner) | Block::Alert(_, inner) => stack.push(inner),
                 Block::Table(table) => table.head.iter_mut().chain(table.rows.iter_mut().flatten()).for_each(|inl| link_inline(inl, f)),
-                Block::Code(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+                Block::Code(_) | Block::FrontMatter(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
             }
         }
     }

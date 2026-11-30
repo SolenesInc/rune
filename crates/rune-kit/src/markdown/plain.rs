@@ -181,7 +181,7 @@ fn plain_iter(
                         let rows: Vec<String> = std::iter::once(row(&t.head)).chain(t.rows.iter().map(|r| row(r))).collect();
                         out.push(Piece { breaks: [1, 1], text: rows.join("\n") });
                     }
-                    (Block::Image { .. } | Block::Rule, _) => {}
+                    (Block::Image { .. } | Block::Rule | Block::FrontMatter(_), _) => {}
                 }
             }
             PlainFrame::List { start, items, item_maps, idx, cols, lists } => {

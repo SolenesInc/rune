@@ -247,6 +247,7 @@ pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> R
                         (Block::Diff(src), map_opt) => { flags |= HAS_DIFF; let open = matches!(map_opt, Some(BlockMap::Diff { open: true, .. })); (4u8, open, src).hash(&mut h); }
                         (Block::Mermaid(src), _) => { flags |= HAS_MERMAID; src_n = 1; (5u8, src).hash(&mut h); }
                         (Block::Rule, _) => 6u8.hash(&mut h),
+                        (Block::FrontMatter(yaml), _) => (12u8, yaml).hash(&mut h),
                         (Block::Image { src, alt, title }, _) => { flags |= HAS_IMAGE; (7u8, src, alt, title).hash(&mut h); }
                         (Block::Table(t), _) => {
                             if t.open { flags |= HAS_OPEN_TABLE; }
@@ -306,7 +307,7 @@ fn compute_base(r: &Renderer) -> (u64, u64) {
         highlighter: _, sources: _, next_source: _, next_diff: _, tasks: _, next_task: _, on_task: _,
         #[cfg(feature = "mermaid")]
         diagram_frame: _,
-        code_frame: _, diff_frame: _, quote_frame: _, images: _, on_image: _,
+        code_frame: _, diff_frame: _, quote_frame: _, front_matter_frame: _, images: _, on_image: _,
         #[cfg(feature = "mermaid")]
         diagram_source_frame: _,
         missing_image: _,
@@ -468,6 +469,7 @@ impl Renderer {
                     (Block::Diff(src), map_opt) => { if !self.can_memo_flags(HAS_DIFF) { return false; } let open = matches!(map_opt, Some(BlockMap::Diff { open: true, .. })); (4u8, open, src).hash(h); }
                     (Block::Mermaid(src), _) => { if !self.can_memo_flags(HAS_MERMAID) { return false; } (5u8, src).hash(h); }
                     (Block::Rule, _) => 6u8.hash(h),
+                    (Block::FrontMatter(yaml), _) => (12u8, yaml).hash(h),
                     (Block::Image { src, alt, title }, _) => { if !self.can_memo_flags(HAS_IMAGE) { return false; } (7u8, src, alt, title).hash(h); }
                     (Block::Quote(inner) | Block::Alert(_, inner), map_opt) => {
                         if !self.can_memo_flags(HAS_QUOTE) { return false; }
@@ -505,6 +507,7 @@ impl Renderer {
         &self, b: &Block, pre: Option<&PreBlock>, map: &BlockMap, key: &str, top: f32,
         dir: Option<rune::Direction>, cap_prose: bool, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
     ) -> Option<(u64, u64)> {
+        if matches!(b, Block::FrontMatter(_)) && self.front_matter_frame.is_some() { return None; }
         let srcs = self.sources.get(src_at..src_at + src_n)?;
         if srcs.iter().any(|s| s.open) { return None; }
         let tasks = self.tasks.get(task_at..task_at + task_n)?;

@@ -215,7 +215,7 @@ impl Renderer {
                         if *top_level { self.current_block_key.replace(key.clone().into()); }
                         if i > 0 { self.flow.set(Flow { lead: None, ..self.flow.get() }); }
                         let own = dirs.of(b);
-                        let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule);
+                        let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule | Block::FrontMatter(_));
                         // With centred prose, every top-level block but a table is capped and
                         // centred; a table sizes and centres itself (see `style::prose_center`).
                         let cap_prose = *top_level
@@ -611,6 +611,13 @@ impl Renderer {
                 bidi::directed(self.table(t, pre.and_then(|p| p.table.as_deref()), head_maps, row_maps, top_level), bidi::table_dir(t))
             }
             Block::Image { src, alt, title } => self.image(src, alt, title),
+            Block::FrontMatter(yaml) => {
+                let block = text(yaml.as_str()).font(s.code_block).color(s.muted).role("note").label("Front matter").w_full();
+                match &self.front_matter_frame {
+                    Some(f) => f(block, yaml),
+                    None => block,
+                }
+            }
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
             Block::Rule => el().w_full().h(s.line).fill(s.rule),
             Block::List { .. } | Block::Quote(_) | Block::Alert(..) => unreachable!(),

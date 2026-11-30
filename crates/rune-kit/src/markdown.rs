@@ -67,7 +67,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd};
 use rune::{Align, Color, Cursor, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, Tx, col, el, icon, rich, row, text};
 
 use crate::Kit;
@@ -162,6 +162,9 @@ pub enum Block {
     /// A GFM alert: a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`,
     /// `[!WARNING]` or `[!CAUTION]`, which it does not show.
     Alert(Alert, Vec<Block>),
+    /// YAML front matter: the lines between a `---` that opens the document and the `---` or
+    /// `...` that closes it.
+    FrontMatter(String),
     Rule,
     /// A GFM table.
     Table(Table),
@@ -246,6 +249,7 @@ pub(super) struct CodeWire {
     pub(super) wrap_default: bool,
 }
 type QuoteWire = Rc<dyn Fn(El, &QuoteFrame<'_>) -> El>;
+type FrontMatterWire = Rc<dyn Fn(El, &str) -> El>;
 
 /// A block quote [`Markdown::quote_frame`] is wrapping.
 #[non_exhaustive]
@@ -367,6 +371,7 @@ pub struct Markdown {
     diff_frame: Option<DiffFrameFn>,
     code_wrap: Option<CodeWrapFn>,
     quote_frame: Option<QuoteWire>,
+    front_matter_frame: Option<FrontMatterWire>,
     link_favicon: Option<link_icon::FaviconWire>,
     emoji: Option<emoji::EmojiWire>,
     images: Option<image::ImageWire>,
@@ -387,7 +392,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -684,6 +689,13 @@ impl Markdown {
         self
     }
 
+    /// Draws `f(block, yaml)` in place of the document's front matter, which by default shows as
+    /// its YAML in muted monospace, so an app can lay out its fields.
+    pub fn front_matter_frame(mut self, f: impl Fn(El, &str) -> El + 'static) -> Self {
+        self.front_matter_frame = Some(Rc::new(f));
+        self
+    }
+
     /// Colours code blocks with `f` instead of the built-in highlighter: it gets a fence's language
     /// as written (its info string's first word; `None` for an indented block or a bare fence)
     /// and the code, and returns byte ranges of the code with a token kind, which the style's
@@ -737,6 +749,7 @@ impl Markdown {
             && self.diff_frame.is_none()
             && self.code_wrap.is_none()
             && self.quote_frame.is_none()
+            && self.front_matter_frame.is_none()
             && self.link_favicon.is_none()
             && self.emoji.is_none()
             && self.images.is_none()
@@ -809,7 +822,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, flow: Cell::default() };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)
