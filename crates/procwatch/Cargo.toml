@@ -24,5 +24,8 @@ serde_json = { workspace = true }
 [[test]]
 name = "no_allocator"
 
+[[test]]
+name = "dormant_allocator"
+
 [lints]
 workspace = true
