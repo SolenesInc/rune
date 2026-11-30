@@ -155,7 +155,7 @@ pub(super) fn margins(b: &Block, s: &MarkdownStyle) -> (f32, f32) {
         }
         Block::Code { .. } | Block::Diff(_) | Block::Mermaid(_) => (s.code_margin[0], s.code_margin[1]),
         Block::List { .. } => (s.block_margin[0][0], s.block_margin[0][1]),
-        Block::Quote(_) => (s.block_margin[1][0], s.block_margin[1][1]),
+        Block::Quote(_) | Block::Alert(..) => (s.block_margin[1][0], s.block_margin[1][1]),
         Block::Rule => (s.block_margin[2][0], s.block_margin[2][1]),
         Block::Table(_) => (s.table_margin[0], s.table_margin[1]),
         Block::Image { .. } => (s.image_margin[0], s.image_margin[1]),

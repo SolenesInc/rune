@@ -114,7 +114,7 @@ enum SkipMode {
 /// [`parse_doc_with`], and what the source ends inside.
 pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
     let mut b = Builder::new(how);
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM;
     #[cfg(feature = "math")]
     let (parse_src, mut math) = math::Math::prepare(src, opts);
     #[cfg(not(feature = "math"))]
@@ -252,11 +252,18 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                     };
                     b.code = Some((String::new(), fence, SpanMap::default()));
                 }
-                Tag::BlockQuote(_) => {
+                Tag::BlockQuote(kind) => {
                     b.flush_inline();
                     if b.depth() + 2 <= MAX_ELEMENT_DEPTH && b.layout_fits(2) {
+                        let alert = kind.map(|k| match k {
+                            BlockQuoteKind::Note => Alert::Note,
+                            BlockQuoteKind::Tip => Alert::Tip,
+                            BlockQuoteKind::Important => Alert::Important,
+                            BlockQuoteKind::Warning => Alert::Warning,
+                            BlockQuoteKind::Caution => Alert::Caution,
+                        });
                         b.quote_slots.push(QuoteSlot::Nested);
-                        b.stack.push((Container::Quote, Vec::new(), Vec::new()));
+                        b.stack.push((Container::Quote(alert), Vec::new(), Vec::new()));
                     } else {
                         b.quote_slots.push(QuoteSlot::Merged { stack_len: b.stack.len(), list_slots_len: b.list_slots.len() });
                     }

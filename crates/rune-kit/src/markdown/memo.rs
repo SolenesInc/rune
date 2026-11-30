@@ -134,7 +134,7 @@ pub(super) fn source_count(root: &Block) -> usize {
         match b {
             Block::Code(_) | Block::Mermaid(_) => n += 1,
             Block::List { items, .. } => stack.extend(items.iter().flatten()),
-            Block::Quote(inner) => stack.extend(inner.iter()),
+            Block::Quote(inner) | Block::Alert(_, inner) => stack.extend(inner.iter()),
             _ => {}
         }
     }
@@ -146,7 +146,7 @@ pub(super) fn task_count(root: &Block) -> usize {
     while let Some(b) = stack.pop() {
         match b {
             Block::List { items, .. } => { n += items.len(); stack.extend(items.iter().flatten()); }
-            Block::Quote(inner) => stack.extend(inner.iter()),
+            Block::Quote(inner) | Block::Alert(_, inner) => stack.extend(inner.iter()),
             _ => {}
         }
     }
@@ -168,9 +168,9 @@ fn precompute_row(cells: &[Inline]) -> PreRow {
     PreRow { digest: h.finish128(), flags, links: links.into_boxed_slice() }
 }
 
-pub(super) fn rebuild_quote_meta(inner: Box<[Rc<PreBlock>]>) -> Rc<PreBlock> {
+pub(super) fn rebuild_quote_meta(inner: Box<[Rc<PreBlock>]>, alert: Option<Alert>) -> Rc<PreBlock> {
     let mut h = PairHasher::new();
-    (8u8, inner.len()).hash(&mut h);
+    (8u8, alert, inner.len()).hash(&mut h);
     let (mut flags, mut links, mut src_n, mut task_n) = (HAS_QUOTE, Vec::new(), 0u32, 0u32);
     for cp in &inner {
         cp.digest.hash(&mut h);
@@ -215,7 +215,7 @@ pub(super) fn rebuild_list_meta(start: Option<u64>, items: Box<[PreItem]>) -> Rc
 pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> Rc<PreBlock> {
     enum Step<'a> {
         Enter(&'a Block, Option<&'a BlockMap>),
-        FinishQuote(usize),
+        FinishQuote(usize, Option<Alert>),
         FinishItem(usize),
         FinishList(Option<u64>, usize),
     }
@@ -223,9 +223,9 @@ pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> R
     while let Some(step) = stack.pop() {
         match step {
             Step::Enter(b, map) => match (b, map) {
-                (Block::Quote(inner), map_opt) => {
+                (Block::Quote(inner) | Block::Alert(_, inner), map_opt) => {
                     let inner_maps = match map_opt { Some(BlockMap::Quote(m)) => m.as_slice(), _ => &[][..] };
-                    stack.push(Step::FinishQuote(inner.len()));
+                    stack.push(Step::FinishQuote(inner.len(), b.alert()));
                     for (i, child) in inner.iter().enumerate().rev() { stack.push(Step::Enter(child, inner_maps.get(i))); }
                 }
                 (Block::List { start, items }, map_opt) => {
@@ -266,12 +266,12 @@ pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> R
                             }
                             table = Some(Box::new(PreTable { head, rows: rows.into_boxed_slice() }));
                         }
-                        (Block::Quote(_) | Block::List { .. }, _) => unreachable!(),
+                        (Block::Quote(_) | Block::Alert(..) | Block::List { .. }, _) => unreachable!(),
                     }
                     vals.push(Rc::new(PreBlock { digest: h.finish128(), flags, links: links.into_boxed_slice(), src_n, task_n: 0, items: Box::default(), inner: Box::default(), table }));
                 }
             },
-            Step::FinishQuote(n) => { let inner = vals.split_off(vals.len() - n).into_boxed_slice(); vals.push(rebuild_quote_meta(inner)); }
+            Step::FinishQuote(n, alert) => { let inner = vals.split_off(vals.len() - n).into_boxed_slice(); vals.push(rebuild_quote_meta(inner, alert)); }
             Step::FinishItem(n) => { let children = vals.split_off(vals.len() - n).into_boxed_slice(); items_stack.push(rebuild_item_meta(children)); }
             Step::FinishList(start, n) => { let items = items_stack.split_off(items_stack.len() - n).into_boxed_slice(); vals.push(rebuild_list_meta(start, items)); }
         }
@@ -469,10 +469,10 @@ impl Renderer {
                     (Block::Mermaid(src), _) => { if !self.can_memo_flags(HAS_MERMAID) { return false; } (5u8, src).hash(h); }
                     (Block::Rule, _) => 6u8.hash(h),
                     (Block::Image { src, alt, title }, _) => { if !self.can_memo_flags(HAS_IMAGE) { return false; } (7u8, src, alt, title).hash(h); }
-                    (Block::Quote(inner), map_opt) => {
+                    (Block::Quote(inner) | Block::Alert(_, inner), map_opt) => {
                         if !self.can_memo_flags(HAS_QUOTE) { return false; }
                         let inner_maps = match map_opt { Some(BlockMap::Quote(m)) => m.as_slice(), _ => &[][..] };
-                        (8u8, inner.len()).hash(h);
+                        (8u8, b.alert(), inner.len()).hash(h);
                         for (i, c) in inner.iter().enumerate().rev() { stack.push(Step::Block(c, inner_maps.get(i))); }
                     }
                     (Block::List { start, items }, map_opt) => {

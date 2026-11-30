@@ -221,7 +221,7 @@ fn replace_eof_deep_tail_meta(base_meta: &Meta, blocks: &[Block], maps: &[BlockM
             Spine::Quote(old_q) => {
                 let mut children: Vec<_> = old_q.inner[..old_q.inner.len() - 1].to_vec();
                 children.push(cur);
-                super::memo::rebuild_quote_meta(children.into_boxed_slice())
+                super::memo::rebuild_quote_meta(children.into_boxed_slice(), None)
             }
             Spine::List(start, old_l, old_it) => {
                 let mut item_children: Vec<_> = old_it.inner[..old_it.inner.len() - 1].to_vec();

@@ -147,7 +147,7 @@ fn plain_iter(
                     (Block::Code(s) | Block::Diff(s) | Block::Mermaid(s), _) => {
                         out.push(Piece { breaks: [2, 2], text: s.trim_end_matches('\n').to_owned() });
                     }
-                    (Block::Quote(inner), map_opt) => {
+                    (Block::Quote(inner) | Block::Alert(_, inner), map_opt) => {
                         if inner.is_empty() {
                             continue;
                         }

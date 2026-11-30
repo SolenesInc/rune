@@ -57,7 +57,7 @@ pub(super) enum QuoteSlot {
 
 pub(super) enum Container {
     Root,
-    Quote,
+    Quote(Option<Alert>),
     List(Option<u64>, Vec<Vec<Block>>, Vec<Vec<BlockMap>>),
     Item(usize),
     Table(Table, Vec<Inline>, Vec<SpanMap>, Vec<Vec<SpanMap>>, Vec<SpanMap>),
@@ -162,7 +162,7 @@ impl Builder {
             let cur: usize = self.stack[1..]
                 .iter()
                 .map(|(c, _, _)| match c {
-                    Container::Quote => 2,
+                    Container::Quote(_) => 2,
                     Container::List(..) => 1,
                     Container::Item(_) => 2,
                     Container::Table(..) => 2,
@@ -331,7 +331,8 @@ impl Builder {
                 }
             }
             Container::List(start, items, item_maps) => self.push(Block::List { start, items }, BlockMap::List(item_maps)),
-            Container::Quote => self.push(Block::Quote(blocks), BlockMap::Quote(maps)),
+            Container::Quote(None) => self.push(Block::Quote(blocks), BlockMap::Quote(maps)),
+            Container::Quote(Some(alert)) => self.push(Block::Alert(alert, blocks), BlockMap::Quote(maps)),
             Container::Table(mut t, cells, head, mut rows, cell_maps) => {
                 if !cells.is_empty() {
                     t.rows.push(cells);

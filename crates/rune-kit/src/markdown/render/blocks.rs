@@ -24,6 +24,7 @@ enum RenderFrame<'a> {
     },
     Quote {
         quote_block: &'a Block,
+        alert: Option<Alert>,
         inner: &'a [Block],
         inner_maps: &'a [BlockMap],
         saved_flow: Flow,
@@ -47,6 +48,16 @@ enum RenderFrame<'a> {
 }
 
 impl Renderer {
+    /// The flow inside a block quote, or inside a GFM alert, which keeps the text's own look
+    /// beside its 3 point bar.
+    fn quoted_flow(&self, outer: Flow, alert: Option<Alert>) -> Flow {
+        let q = self.s.quote;
+        match alert {
+            None => Flow { ink: q.text.or(outer.ink), inset: outer.inset + q.width + q.pad, italic: outer.italic || q.italic, measure: outer.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..outer },
+            Some(_) => Flow { inset: outer.inset + 3.0 + q.pad, measure: outer.measure.map(|m| (m - 3.0 - q.pad).max(0.0)), ..outer },
+        }
+    }
+
     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone
     /// sets the gap under it (CSS's `h2 + p { margin-top: 0 }`). In a list item (`in_item`) the
     /// first paragraph has no margins, a later one 8 above, and a nested list 4 above and below,
@@ -93,15 +104,14 @@ impl Renderer {
         top_level: bool,
     ) -> El {
         match b {
-            Block::Quote(inner) => {
+            Block::Quote(inner) | Block::Alert(_, inner) => {
                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
-                let q = self.s.quote;
                 let saved = self.flow.get();
                 let first_task = self.next_task.get();
-                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, measure: saved.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..saved });
+                self.flow.set(self.quoted_flow(saved, b.alert()));
                 self.run_frames(
                     vec![
-                        RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task },
+                        RenderFrame::Quote { quote_block: b, alert: b.alert(), inner, inner_maps, saved_flow: saved, first_task },
                         RenderFrame::Blocks {
                             blocks: inner,
                             pre: pb.map(|p| &*p.inner),
@@ -243,14 +253,13 @@ impl Renderer {
                         }
                         let am = *allow_memo;
                         match b {
-                            Block::Quote(inner) => {
+                            Block::Quote(inner) | Block::Alert(_, inner) => {
                                 *pending = Some((key, top, prose, cap_prose, own, place));
                                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
-                                let q = self.s.quote;
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
-                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, measure: saved.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..saved });
-                                stack.push(RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task });
+                                self.flow.set(self.quoted_flow(saved, b.alert()));
+                                stack.push(RenderFrame::Quote { quote_block: b, alert: b.alert(), inner, inner_maps, saved_flow: saved, first_task });
                                 stack.push(RenderFrame::Blocks { blocks: inner, pre: pb.map(|p| &*p.inner), maps: inner_maps, names: rendered_keys(inner.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
                                 descended = true;
                                 break;
@@ -284,20 +293,32 @@ impl Renderer {
                     }
                 }
                 RenderFrame::Quote { .. } => {
-                    let Some(RenderFrame::Quote { quote_block, inner, inner_maps, saved_flow, first_task }) = stack.pop() else { unreachable!() };
+                    let Some(RenderFrame::Quote { quote_block, alert, inner, inner_maps, saved_flow, first_task }) = stack.pop() else { unreachable!() };
                     let drawn = ret.take().unwrap();
                     self.flow.set(saved_flow);
                     let q = self.s.quote;
-                    let quote = bidi::directed(
-                        row().role("blockquote").w_full()
+                    let quote = match alert {
+                        None => row().role("blockquote").w_full()
                             .child(el().w(q.width).h_full().radius((q.width / 2.0).min(1.0)).fill(self.s.quote_rule))
                             .child(drawn.shrink().pl(q.pad)),
-                        dirs.of(quote_block),
-                    );
+                        Some(alert) => {
+                            let ink = self.s.alert(alert);
+                            let title = row()
+                                .gap(8.0)
+                                .items_center()
+                                .mb(4.0)
+                                .child(icon(alert_icon::of(alert), 16.0).key("icon").color(ink).a11y_hidden())
+                                .child(text(alert.title()).font(TextStyle { size: 15.0, weight: 600.0, ..self.s.body }).color(ink));
+                            row().role("note").label(alert.title()).w_full()
+                                .child(el().w(3.0).h_full().fill(ink))
+                                .child(col().grow(1.0).shrink().py(8.0).pl(q.pad).child(title).child(drawn))
+                        }
+                    };
+                    let quote = bidi::directed(quote, dirs.of(quote_block));
                     ret = Some(match &self.quote_frame {
                         Some(f) => {
                             let txt = self.plain_text_rc(quote_block, inner, inner_maps, first_task, Flow { lead: None, ..saved_flow }, quote_plain_cache);
-                            f(quote, &QuoteFrame { text: &txt })
+                            f(quote, &QuoteFrame { text: &txt, alert })
                         }
                         None => quote,
                     });
@@ -592,7 +613,7 @@ impl Renderer {
             Block::Image { src, alt, title } => self.image(src, alt, title),
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
             Block::Rule => el().w_full().h(s.line).fill(s.rule),
-            Block::List { .. } | Block::Quote(_) => unreachable!(),
+            Block::List { .. } | Block::Quote(_) | Block::Alert(..) => unreachable!(),
         }
     }
 }
@@ -606,7 +627,7 @@ fn list_container(start: Option<u64>) -> El {
 }
 
 fn is_prose_block(b: &Block) -> bool {
-    matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_))
+    matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_) | Block::Alert(..))
 }
 
 fn cap_prose_width(el: El, width: Option<f32>, center: bool) -> El {

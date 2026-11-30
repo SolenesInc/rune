@@ -6,7 +6,7 @@ use super::{Flow, Renderer};
 /// Whether `b` keeps [`MarkdownStyle::prose_measure`] at the top level: the blocks a reader
 /// reads line by line, not the tables, code, diagrams and pictures that want the room.
 fn measured(b: &Block) -> bool {
-    matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_))
+    matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_) | Block::Alert(..))
 }
 
 /// Whether `b` sits centered in a column that keeps a [`MarkdownStyle::prose_measure`]: the
@@ -19,7 +19,7 @@ fn centered(b: &Block) -> bool {
 /// at the top level, it then starts where the measure starts and runs to the column's end, its
 /// lines held to the measure and its pictures and tables running past it.
 fn holds(b: &Block) -> bool {
-    matches!(b, Block::List { .. } | Block::Quote(_))
+    matches!(b, Block::List { .. } | Block::Quote(_) | Block::Alert(..))
 }
 
 /// Whether `b`, inside a block that [`holds`] others, runs past the measure to the column's end.

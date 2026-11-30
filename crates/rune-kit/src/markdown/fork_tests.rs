@@ -3,6 +3,30 @@
 use super::*;
 use rune::{Cx, Env, Runtime, col};
 
+fn view(src: &String, _: &mut Cx<String>) -> El {
+    col().w_full().child(Markdown::new(src.clone()).build(&Kit::neutral(true)))
+}
+
+fn laid_out(src: &str) -> Runtime<String> {
+    let mut rt = Runtime::new(src.to_owned(), view, (480.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn names<S>(rt: &Runtime<S>, role: &str) -> Vec<String> {
+    fn walk(v: &serde_json::Value, role: &str, out: &mut Vec<String>) {
+        if v.get("role").and_then(|r| r.as_str()) == Some(role) {
+            out.push(v.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_owned());
+        }
+        for c in v.get("children").and_then(|c| c.as_array()).into_iter().flatten() {
+            walk(c, role, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rt.accessibility_json(), role, &mut out);
+    out
+}
+
 #[test]
 fn list_items_and_their_markers_and_deep_headings_take_their_own_font_and_colours() {
     let (marker, deep) = (rune::oklch(0.6, 0.2, 260.0), rune::oklch(0.9, 0.0, 0.0));
@@ -389,4 +413,49 @@ fn smart_punctuation_sets_prose_and_maps_each_piece_to_its_source() {
     assert_eq!((source_of("…"), source_of("“"), source_of("–"), source_of("🎉")), ("...", "\"", "--", ":tada:"));
     let (plain, ..) = parse_doc_with(src, Reading::LINKED);
     assert!(matches!(plain.as_slice(), [Block::Para(p)] if p.text.starts_with("\"Ship it...\"")), "off by default: {plain:?}");
+}
+
+#[test]
+fn a_gfm_alert_parses_to_its_kind_without_its_marker_and_maps_to_source() {
+    let src = "> [!WARNING]\n> Mind the gap.\n\n> [!note]\n> Lower case.\n\n> [!NOPE]\n> A quote.\n";
+    let b = parse(src);
+    assert!(matches!(&b[0], Block::Alert(Alert::Warning, inner) if matches!(&inner[0], Block::Para(p) if p.text == "Mind the gap.")), "{b:?}");
+    assert!(matches!(&b[1], Block::Alert(Alert::Note, _)), "{b:?}");
+    assert!(matches!(&b[2], Block::Quote(inner) if matches!(&inner[0], Block::Para(p) if p.text.starts_with("[!NOPE]"))), "{b:?}");
+    let gap = src.find("gap").unwrap();
+    assert_eq!(find(src, "gap", Case::Insensitive), vec![vec![gap..gap + 3]]);
+}
+
+#[test]
+fn a_gfm_alert_shows_its_title_over_what_it_says() {
+    let rt = laid_out("> [!CAUTION]\n> Hot.\n");
+    assert_eq!(names(&rt, "note"), ["Caution"]);
+    let labels = names(&rt, "label");
+    assert!(labels.iter().any(|l| l == "Caution") && labels.iter().any(|l| l == "Hot."), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("[!CAUTION]")), "{labels:?}");
+}
+
+#[test]
+fn alerts_show_their_icon_before_their_title() {
+    let rt = laid_out("> [!WARNING]\n> Careful.\n\n> [!TIP]\n> Try.\n");
+    let icons: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("icon")).collect();
+    assert_eq!(icons.len(), 2);
+    let elements = rt.elements();
+    let title = elements.iter().find(|e| e.text.as_deref() == Some("Warning")).expect("the title");
+    assert!(icons[0].rect[0] + icons[0].rect[2] <= title.rect[0], "the icon stands before the title");
+    assert_eq!(icons[0].text_color, title.text_color);
+}
+
+#[test]
+fn an_alerts_bar_runs_the_whole_height_of_its_box() {
+    let rt = laid_out("> [!IMPORTANT]\n> One line changes behavior.\n");
+    let elements = rt.elements();
+    let alert = elements.iter().find(|e| e.role == "note").expect("the alert");
+    let title = elements.iter().find(|e| e.text.as_deref() == Some("Important")).expect("the title");
+    let bar = elements
+        .iter()
+        .find(|e| e.rect[2] == 3.0 && e.fill == title.text_color.expect("the title's colour"))
+        .expect("the bar");
+    assert_eq!((bar.rect[1], bar.rect[3]), (alert.rect[1], alert.rect[3]), "the bar spans the padding too");
+    assert!(title.rect[1] >= alert.rect[1] + 8.0, "the title sits inside the padding");
 }
