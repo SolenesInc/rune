@@ -264,13 +264,16 @@ pub struct Drawing {
     /// The fill and border of the card it would draw in, for the viewer's frame.
     pub surface: Color,
     pub surface_border: Color,
+    /// How much smaller than its natural size it draws to fit `style.max_width`: 1 when it
+    /// fits, down to `style.min_scale`.
+    pub scale: f32,
     scene: std::rc::Rc<Scene>,
     style: DiagramStyle,
 }
 
 impl Drawing {
     pub(crate) fn new(el: El, size: [f32; 2], scene: std::rc::Rc<Scene>, style: DiagramStyle) -> Self {
-        Self { el, size, surface: style.surface, surface_border: style.surface_border, scene, style }
+        Self { el, size, surface: style.surface, surface_border: style.surface_border, scale: scene.scale, scene, style }
     }
 
     /// Serializes this already-laid-out diagram (including its fitted scale, title, paths, and

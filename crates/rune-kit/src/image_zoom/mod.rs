@@ -28,6 +28,8 @@
 //! # ;
 //! ```
 
+#[cfg(test)]
+mod fork_tests;
 pub mod gesture;
 mod glide;
 pub mod math;
@@ -385,6 +387,7 @@ struct PreviewCore {
     format: fn(u32) -> String,
     controls: Option<rune::Transition>,
     pan_cursors: bool,
+    scaled: bool,
 }
 
 impl PreviewCore {
@@ -397,6 +400,7 @@ impl PreviewCore {
             format: |n| format!("{n}%"),
             controls: None,
             pan_cursors: true,
+            scaled: false,
         }
     }
 
@@ -407,7 +411,13 @@ impl PreviewCore {
         let bar = self.bar(zoom, k, bind);
         let scale = zoom.view().scale;
         // A glide's frames, a pinch and a pan move it to exactly where the view says.
-        let image = self.image.absolute(x, y).size(w, h).live_offset(&zoom.pan).radius(k.radius.md * scale).instant_changes();
+        let image = if self.scaled {
+            let [nw, nh] = self.natural;
+            let drawn = self.image.absolute((w - nw) * 0.5, (h - nh) * 0.5).size(nw, nh).scale(w / nw.max(f32::EPSILON)).instant_changes();
+            el().absolute(x, y).size(w, h).live_offset(&zoom.pan).child(drawn).instant_changes()
+        } else {
+            self.image.absolute(x, y).size(w, h).live_offset(&zoom.pan).radius(k.radius.md * scale).instant_changes()
+        };
         let mut body_el = bind.body(el().key("image-preview-body").absolute(body[0], body[1]).size(body[2], body[3])).child(image);
         if zoom.zoomed() {
             // A zoomed image fades out across the padding instead of being cut at the edge; a
@@ -476,6 +486,14 @@ impl<S: 'static> Preview<S> {
     /// placed and sized here; `natural` is its size in pixels.
     pub fn new(lens: impl for<'a> Fn(&'a mut S) -> &'a mut ImageZoom + 'static, natural: [f32; 2], image: El) -> Preview<S> {
         Preview { core: PreviewCore::new(natural, image), handlers: PreviewHandlers { lens: Rc::new(lens), close: None, key: None } }
+    }
+
+    /// Lays `image` out at its `natural` size in points and draws it scaled to the zoom
+    /// ([`El::scale`]), for content that does not stretch to the size it is given, such as a
+    /// diagram's drawing. Without it the preview sizes `image` itself, as a picture stretches.
+    pub fn scale_content(mut self) -> Self {
+        self.core.scaled = true;
+        self
     }
 
     /// How the zoom bar comes and goes (as the image flies, or with the scrim).
