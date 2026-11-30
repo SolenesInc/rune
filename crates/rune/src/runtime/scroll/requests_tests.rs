@@ -116,7 +116,7 @@ fn drive(requests: &mut Requests, input: Input) -> Placement {
         FoldOpen { viewport, mounted, end } => requests.step(FoldOpens { viewport, end,
             index: |path: &str| (Some(path) == mounted).then_some(1) }),
         Place { viewport, first, to, at_end } => requests.step(Event::Place { viewport, scope: Some("scope"),
-            key: "mark", center: viewport == "a", first, at_end, from: 5.0, to }),
+            key: "mark", landing: if viewport == "a" { Landing::Center } else { Landing::Nearest }, first, at_end, from: 5.0, to }),
         Tail => requests.step(Event::NewTail { viewport: "a", key: "new" }),
         EndGives { header, pinned } => requests.step(EndTakesOver { giving: &[&header.to_string()],
             pinned: |v: &str| v == pinned }),
@@ -146,7 +146,7 @@ fn walk(inputs: &[Input], old: &Old, real: &Requests, sequence: &mut Vec<Input>)
         let snapshot = Old { keeps: real.keeps().map(|k| OldKeep { path: k.path.clone(), viewport: k.viewport.clone(),
             was: k.was, virtual_row: k.virtual_row.clone(), hold: k.hold.as_ref().map(|h| (h.path.clone(), h.inset)) }).collect(),
             scroll_reveals: real.reveals().map(|r| OldReveal { viewport: r.viewport.clone(), scope: r.scope.clone(),
-                key: r.key.clone(), center: r.center, at_end: r.at_end }).collect() };
+                key: r.key.clone(), center: r.landing == Landing::Center, at_end: r.at_end }).collect() };
         assert_eq!(snapshot, old, "{sequence:?}");
         walk(inputs, &old, &real, sequence);
         sequence.pop();
@@ -195,8 +195,8 @@ fn stop_drops_only_the_target_viewports_reveals_and_keeps_holds() {
     let anchor = |v: &str| Keep { path: "item".into(), viewport: v.into(), was: 7.0, virtual_row: None, hold: None, fallbacks: Vec::new() };
     reqs.step(Event::Arrive(Request::Capture(anchor("a"))));
     reqs.step(Event::Arrive(Request::Capture(anchor("b"))));
-    reqs.step(Event::Place { first: true, scope: None, key: "r1", viewport: "a", center: true, at_end: false, from: 0.0, to: 100.0 });
-    reqs.step(Event::Place { first: true, scope: None, key: "r2", viewport: "b", center: true, at_end: false, from: 0.0, to: 100.0 });
+    reqs.step(Event::Place { first: true, scope: None, key: "r1", viewport: "a", landing: Landing::Center, at_end: false, from: 0.0, to: 100.0 });
+    reqs.step(Event::Place { first: true, scope: None, key: "r2", viewport: "b", landing: Landing::Center, at_end: false, from: 0.0, to: 100.0 });
 
     reqs.step(Event::Stop { viewport: "missing" });
     assert_eq!(reqs.reveals().count(), 2);

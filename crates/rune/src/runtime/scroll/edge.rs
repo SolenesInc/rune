@@ -29,6 +29,13 @@ pub(in crate::runtime) fn reveal(offset: f64, top: f64, height: f64, viewport: f
     else { offset }
 }
 
+/// [`reveal`], except that a row taller than the viewport shows from its start from either side,
+/// so its heading is what the reader reaches; once it fills the viewport it stays put.
+pub(in crate::runtime) fn reveal_start(offset: f64, top: f64, height: f64, viewport: f64, margin: f64) -> f64 {
+    let fills = top <= offset && top + height >= offset + viewport;
+    if height > viewport && !fills { top } else { reveal(offset, top, height, viewport, margin) }
+}
+
 impl requests::ScrollTables {
     /// Node `n`'s own soft-clip widths `f` (points) as a device-pixel fade and the rect its ramps
     /// start from, given its optional stuck-to-bottom offset.
@@ -203,5 +210,18 @@ mod tests {
         assert_eq!(reveal(600.0, 300.0, 500.0, 200.0, 24.0), 600.0, "and placing it again leaves it there");
         assert_eq!(reveal(400.0, 300.0, 500.0, 200.0, 24.0), 400.0, "a row filling the viewport: no move");
         assert_eq!(reveal(700.0, 300.0, 500.0, 200.0, 24.0), 300.0, "its end in view: its start");
+    }
+
+    #[test]
+    fn reveal_start_shows_a_row_taller_than_the_viewport_from_its_start_from_either_side() {
+        assert_eq!(reveal_start(100.0, 300.0, 500.0, 200.0, 24.0), 300.0, "below: its start");
+        assert_eq!(reveal_start(300.0, 300.0, 500.0, 200.0, 24.0), 300.0, "and placing it again leaves it there");
+        assert_eq!(reveal_start(400.0, 300.0, 500.0, 200.0, 24.0), 400.0, "a row filling the viewport: no move");
+        assert_eq!(reveal_start(700.0, 300.0, 500.0, 200.0, 24.0), 300.0, "its end in view: its start");
+        assert_eq!(reveal_start(900.0, 300.0, 500.0, 200.0, 24.0), 300.0, "above: its start");
+        for (offset, top, height) in [(100.0, 300.0, 20.0), (100.0, 90.0, 20.0), (100.0, 150.0, 20.0), (100.0, 300.0, 180.0), (100.0, 300.0, 200.0)] {
+            assert_eq!(reveal_start(offset, top, height, 200.0, 24.0), reveal(offset, top, height, 200.0, 24.0),
+                "a row that fits moves as little as reveal moves it: {offset} {top} {height}");
+        }
     }
 }
