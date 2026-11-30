@@ -359,6 +359,8 @@ pub(crate) struct KeyboardState {
     /// This commit's focus is a `Tx::return_focus` hand-back, which a modal opening in it
     /// doesn't take as where focus was.
     focus_returned: bool,
+    /// This commit's `Tx::blur` left nothing focused, which a modal closing in it keeps.
+    focus_blurred: bool,
     /// The path a `Tx::focus` moved focus to this commit, which the frame then scrolls into view.
     pub(in crate::runtime) focus_asked_reveal: Option<String>,
     /// Whether the most recently dispatched key press was consumed by a Rune handler or editor.
@@ -389,6 +391,7 @@ impl KeyboardState {
             focus_request: None,
             focus_owed: None,
             focus_returned: false,
+            focus_blurred: false,
             focus_asked_reveal: None,
             last_key_consumed: false,
             unmounted_focused: Vec::new(),
@@ -472,6 +475,16 @@ impl KeyboardState {
     #[inline]
     pub(super) fn take_focus_returned(&mut self) -> bool {
         std::mem::take(&mut self.focus_returned)
+    }
+
+    #[inline]
+    pub(super) fn set_focus_blurred(&mut self, blurred: bool) {
+        self.focus_blurred = blurred;
+    }
+
+    #[inline]
+    pub(super) fn take_focus_blurred(&mut self) -> bool {
+        std::mem::take(&mut self.focus_blurred)
     }
 
     /// Updates the last-reported modifiers and returns them if they changed.

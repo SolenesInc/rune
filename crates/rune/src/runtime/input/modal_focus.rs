@@ -39,7 +39,7 @@ pub(crate) enum ModalEvent {
     /// A modal mounted; `restore` is the focus it hands back on closing.
     Opened { path: String, restore: Option<String>, opened: Opened },
     /// The top modal's element is gone. `kept` is focus the closing change already put outside
-    /// it (a field the handler focused), which stays.
+    /// it (a field the handler focused) or took away with `Tx::blur`, which stays.
     TopRemoved { kept: bool },
     /// The top `removed` modal(s) unmounted in the same commit that `path` mounted in their
     /// place: `restore` carries the outermost removed layer's focus return forward without
@@ -149,6 +149,7 @@ impl RuntimeCore {
     /// a modal that opened, and focus that left the top modal.
     pub(in crate::runtime) fn sync_modals(&mut self, app: &mut dyn AppDriver) -> bool {
         let returned = self.kbd.take_focus_returned();
+        let blurred = self.kbd.take_focus_blurred();
         let mut cb_dirty = false;
         // When one or more top modals unmount and a new modal mounts in the same commit,
         // `modal_scope` already belongs to the replacement modal, so running `Return` against
@@ -186,7 +187,7 @@ impl RuntimeCore {
         // Exiting visuals are already inert, so a closing modal counts as gone.
         while let Some(top) = self.kbd.modal_top().map(str::to_owned).filter(|p| self.node(p).is_none()) {
             let inside = |f: &str| f.strip_prefix(top.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-            let kept = self.kbd.focus.path().is_some_and(|f| !inside(f) && self.node_index(f).is_some_and(|i| self.can_focus(i)));
+            let kept = blurred || self.kbd.focus.path().is_some_and(|f| !inside(f) && self.node_index(f).is_some_and(|i| self.can_focus(i)));
             cb_dirty |= self.modal_step(app, ModalEvent::TopRemoved { kept });
         }
         let Some(i) = self.active_modal() else { return cb_dirty };
