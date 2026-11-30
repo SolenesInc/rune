@@ -170,6 +170,7 @@ impl RuntimeCore {
 
     /// Capture a secondary gesture without activating primary actions or text selection.
     pub fn secondary_down(&mut self, x: f32, y: f32) {
+        self.heard_input();
         self.secondary_down_for(x, y, SecondaryPlatform::CURRENT);
     }
 
@@ -340,6 +341,7 @@ impl RuntimeCore {
     }
 
     pub(crate) fn secondary_up(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
+        self.heard_input();
         if self.record_raw_pointer_button(crate::PointerButton::Secondary, false) {
             return;
         }

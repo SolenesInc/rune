@@ -73,6 +73,7 @@ impl RuntimeCore {
     /// Queue physical input without a logical fallback (also useful for headless drivers).
     /// A modifier key still gets its `Key::Modifier` when modifier keys are on.
     pub(crate) fn physical_input(&mut self, event: PhysicalInput) {
+        if !matches!(event, PhysicalInput::FocusLost) { self.heard_input(); }
         self.observe_mods(&event);
         if self.cancel_drag_key(&event) { self.kbd.note_key_consumed(true); return; }
         if matches!(event, PhysicalInput::Key { pressed: true, .. }) && self.pointer.autoscroll_key() { self.kbd.note_key_consumed(true); return; }
@@ -107,6 +108,7 @@ impl RuntimeCore {
     /// `physical_with_fallback`, with the key's unmodified character (`Tx::key_base`), and
     /// `unhandled` happens when no handler takes the logical key.
     pub(crate) fn physical_then(&mut self, app: &mut dyn AppDriver, mut event: PhysicalInput, key: Option<KeyEvent>, base: Option<char>, unhandled: Option<Unhandled>) -> bool {
+        self.heard_input();
         pair_text(&mut event, key.as_ref());
         if self.cancel_drag_key(&event) { self.kbd.note_key_consumed(true); return true; }
         // A key ends a middle-click autoscroll, and does nothing else.
@@ -122,6 +124,7 @@ impl RuntimeCore {
     /// its requested frame will process this observation in order after clicks/keys.
     /// At rest, only a consuming handler invalidates the view and requests a frame.
     pub(crate) fn physical_observation(&mut self, app: &mut dyn AppDriver, event: PhysicalInput) -> bool {
+        self.heard_input();
         let busy = !self.frame.queue.is_empty();
         self.observe_mods(&event);
         // The release of a modifier key the app hears needs a frame, in order like a press.

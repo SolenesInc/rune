@@ -323,6 +323,7 @@ impl RuntimeCore {
     /// Web, mapped onto the runtime clock from `PointerEvent.timeStamp`). A host with touches
     /// calls this for every one; `id` tells fingers apart.
     pub(crate) fn touch(&mut self, app: &mut dyn AppDriver, id: u64, phase: TouchPhase, x: f32, y: f32, time: f64) {
+        self.heard_input();
         self.touch_with_pointer(app, id, phase, x, y, time, cx::PrimaryPointer::Touch);
     }
 

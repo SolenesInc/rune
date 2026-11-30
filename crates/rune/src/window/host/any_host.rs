@@ -603,6 +603,7 @@ impl Host {
         let _stages = (!is_redraw).then(|| self.observability.scope_stages(None));
         if !is_redraw { self.meter.waited(); }
         self.handle_window_event(event_loop, id, event);
+        self.app.with_driver(&mut |rt, driver| rt.tell_heard(driver));
         self.publish();
         #[cfg(target_os = "windows")]
         self.sync_modal_tick();

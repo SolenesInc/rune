@@ -57,6 +57,7 @@ impl RuntimeCore {
     /// phase. The innermost [`El::on_wheel`] handler there hears it first, bubbling through
     /// every ancestor past scroll views; what none takes scrolls as [`Self::wheel_xy`] does.
     pub fn wheel_event(&mut self, ev: WheelEvent) {
+        self.heard_input();
         let (x, y) = self.locked_point(ev.x, ev.y);
         let ev = WheelEvent { x, y, ..ev };
         if ev.touch {
@@ -247,6 +248,7 @@ impl RuntimeCore {
     /// [`El::on_magnify`] handlers there, innermost first. Phased non-wheel pinches
     /// (`Began` / `Moved` / `Ended`) lock the accepting `Began` handler until `Ended`.
     pub fn magnify_event(&mut self, ev: MagnifyEvent) {
+        self.heard_input();
         self.magnify_event_at(ev, (ev.x, ev.y));
     }
 
@@ -271,6 +273,7 @@ impl RuntimeCore {
     /// [`El::on_rotate`] handlers there, innermost first. Phased rotations (`Began` / `Moved` /
     /// `Ended`) lock the accepting `Began` handler until `Ended`.
     pub fn rotate_event(&mut self, ev: RotateEvent) {
+        self.heard_input();
         self.rotate_event_at(ev, (ev.x, ev.y));
     }
 
@@ -377,6 +380,7 @@ impl RuntimeCore {
     /// A two-finger double tap at window point (x, y) for the [`El::on_smart_magnify`]
     /// handlers there, innermost first.
     pub fn smart_magnify(&mut self, x: f32, y: f32) {
+        self.heard_input();
         self.offer_gesture(x, y, |g| g.smart_magnify.is_some(), Gesture::SmartMagnify(x, y));
     }
 

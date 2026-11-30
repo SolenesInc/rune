@@ -81,6 +81,18 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Hears each input the window takes from the person (a key, IME text, a modifier, a
+    /// pointer move, press or release, a wheel, a gesture or a touch) whether or not anything
+    /// takes it, before the handlers it queued run, as a web page's capture-phase listeners on
+    /// `window` hear it: for work that follows whether someone is at the window, such as
+    /// telling a server how long they have been idle. It can't take the input, and what it
+    /// changes rebuilds no view; a pointer move calls it too, so keep it cheap. Keys the app
+    /// sends itself (`Tx::send_key`) and the window losing focus aren't input.
+    pub fn on_input(mut self, f: fn(&mut S, &mut Tx)) -> Self {
+        self.runtime.on_input = Some(f);
+        self
+    }
+
     /// Runs when a window rests: it has drawn nothing for 10 s (1 s while the system says memory
     /// is low), or it was hidden, minimised or covered whole. By then its renderer and Rune's
     /// own caches have given back what they keep for frames to come (`window::rest`); this is

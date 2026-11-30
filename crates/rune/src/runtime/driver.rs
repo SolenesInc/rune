@@ -61,6 +61,8 @@ pub(crate) trait AppDriver: ViewDriver {
     fn on_mods(&mut self, mods: crate::Mods, tx: &mut Tx) -> bool;
     fn has_on_visibility(&self) -> bool;
     fn on_visibility(&mut self, visible: bool, tx: &mut Tx);
+    fn has_on_input(&self) -> bool;
+    fn on_input(&mut self, tx: &mut Tx);
     fn has_on_ime(&self) -> bool;
     fn on_ime(&mut self, ev: &Ime, tx: &mut Tx) -> bool;
     fn has_on_field_key(&self) -> bool;
@@ -82,6 +84,8 @@ pub(crate) struct RuntimeHooks<S: 'static> {
     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
+    /// `App::on_input`: each input the person gives the window.
+    pub(crate) on_input: Option<fn(&mut S, &mut Tx)>,
     pub(crate) on_ime: Option<fn(&mut S, &Ime, &mut Tx) -> bool>,
     /// `App::on_field_key`: keys a focused text field would get, offered first.
     pub(crate) on_field_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
@@ -97,6 +101,7 @@ impl<S: 'static> RuntimeHooks<S> {
             on_focus: None,
             on_mods: None,
             on_visibility: None,
+            on_input: None,
             on_ime: None,
             on_field_key: None,
             on_field_menu: None,
@@ -220,6 +225,16 @@ impl<S: 'static> AppDriver for AppRefMut<'_, S> {
     fn on_visibility(&mut self, visible: bool, tx: &mut Tx) {
         if let Some(f) = self.hooks.on_visibility {
             app_call!(f, self.state, visible, tx);
+        }
+    }
+
+    fn has_on_input(&self) -> bool {
+        self.hooks.on_input.is_some()
+    }
+
+    fn on_input(&mut self, tx: &mut Tx) {
+        if let Some(f) = self.hooks.on_input {
+            app_call!(f, self.state, tx);
         }
     }
 

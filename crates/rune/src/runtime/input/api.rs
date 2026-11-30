@@ -21,6 +21,7 @@ impl<S: 'static> Runtime<S> {
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         let (core, app) = self.split_mut();
         core.pointer_move(&app, x, y);
+        self.tell_heard();
     }
 
     #[inline(always)]
@@ -68,12 +69,14 @@ impl<S: 'static> Runtime<S> {
     pub fn pointer_down(&mut self, x: f32, y: f32) {
         let (core, mut app) = self.split_mut();
         core.pointer_down(&mut app, x, y);
+        self.tell_heard();
     }
 
     #[inline(always)]
     pub fn pointer_up(&mut self, x: f32, y: f32) {
         let (core, app) = self.split_mut();
         core.pointer_up(&app, x, y);
+        self.tell_heard();
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -155,7 +158,10 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn cursor(&self) -> crate::el::Cursor { self.core().cursor() }
     #[inline(always)]
-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) { self.core_mut().wheel(x, y, dy); }
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
+        self.core_mut().wheel(x, y, dy);
+        self.tell_heard();
+    }
     /// Whether whole mouse-wheel notches ease smoothly rather than jumping immediately
     /// (default `true`, configured by [`App::wheel_glide`](crate::App::wheel_glide) or
     /// [`ConfiguredOverlay::wheel_glide`](crate::ConfiguredOverlay::wheel_glide)).
@@ -182,7 +188,10 @@ impl<S: 'static> Runtime<S> {
     pub(crate) fn has_input_waiting(&self) -> bool { self.core().has_input_waiting() }
 
     #[inline(always)]
-    pub fn secondary_down(&mut self, x: f32, y: f32) { self.core_mut().secondary_down(x, y); }
+    pub fn secondary_down(&mut self, x: f32, y: f32) {
+        self.core_mut().secondary_down(x, y);
+        self.tell_heard();
+    }
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     #[inline(always)]
     pub(crate) fn secondary_claim(&self) -> &'static str { self.core().secondary_claim() }
@@ -193,18 +202,31 @@ impl<S: 'static> Runtime<S> {
     pub fn secondary_up(&mut self, x: f32, y: f32) {
         let (core, app) = self.split_mut();
         core.secondary_up(&app, x, y);
+        self.tell_heard();
     }
 
     // ── Gestures, touch & scroll ───────────────────────────────────────────────────────────────
 
     #[inline(always)]
-    pub fn wheel_event(&mut self, ev: WheelEvent) { self.core_mut().wheel_event(ev); }
+    pub fn wheel_event(&mut self, ev: WheelEvent) {
+        self.core_mut().wheel_event(ev);
+        self.tell_heard();
+    }
     #[inline(always)]
-    pub fn magnify_event(&mut self, ev: MagnifyEvent) { self.core_mut().magnify_event(ev); }
+    pub fn magnify_event(&mut self, ev: MagnifyEvent) {
+        self.core_mut().magnify_event(ev);
+        self.tell_heard();
+    }
     #[inline(always)]
-    pub fn rotate_event(&mut self, ev: RotateEvent) { self.core_mut().rotate_event(ev); }
+    pub fn rotate_event(&mut self, ev: RotateEvent) {
+        self.core_mut().rotate_event(ev);
+        self.tell_heard();
+    }
     #[inline(always)]
-    pub fn smart_magnify(&mut self, x: f32, y: f32) { self.core_mut().smart_magnify(x, y); }
+    pub fn smart_magnify(&mut self, x: f32, y: f32) {
+        self.core_mut().smart_magnify(x, y);
+        self.tell_heard();
+    }
     #[inline(always)]
     pub(crate) fn pinch_wheel(&mut self, x: f32, y: f32, dy: f32, ticks: Option<f32>) -> bool { self.core_mut().pinch_wheel(x, y, dy, ticks) }
     #[inline(always)]
@@ -231,6 +253,7 @@ impl<S: 'static> Runtime<S> {
     pub fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, time: f64) {
         let (core, mut app) = self.split_mut();
         core.touch(&mut app, id, phase, x, y, time);
+        self.tell_heard();
     }
     #[inline(always)]
     pub fn touching(&self) -> bool { self.core().touching() }
@@ -274,11 +297,17 @@ impl<S: 'static> Runtime<S> {
     // ── Keys, IME, physical & modifiers ────────────────────────────────────────────────────────
 
     #[inline(always)]
-    pub fn key(&mut self, ev: KeyEvent) { self.core_mut().key(ev); }
+    pub fn key(&mut self, ev: KeyEvent) {
+        self.core_mut().key(ev);
+        self.tell_heard();
+    }
     #[inline(always)]
     pub fn repeat_key(&mut self, ev: KeyEvent) { self.core_mut().repeat_key(ev); }
     #[inline(always)]
-    pub fn ime(&mut self, ev: Ime) { self.core_mut().ime(ev); }
+    pub fn ime(&mut self, ev: Ime) {
+        self.core_mut().ime(ev);
+        self.tell_heard();
+    }
     /// A dead key that opened a composition while the input method was on, as an Option dead key
     /// does on macOS (⌥E opens "´"): `key` and `mods` the press, `base` the character the key
     /// types alone and `preedit` the composition it opened. Handlers hear the press as
@@ -287,6 +316,7 @@ impl<S: 'static> Runtime<S> {
     pub fn dead_key(&mut self, key: crate::PhysicalKeyCode, mods: crate::Mods, base: Option<char>, preedit: Ime) {
         let (core, mut app) = self.split_mut();
         core.dead_key(&mut app, key, mods, base, preedit);
+        self.tell_heard();
     }
     #[inline(always)]
     pub fn finish_composition(&mut self) { self.core_mut().finish_composition(); }
@@ -379,7 +409,10 @@ impl<S: 'static> Runtime<S> {
     }
 
     #[inline(always)]
-    pub fn physical_input(&mut self, event: PhysicalInput) { self.core_mut().physical_input(event); }
+    pub fn physical_input(&mut self, event: PhysicalInput) {
+        self.core_mut().physical_input(event);
+        self.tell_heard();
+    }
 
     /// Queue a physical keyboard event paired with its logical [`KeyEvent`] and unmodified layout
     /// character ([`Tx::key_base`](crate::Tx::key_base)), as a native host delivers presses,
@@ -406,6 +439,7 @@ impl<S: 'static> Runtime<S> {
     pub fn physical_key_input(&mut self, event: PhysicalInput, key: KeyEvent, base: Option<char>) {
         let (core, mut app) = self.split_mut();
         core.physical_key_input(&mut app, event, key, base);
+        self.tell_heard();
     }
     #[cfg_attr(any(target_os = "windows", target_os = "ios", target_os = "android"), allow(dead_code))]
     #[inline(always)]

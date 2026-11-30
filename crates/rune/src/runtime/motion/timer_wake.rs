@@ -47,6 +47,8 @@ pub(crate) struct FrameState {
     timer_wake: TimerWake,
     /// Whether the latest `frame_step` hit `frame::drain::MAX_POLL_ROUNDS`.
     poll_capped: bool,
+    /// The person gave input that `App::on_input` hasn't heard yet (`runtime/input/heard.rs`).
+    pub(in crate::runtime) heard_input: bool,
     pub(in crate::runtime) queue: ActionQueue,
     pub(in crate::runtime) live: live_latch::LiveLane,
 }
@@ -62,6 +64,7 @@ impl FrameState {
             wake_deadlines: Vec::new(),
             timer_wake: Default::default(),
             poll_capped: false,
+            heard_input: false,
             idle_meter: Default::default(),
             last_dt: 0.0,
             frame_target: None,

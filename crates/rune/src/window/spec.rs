@@ -295,6 +295,8 @@ impl<S: 'static> WindowSpec<S> {
         on_modifiers(f: fn(&mut S, crate::Mods, &mut crate::Tx));
         /// This window going off screen and back, like `App::on_visibility`.
         on_visibility(f: fn(&mut S, bool, &mut crate::Tx));
+        /// Each input this window takes, like `App::on_input`.
+        on_input(f: fn(&mut S, &mut crate::Tx));
         /// Runs when this window rests, like `App::on_rest`.
         on_rest(f: fn(&mut S, &mut crate::Tx) -> bool);
         /// This window's editor's input method events, like `App::on_ime`.

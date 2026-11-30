@@ -299,7 +299,7 @@ impl RuntimeCore {
                     merge(c.tx, one);
                 }
                 for ev in c.tx.take_cold(|cold| &mut cold.keys) {
-                    c.rt.key(ev);
+                    c.rt.queue_key(ev, false);
                 }
                 let mut drag_cancelled = c.rt.flush_cancel_pointer(
                     c.app,
