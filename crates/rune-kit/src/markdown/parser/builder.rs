@@ -91,6 +91,8 @@ pub(super) struct Builder {
     pub(super) root_start: usize,
     pub(super) cuts: Vec<Cut>,
     pub(super) autolink: bool,
+    /// Prose text reads with typographic punctuation and emoji shortcodes ([`Markdown::smart_punctuation`]).
+    pub(super) smart: bool,
     pub(super) image_starts: Vec<usize>,
     pub(super) image_ranges: Vec<(usize, usize)>,
     /// Each open image's source and title, beside `image_starts`.
@@ -100,7 +102,7 @@ pub(super) struct Builder {
 }
 
 impl Builder {
-    pub(super) fn new(autolink: bool) -> Self {
+    pub(super) fn new(how: Reading) -> Self {
         Builder {
             stack: vec![(Container::Root, Vec::new(), Vec::new())],
             quote_slots: Vec::new(),
@@ -116,7 +118,8 @@ impl Builder {
             block_starts: Vec::new(),
             root_start: 0,
             cuts: Vec::new(),
-            autolink,
+            autolink: how.autolink,
+            smart: how.smart,
             image_starts: Vec::new(),
             image_ranges: Vec::new(),
             image_dests: Vec::new(),

@@ -99,11 +99,11 @@ pub fn parse(src: &str) -> Vec<Block> {
 }
 
 pub(super) fn parse_doc(src: &str, autolink: bool) -> ParsedDoc {
-    parse_doc_with(src, autolink, false)
+    parse_doc_with(src, Reading { autolink, ..Reading::default() })
 }
 
-pub(super) fn parse_doc_with(src: &str, autolink: bool, hard_breaks: bool) -> ParsedDoc {
-    parse_doc_tail(src, autolink, hard_breaks).0
+pub(super) fn parse_doc_with(src: &str, how: Reading) -> ParsedDoc {
+    parse_doc_tail(src, how).0
 }
 
 enum SkipMode {
@@ -112,8 +112,8 @@ enum SkipMode {
 }
 
 /// [`parse_doc_with`], and what the source ends inside.
-pub(super) fn parse_doc_tail(src: &str, autolink: bool, hard_breaks: bool) -> (ParsedDoc, Tail) {
-    let mut b = Builder::new(autolink);
+pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
+    let mut b = Builder::new(how);
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     #[cfg(feature = "math")]
     let (parse_src, mut math) = math::Math::prepare(src, opts);
@@ -422,6 +422,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, hard_breaks: bool) -> (P
                     code.push_str(&t);
                     map.push(range, start..code.len());
                 } else {
+                    let smart = b.smart && src.get(range.clone()) == Some(t);
                     let inl = b.inline();
                     let prev_len = inl.1.text.len();
                     if let Some(next_ch) = t.chars().next()
@@ -439,6 +440,15 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, hard_breaks: bool) -> (P
                                 o.start = new_len;
                             }
                         }
+                    }
+                    if smart {
+                        let before = inl.1.text.chars().next_back();
+                        for (piece, shown) in super::prose::pieces(t, before) {
+                            let start = inl.1.text.len();
+                            inl.1.text.push_str(&shown);
+                            inl.3.push(range.start + piece.start..range.start + piece.end, start..inl.1.text.len());
+                        }
+                        continue;
                     }
                     let start = inl.1.text.len();
                     inl.1.text.push_str(&t);
@@ -464,7 +474,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, hard_breaks: bool) -> (P
                 inl.1.spans.push((end, inl.1.text.len(), Style::CodePad));
                 map_code_span(src, code_src, &t, start, &mut inl.3);
             }
-            Event::SoftBreak if !hard_breaks => {
+            Event::SoftBreak if !how.hard_breaks => {
                 let inl = b.inline();
                 // The line after an image starts the paragraph that follows it.
                 if inl.1.text.is_empty() {
@@ -510,7 +520,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, hard_breaks: bool) -> (P
     let last_para = b.last_root_para.take();
     let (_, mut blocks, mut maps) = b.stack.pop().unwrap();
     if let (Some(Block::Para(_)), Some(range)) = (blocks.last(), last_para)
-        && let Some((t, map)) = pending_table(&src[range.start..], range.start, autolink, hard_breaks)
+        && let Some((t, map)) = pending_table(&src[range.start..], range.start, how)
     {
         *blocks.last_mut().unwrap() = Block::Table(t);
         *maps.last_mut().unwrap() = map;

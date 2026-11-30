@@ -9,7 +9,7 @@ use rune::{Cx, Env, Runtime};
 use super::*;
 
 fn blocks(src: &str, hard_breaks: bool) -> Vec<Block> {
-    parse_doc_with(src, true, hard_breaks).0
+    parse_doc_with(src, Reading { hard_breaks, ..Reading::LINKED }).0
 }
 
 fn find_by_suffix<T: 'static>(rt: &Runtime<T>, suffix: &str) -> rune::ElementInfo {
@@ -216,8 +216,8 @@ fn parse_cache_and_memo_keep_both_modes_separate_and_invalidate_on_toggle() {
     assert_eq!(el_on.text.as_deref(), Some("Unique cache key line 1\nUnique cache key line 2"));
     assert!(el_on.rect[3] > el_off.rect[3] * 1.5, "hard_breaks(true) lays out two lines: off={:?} on={:?}", el_off.rect, el_on.rect);
     CACHE.with_borrow(|c| {
-        assert!(c.peek(src, false).is_some(), "off mode cached");
-        assert!(c.peek(src, true).is_some(), "on mode cached");
+        assert!(c.peek(src, Reading::LINKED).is_some(), "off mode cached");
+        assert!(c.peek(src, Reading { hard_breaks: true, ..Reading::LINKED }).is_some(), "on mode cached");
     });
 
     // Toggling hard_breaks on a live non-streaming Runtime invalidates whole-doc memo (RENDERS).
@@ -267,8 +267,8 @@ fn streaming_cache_reparses_same_blocks_on_append_and_fresh_parses_on_toggle() {
     let doc = "Intro **bold\nacross lines** and `code`.\n\n- item one\n  continued\n- item two\n\n> quoted\n> line\n\nlast *words\nstill open";
     for end in (1..=doc.len()).filter(|&i| doc.is_char_boundary(i)) {
         let src = &doc[..end];
-        let ((blocks, sources, tasks, starts, maps), _) = stream_cached_with_meta(src, true);
-        let (want, want_sources, want_tasks, _, want_starts, want_maps) = parse_streaming_with(src, true, true);
+        let ((blocks, sources, tasks, starts, maps), _) = stream_cached_with_meta(src, Reading { hard_breaks: true, ..Reading::LINKED });
+        let (want, want_sources, want_tasks, _, want_starts, want_maps) = parse_streaming_with(src, Reading { hard_breaks: true, ..Reading::LINKED });
         assert_eq!(*blocks, want, "streaming hard_breaks(true) blocks for {src:?}");
         assert_eq!(
             (&*sources, &*tasks, &*starts, &*maps),
@@ -371,6 +371,6 @@ fn streaming_cache_reparses_same_blocks_on_append_and_fresh_parses_on_toggle() {
     assert_eq!(find_by_suffix(&live, "md/b1").text.as_deref(), Some("Live tail line 1\nLive tail line 2"));
 
     STREAMS.with_borrow(|c| {
-        assert!(c.peek("Live para one\nline two.\n\nLive tail line 1\nLive tail line 2\n", true).is_some());
+        assert!(c.peek("Live para one\nline two.\n\nLive tail line 1\nLive tail line 2\n", Reading { hard_breaks: true, ..Reading::LINKED }).is_some());
     });
 }

@@ -23,7 +23,7 @@ pub(super) struct Parsed {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct CacheKey {
     pub(super) src: Rc<str>,
-    pub(super) hard_breaks: bool,
+    pub(super) how: Reading,
 }
 
 impl Hash for CacheKey {
@@ -33,7 +33,7 @@ impl Hash for CacheKey {
 }
 
 pub(super) trait CacheLookup {
-    fn as_key(&self) -> (&str, bool);
+    fn as_key(&self) -> (&str, Reading);
 }
 
 impl PartialEq for dyn CacheLookup + '_ {
@@ -51,13 +51,13 @@ impl Hash for dyn CacheLookup + '_ {
 }
 
 impl CacheLookup for CacheKey {
-    fn as_key(&self) -> (&str, bool) {
-        (&self.src, self.hard_breaks)
+    fn as_key(&self) -> (&str, Reading) {
+        (&self.src, self.how)
     }
 }
 
-impl CacheLookup for (&str, bool) {
-    fn as_key(&self) -> (&str, bool) {
+impl CacheLookup for (&str, Reading) {
+    fn as_key(&self) -> (&str, Reading) {
         *self
     }
 }
@@ -81,8 +81,8 @@ impl Cache {
     }
 
     #[cfg(test)]
-    pub(super) fn peek(&self, src: &str, hard_breaks: bool) -> Option<&Parsed> {
-        self.docs.peek(&(src, hard_breaks) as &dyn CacheLookup)
+    pub(super) fn peek(&self, src: &str, how: Reading) -> Option<&Parsed> {
+        self.docs.peek(&(src, how) as &dyn CacheLookup)
     }
 
     fn rest(&mut self) {
@@ -286,54 +286,54 @@ pub fn parse_cached(src: &str) -> Rc<Vec<Block>> {
 }
 
 pub(super) fn doc_cached(src: &str) -> Doc {
-    doc_cached_with_meta(src, false).0
+    doc_cached_with_meta(src, Reading::LINKED).0
 }
 
-pub(super) fn doc_cached_with_meta(src: &str, hard_breaks: bool) -> (Doc, Meta) {
-    CACHE.with_borrow_mut(|c| cached(c, src, parse_doc_with, false, hard_breaks))
+pub(super) fn doc_cached_with_meta(src: &str, how: Reading) -> (Doc, Meta) {
+    CACHE.with_borrow_mut(|c| cached(c, src, parse_doc_with, false, how))
 }
 
 /// [`doc_cached`] for a source still arriving.
 #[cfg(test)]
 pub(super) fn stream_cached(src: &str) -> Doc {
-    stream_cached_with_meta(src, false).0
+    stream_cached_with_meta(src, Reading::LINKED).0
 }
 
-pub(super) fn stream_cached_with_meta(src: &str, hard_breaks: bool) -> (Doc, Meta) {
-    STREAMS.with_borrow_mut(|c| cached(c, src, parse_streaming_with, true, hard_breaks))
+pub(super) fn stream_cached_with_meta(src: &str, how: Reading) -> (Doc, Meta) {
+    STREAMS.with_borrow_mut(|c| cached(c, src, parse_streaming_with, true, how))
 }
 
 fn try_extend(
     base: &Parsed,
     base_len: usize,
     src: &str,
-    parse: fn(&str, bool, bool) -> ParsedDoc,
+    parse: fn(&str, Reading) -> ParsedDoc,
     streaming: bool,
-    hard_breaks: bool,
+    how: Reading,
 ) -> Option<Parsed> {
     if streaming && let Some(extended) = extend_eof_deep_tail(base, base_len, src) {
         #[cfg(test)]
         REPARSED_BLOCKS.with(|n| n.set(n.get() + 1));
         return Some(extended);
     }
-    extend(base, base_len, src, parse, hard_breaks)
+    extend(base, base_len, src, parse, how)
 }
 
-fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool, bool) -> ParsedDoc, streaming: bool, hard_breaks: bool) -> (Doc, Meta) {
-    if let Some(hit) = c.docs.get(&(src, hard_breaks) as &dyn CacheLookup) {
+fn cached(c: &mut Cache, src: &str, parse: fn(&str, Reading) -> ParsedDoc, streaming: bool, how: Reading) -> (Doc, Meta) {
+    if let Some(hit) = c.docs.get(&(src, how) as &dyn CacheLookup) {
         return (hit.doc.clone(), hit.meta.clone());
     }
     let grown = c
         .last
         .clone()
-        .filter(|last| last.hard_breaks == hard_breaks && src.len() > last.src.len() && src.starts_with(&*last.src));
+        .filter(|last| last.how == how && src.len() > last.src.len() && src.starts_with(&*last.src));
     let parsed = grown
         .as_ref()
-        .and_then(|last| try_extend(c.docs.peek(last)?, last.src.len(), src, parse, streaming, hard_breaks))
+        .and_then(|last| try_extend(c.docs.peek(last)?, last.src.len(), src, parse, streaming, how))
         .unwrap_or_else(|| {
             #[cfg(test)]
             PARSES.with(|p| p.set((p.get().0 + 1, p.get().1)));
-            let (blocks, sources, tasks, cuts, starts, maps) = parse(src, true, hard_breaks);
+            let (blocks, sources, tasks, cuts, starts, maps) = parse(src, how);
             #[cfg(test)]
             REPARSED_BLOCKS.with(|n| n.set(n.get() + blocks.len()));
             let meta: Meta = blocks.iter().enumerate().map(|(i, b)| super::memo::precompute_block(b, maps.get(i))).collect();
@@ -347,7 +347,7 @@ fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool, bool) -> ParsedDoc, st
     {
         c.docs.remove(&last);
     }
-    let key = CacheKey { src: src.into(), hard_breaks };
+    let key = CacheKey { src: src.into(), how };
     // Parsed text is about as long as its source, plus each block's bookkeeping and nested digests.
     let meta_bytes: usize = parsed.meta.iter().map(|p| p.heap_bytes()).sum();
     let bytes = 2 * src.len() + 64 * parsed.cuts.len() + meta_bytes + 128;
@@ -363,7 +363,7 @@ fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool, bool) -> ParsedDoc, st
 /// starts on a finished line. A reference definition (`[x]: url`) can change links anywhere,
 /// so a source that may hold one parses whole. A stream's parse may have left its last lines
 /// out, so a cut is only ever at or before `base_len`.
-fn extend(base: &Parsed, base_len: usize, src: &str, parse: fn(&str, bool, bool) -> ParsedDoc, hard_breaks: bool) -> Option<Parsed> {
+fn extend(base: &Parsed, base_len: usize, src: &str, parse: fn(&str, Reading) -> ParsedDoc, how: Reading) -> Option<Parsed> {
     let i = base.cuts.iter().rposition(|c| c.at <= base_len && src[c.at..base_len].contains('\n'))?;
     let cut = base.cuts[i];
     if cut.at == 0 || cut.blocks >= base.doc.0.len() || src.contains("]:") {
@@ -372,7 +372,7 @@ fn extend(base: &Parsed, base_len: usize, src: &str, parse: fn(&str, bool, bool)
     #[cfg(test)]
     PARSES.with(|p| p.set((p.get().0, p.get().1 + 1)));
     let tail_src = &src[cut.at..];
-    let (tail, sources, tasks, cuts, starts, maps) = parse(tail_src, true, hard_breaks);
+    let (tail, sources, tasks, cuts, starts, maps) = parse(tail_src, how);
     #[cfg(test)]
     REPARSED_BLOCKS.with(|n| n.set(n.get() + tail.len()));
     let shifted_maps: Vec<BlockMap> = maps.into_iter().map(|m| m.shift_src(cut.at)).collect();

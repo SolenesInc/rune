@@ -86,6 +86,7 @@ mod margin;
 mod memo;
 mod parser;
 mod plain;
+mod prose;
 mod render;
 mod stream;
 mod style;
@@ -179,6 +180,21 @@ pub struct Table {
     pub rows: Vec<Vec<Inline>>,
     /// The source ends inside the last row (or the header), so it may still grow.
     pub open: bool,
+}
+
+/// How a source parses: whether bare URLs link ([`Markdown::autolink`]), soft breaks break
+/// lines ([`Markdown::hard_breaks`]) and prose takes typographic punctuation
+/// ([`Markdown::smart_punctuation`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct Reading {
+    pub(super) autolink: bool,
+    pub(super) hard_breaks: bool,
+    pub(super) smart: bool,
+}
+
+impl Reading {
+    /// Bare URLs link; soft breaks are spaces and text stays as written.
+    pub(super) const LINKED: Reading = Reading { autolink: true, hard_breaks: false, smart: false };
 }
 
 type TaskWire = Rc<dyn Fn(El, Rc<str>, usize, bool) -> El>;
@@ -303,6 +319,7 @@ pub struct Markdown {
     wrap_code: bool,
     wrap_anywhere: bool,
     hard_breaks: bool,
+    smart: bool,
     tentative: Option<rune::Direction>,
     highlighter: Highlighter,
     #[cfg(feature = "mermaid")]
@@ -329,7 +346,7 @@ thread_local! {
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
-            on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, tentative: None, highlighter: Highlighter::builtin(),
+            on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
             diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
     }
@@ -505,6 +522,17 @@ impl Markdown {
     /// ```
     pub fn hard_breaks(mut self, on: bool) -> Self {
         self.hard_breaks = on;
+        self
+    }
+
+    /// Sets prose with typographic punctuation, as a page's prose transform does: `...` as `…`,
+    /// `---` as `—`, `--` between digits as `–`, straight quotes as curly ones (opening after a
+    /// space or `(`, `[`, `{`, closing otherwise), and 32 emoji shortcodes such as `:tada:` as
+    /// their emoji. Code and inline code keep what they say. Each replaced piece maps to the
+    /// source it came from, so selections and highlights still reach the source. `false` by
+    /// default.
+    pub fn smart_punctuation(mut self, on: bool) -> Self {
+        self.smart = on;
         self
     }
 
@@ -694,6 +722,7 @@ impl Markdown {
                     self.wrap_code,
                     self.wrap_anywhere,
                     self.hard_breaks,
+                    self.smart,
                 ],
                 self.tentative,
             ));
@@ -705,14 +734,15 @@ impl Markdown {
     fn render_uncached(self, style: &MarkdownStyle) -> El {
         #[cfg(test)]
         RENDERS.with(|n| n.set(n.get() + 1));
+        let how = Reading { autolink: self.autolink, hard_breaks: self.hard_breaks, smart: self.smart };
         let ((blocks, sources, tasks, starts, maps), meta) = match (self.autolink, self.streaming) {
-            (true, false) => doc_cached_with_meta(&self.src, self.hard_breaks),
-            (true, true) => stream_cached_with_meta(&self.src, self.hard_breaks),
+            (true, false) => doc_cached_with_meta(&self.src, how),
+            (true, true) => stream_cached_with_meta(&self.src, how),
             (false, streaming) => {
                 let (b, s, t, _, st, m) = if streaming {
-                    parse_streaming_with(&self.src, false, self.hard_breaks)
+                    parse_streaming_with(&self.src, how)
                 } else {
-                    parse_doc_with(&self.src, false, self.hard_breaks)
+                    parse_doc_with(&self.src, how)
                 };
                 let meta: Rc<[Rc<memo::PreBlock>]> = b.iter().enumerate().map(|(i, blk)| memo::precompute_block(blk, m.get(i))).collect();
                 ((Rc::new(b), s.into(), t.into(), st.into(), m.into()), meta)
