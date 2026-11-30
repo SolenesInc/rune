@@ -91,6 +91,7 @@ mod stream;
 mod style;
 mod table;
 mod task;
+mod text_links;
 
 pub use find::{Case, Rendered, find};
 pub use image::{ImageFrame, MissingImage};
@@ -121,6 +122,7 @@ use parser::{BlockMap, CLOSE, Cut, LINK_CLOSE, PAD, ParsedDoc, Source, SpanMap, 
 use parser::parse_doc;
 use render::{Renderer, hash_of, rendered_keys, source_copy};
 use stream::parse_streaming_with;
+use text_links::TextLinks;
 
 /// An inline style run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -316,6 +318,7 @@ pub struct Markdown {
     #[cfg(feature = "mermaid")]
     diagram_source_frame: Option<FrameWire>,
     missing_image: Option<image::MissingFrame>,
+    text_links: Option<TextLinks>,
 }
 
 #[cfg(test)]
@@ -328,7 +331,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -672,6 +675,7 @@ impl Markdown {
             && self.images.is_none()
             && self.on_image.is_none()
             && self.missing_image.is_none()
+            && self.text_links.is_none()
             && !(cfg!(feature = "mermaid") && self.src.contains("mermaid"))
             && !has_math;
         if can_cache {
@@ -713,6 +717,15 @@ impl Markdown {
                 let meta: Rc<[Rc<memo::PreBlock>]> = b.iter().enumerate().map(|(i, blk)| memo::precompute_block(blk, m.get(i))).collect();
                 ((Rc::new(b), s.into(), t.into(), st.into(), m.into()), meta)
             }
+        };
+        let (blocks, meta) = match &self.text_links {
+            Some(f) => {
+                let mut linked = (*blocks).clone();
+                text_links::link_blocks(&mut linked, &**f);
+                let meta: Rc<[Rc<memo::PreBlock>]> = linked.iter().enumerate().map(|(i, blk)| memo::precompute_block(blk, maps.get(i))).collect();
+                (Rc::new(linked), meta)
+            }
+            None => (blocks, meta),
         };
         let keys = if self.block_keys.is_empty() { Vec::new() } else {
             starts.iter().map(|at| self.block_keys.iter().find(|(offset, _)| offset == at)
