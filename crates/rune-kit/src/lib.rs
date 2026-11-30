@@ -175,6 +175,7 @@ pub use tokens::kit;
 pub use tokens::kit::Elevation;
 pub use tokens::kit::Glyphs;
 pub use tokens::kit::Kit;
+pub use tokens::standard_menu::StandardMenu;
 pub use tokens::kit::Motion;
 pub use tokens::kit::Palette;
 pub use tokens::kit::Radius;

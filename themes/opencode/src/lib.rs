@@ -184,6 +184,7 @@ fn build(dark: bool) -> Kit {
         surface_weak: c("surface-weak"),
         surface_hover: or("surface-hover", Color::TRANSPARENT),
         surface_raised: c("surface-raised-stronger-non-alpha"),
+        surface_menu: c("surface-raised-stronger-non-alpha"),
         surface_raised_base: c("surface-raised-base"),
         surface_raised_hover: c("surface-raised-base-hover"),
         surface_float: c("surface-float-base"),
@@ -248,6 +249,7 @@ fn build(dark: bool) -> Kit {
         invalid_text: true,
         forced: None,
         metrics: rune_kit::Metrics::default(),
+        standard_menu: None,
     }
 }
 

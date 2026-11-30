@@ -50,6 +50,8 @@ pub struct Palette {
     pub text_contrast: Color,
     /// Ink on a `bg_accent` fill, such as an accent badge's label.
     pub text_on_accent: Color,
+    /// A standard menu's fill.
+    pub surface_menu: Color,
     pub text_accent: Color,
 
     pub icon_base: Color,
@@ -386,6 +388,8 @@ pub struct Kit {
     /// Component metrics a theme sets in place of the built-in ones (button and switch sizes,
     /// field box, text area type, checkbox colours). `Metrics::default()` keeps them all.
     pub metrics: crate::Metrics,
+    /// A standard menu's frame and rows; `None` keeps the built-in look.
+    pub standard_menu: Option<crate::StandardMenu>,
 }
 
 impl Kit {

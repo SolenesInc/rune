@@ -260,7 +260,7 @@ impl MenuItem {
             .key(key.clone())
             .role(if self.checked.is_some() { "menuitemcheckbox" } else { "menuitem" })
             .label(a11y_name.clone())
-            .radius(if standard { k.radius.sm } else { row_m.radius })
+            .radius(if standard { k.standard_menu.map_or(k.radius.sm, |m| m.row_radius) } else { row_m.radius })
             .gap(8.0)
             .center_y();
         if let Some(on) = self.checked {
@@ -278,7 +278,10 @@ impl MenuItem {
             e = e.expanded(*open);
         }
         e = match (standard, self.description.is_some()) {
-            (true, _) => e.px(8.0).py(4.0),
+            (true, _) => {
+                let (across, down) = k.standard_menu.map_or((8.0, 4.0), |m| m.row_padding);
+                e.px(across).py(down)
+            }
             (false, false) => e.h(row_m.height).pl(12.0).pr(6.0),
             (false, true) => e.min_h(row_m.height).py(6.0).pl(12.0).pr(6.0),
         };

@@ -419,10 +419,12 @@ impl Menu {
         let mm = k.menu_metrics();
         let row_m = k.popup_row_metrics();
         let border = look.border.unwrap_or(if standard { mm.standard_inner_border } else { 0.0 });
-        let frame_radius = k.radius_md();
-        let base_fill = if standard { c.surface_raised } else { c.layer_01 };
+        let look_of_standard = k.standard_menu.filter(|_| standard);
+        let frame_radius = look_of_standard.map_or(k.radius_md(), |m| m.radius);
+        let base_fill = if standard { c.surface_menu } else { c.layer_01 };
+        let edge_alpha = look_of_standard.map_or(0.5, |m| m.edge_alpha);
         let frame = k.apply_popup_surface(frame.radius(frame_radius), base_fill, look.backdrop_blur, look.surface_fill);
-        let frame = if border > 0.0 { frame.border(border, k.alpha(c.std_border, 0.5)) } else { frame };
+        let frame = if border > 0.0 { frame.border(border, k.alpha(c.std_border, edge_alpha)) } else { frame };
         let frame = k.elevate(frame, if standard { &k.elevation.md } else { &k.elevation.floating });
         let pad = look.padding.unwrap_or(if standard { mm.standard_padding } else { mm.padding });
         let (sep_above, sep_below) = look.separator_spacing.unwrap_or_else(|| {

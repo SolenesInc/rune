@@ -78,6 +78,7 @@ impl Kit {
             surface_weak: t.control_track,
             surface_hover: t.hover,
             surface_raised: t.card,
+            surface_menu: t.card,
             surface_raised_base: t.card,
             surface_raised_hover: t.hover,
             surface_float: t.text,
@@ -142,6 +143,7 @@ impl Kit {
             invalid_text: false,
             forced: None,
             metrics: crate::Metrics::default(),
+            standard_menu: None,
         }
     }
 }
