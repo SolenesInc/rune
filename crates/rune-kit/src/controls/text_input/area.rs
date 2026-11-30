@@ -14,6 +14,7 @@ enum AreaScrollBar {
 /// A multi-line field (`Textarea`): 80 points tall at least, 13/1.35 type, 8 points of padding
 /// (or the kit's own type and padding, `Kit::metrics.text_area`).
 /// Wrap in [`crate::Field`] with `.width(None)` for a visible label and wrapped help text.
+/// Return breaks the line, as in a `<textarea>`; Cmd/Ctrl+Return calls [`TextArea::on_submit`].
 pub struct TextArea {
     pub(super) key: String,
     edit: TextEdit,
@@ -322,7 +323,7 @@ impl TextArea {
             _ => c.text_base,
         };
         let hint = if red { c.danger.fg } else { self.placeholder_ink.unwrap_or(c.text_faint) };
-        let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint).w_full();
+        let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint).w_full().return_breaks_line();
         let field = name_field(field, self.label.as_deref(), &self.placeholder, self.description.as_deref(), disabled)
             .invalid(self.invalid)
             .read_only(self.read_only);

@@ -130,6 +130,8 @@ pub struct TextEdit {
     revealed: bool,
     /// Mirrors the field's `El::single_line()`; the runtime sets it before each edit.
     line_mode: LineMode,
+    /// Mirrors the field's `El::return_breaks_line()`; the runtime sets it before each edit.
+    return_breaks_line: bool,
     /// Opt-in macOS code-editor mode: plain `Home`/`End` move to the current visual line's edges
     /// instead of the document's ends. Off by default.
     line_home_end: bool,
@@ -301,6 +303,7 @@ impl TextEdit {
             secure: false,
             revealed: false,
             line_mode: LineMode::Default,
+            return_breaks_line: false,
             line_home_end: false,
             rich: false,
             allowed_marks: None,

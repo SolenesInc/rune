@@ -216,6 +216,15 @@ impl El {
         }
         self
     }
+    /// Plain Return in this multi-line field breaks the line, as in a `<textarea>`, and
+    /// Cmd/Ctrl+Return submits. A single-line field still submits on Return.
+    pub fn return_breaks_line(mut self) -> Self {
+        if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            i.return_breaks_line = true;
+            i.edit.set_return_breaks_line(true);
+        }
+        self
+    }
     /// Keep a text field to one line: long text scrolls sideways under the caret instead of
     /// wrapping. Fields are multi-line by default.
     pub fn single_line(mut self) -> Self {

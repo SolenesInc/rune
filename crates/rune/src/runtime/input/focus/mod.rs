@@ -107,6 +107,7 @@ fn sync_input_focus(input: &mut crate::el::InputSpec, states: crate::states::Sta
         changed = true;
     }
     edit.set_single_line(input.single_line);
+    edit.set_return_breaks_line(input.return_breaks_line);
     if let Some(revealed) = input.revealed_override
         && edit.is_revealed() != revealed
     {
