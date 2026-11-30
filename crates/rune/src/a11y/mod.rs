@@ -12,6 +12,7 @@ use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHan
 use crate::runtime::Runtime;
 
 pub(crate) mod actions;
+pub(crate) mod by_path;
 #[cfg(test)]
 mod actions_tests;
 pub(crate) mod android;

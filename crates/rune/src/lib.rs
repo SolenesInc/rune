@@ -420,6 +420,7 @@ pub use rune_motion::Velocity;
 pub use rune_spell as spell;
 pub use runtime::Cx;
 pub use runtime::ElementInfo;
+pub use a11y::by_path::AccessibleElement;
 pub use runtime::Env;
 pub use runtime::HelpLook;
 pub use runtime::ImageMenu;
