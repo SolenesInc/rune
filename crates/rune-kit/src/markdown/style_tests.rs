@@ -274,6 +274,8 @@ fn inline_code_text_colours_plain_code_spans_and_preserves_links_and_code_links(
         images: None,
         on_image: None,
         missing_image: None,
+        #[cfg(feature = "mermaid")]
+        diagram_source_frame: None,
         flow: Cell::default(),
     };
 
@@ -822,6 +824,8 @@ fn strong_color_and_heading_color_default_none_hash_and_respect_inline_precedenc
         images: None,
         on_image: None,
         missing_image: None,
+        #[cfg(feature = "mermaid")]
+        diagram_source_frame: None,
         flow: Cell::default(),
     };
 

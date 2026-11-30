@@ -299,3 +299,26 @@ fn an_app_draws_an_image_with_no_picture_in_its_own_words() {
     assert!(texts.iter().any(|t| t == "[missing image:  at plain.png]"), "an image without alt text comes too: {texts:?}");
     assert!(!texts.iter().any(|t| t == "A chart"), "the default glyph and alt text are replaced: {texts:?}");
 }
+
+#[cfg(feature = "mermaid")]
+fn source_framed_view(src: &String, _: &mut Cx<String>) -> El {
+    let md = Markdown::new(src.clone()).diagram_source_frame(|source, d| {
+        col().child(text(format!("fence {}", d.index)).key("why")).child(source)
+    });
+    col().w_full().child(md.build(&Kit::neutral(true)))
+}
+
+#[cfg(feature = "mermaid")]
+#[test]
+fn a_diagram_that_does_not_draw_comes_to_the_frame_as_its_source() {
+    let src = "```mermaid\ngraph LR\n  A --> B\n```\n\n```mermaid\nkanban\n  Todo\n```\n";
+    let mut rt = Runtime::new(src.to_owned(), source_framed_view, (480.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let within = |block: &str, key: &str| {
+        let b = els.iter().find(|e| e.key.as_deref() == Some(block)).unwrap_or_else(|| panic!("{block}"));
+        els.iter().any(|e| e.key.as_deref() == Some(key) && e.path.starts_with(&b.path) && e.path != b.path)
+    };
+    assert!(within("b0", "card") && !within("b0", "why"), "a drawn diagram isn't framed as source");
+    assert!(within("b1", "source") && within("b1", "why"), "a fence shown as its source comes to the frame with it");
+}

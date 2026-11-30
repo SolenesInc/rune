@@ -313,6 +313,8 @@ pub struct Markdown {
     emoji: Option<emoji::EmojiWire>,
     images: Option<image::ImageWire>,
     on_image: Option<image::ImagePress>,
+    #[cfg(feature = "mermaid")]
+    diagram_source_frame: Option<FrameWire>,
     missing_image: Option<image::MissingFrame>,
 }
 
@@ -326,7 +328,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -522,6 +524,25 @@ impl Markdown {
         self
     }
 
+    /// Draws `f(source, frame)` in place of each closed diagram fence that shows its source as a
+    /// code block instead of drawing, because its type isn't one that draws or its lines don't
+    /// read as one, so an app can say why above it. Diagrams that draw go to
+    /// [`Self::diagram_frame`].
+    ///
+    /// ```
+    /// # use rune::{col, text};
+    /// # use rune_kit::Markdown;
+    /// # let src = "";
+    /// # let _ =
+    /// Markdown::new(src).diagram_source_frame(|source, _| col().child(text("Diagram failed to render")).child(source))
+    /// # ;
+    /// ```
+    #[cfg(feature = "mermaid")]
+    pub fn diagram_source_frame(mut self, f: impl Fn(El, &DiagramFrame<'_>) -> El + 'static) -> Self {
+        self.diagram_source_frame = Some(Rc::new(f));
+        self
+    }
+
     /// Draws `f(card, frame)` in place of each code block's card, so an app can put its own
     /// controls on it (a Copy button). Diagrams that draw as their source and diff fences don't
     /// come here (see [`Self::diff_frame`]).
@@ -706,7 +727,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, flow: Cell::default() };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)

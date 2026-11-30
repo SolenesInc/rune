@@ -441,7 +441,11 @@ impl Renderer {
                 return holder();
             }
             // Mermaid source fallback stays unwrapped; wrapping applies to regular code blocks.
-            col().w_full().child(self.code(src, source, map, false).key("source"))
+            let shown = col().w_full().child(self.code(src, source, map, false).key("source"));
+            match &self.diagram_source_frame {
+                Some(f) if !open => f(shown, &DiagramFrame { index, source: src, open }),
+                _ => shown,
+            }
         }
         #[cfg(not(feature = "mermaid"))]
         // Mermaid source fallback stays unwrapped; wrapping applies to regular code blocks.

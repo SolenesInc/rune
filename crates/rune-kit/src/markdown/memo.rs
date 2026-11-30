@@ -307,6 +307,8 @@ fn compute_base(r: &Renderer) -> (u64, u64) {
         #[cfg(feature = "mermaid")]
         diagram_frame: _,
         code_frame: _, diff_frame: _, quote_frame: _, images: _, on_image: _,
+        #[cfg(feature = "mermaid")]
+        diagram_source_frame: _,
         missing_image: _,
         tentative: _, current_block_key: _, flow: _,
     } = r;
@@ -404,7 +406,7 @@ impl Renderer {
         if flags & HAS_CODE != 0 && (!self.highlighter.is_builtin() || self.code_frame.as_ref().is_some_and(|w| w.frame.is_some() || w.wrap.is_some())) { return false; }
         if flags & HAS_MERMAID != 0 {
             #[cfg(feature = "mermaid")]
-            if self.diagram_frame.is_some() { return false; }
+            if self.diagram_frame.is_some() || self.diagram_source_frame.is_some() { return false; }
             if !self.highlighter.is_builtin() { return false; }
         }
         if flags & HAS_IMAGE != 0 && (self.images.is_some() || self.on_image.is_some() || self.missing_image.is_some()) { return false; }
