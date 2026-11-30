@@ -499,12 +499,22 @@ impl RuntimeCore {
 
     /// The node holding keyboard focus, when it is in the sent tree.
     fn a11y_focus_now(&self) -> AkId {
-        let Some(i) = self.focused_index() else { return ROOT };
+        let Some(i) = self.focused_index().or_else(|| self.a11y_key_holder()) else { return ROOT };
         let n = &self.tree.nodes[i];
         let id = self.link_focus().filter(|&k| n.text.as_ref().is_some_and(|t| k < t.cold.links.len()))
             .map_or(element_id(n.id), |k| link_id(n.id, k));
         let sent = self.host.a11y().is_some_and(|t| t.sent.contains_key(&id.0));
         if sent { id } else { ROOT }
+    }
+
+    /// The first element in the tree that [`El::holds_keys`], which assistive technology
+    /// treats as focused while no element has keyboard focus.
+    fn a11y_key_holder(&self) -> Option<usize> {
+        let sent = self.host.a11y()?;
+        (0..self.tree.nodes.len()).find(|&i| {
+            let n = &self.tree.nodes[i];
+            n.a11y.more.as_ref().is_some_and(|m| m.holds_keys) && sent.sent.contains_key(&element_id(n.id).0)
+        })
     }
 
     /// The whole tree now, whether or not a client listens: `--tree` and tests read it.
@@ -615,6 +625,7 @@ impl RuntimeCore {
         let mut long_fields = Vec::new();
         let mut modal_hidden_live = Vec::new();
         let mut focus = ROOT;
+        let mut holder = None;
         let focused = self.focused_index();
         let content = self.a11y_content_prints();
         let mut spoken = rustc_hash::FxHashMap::default();
@@ -696,6 +707,7 @@ impl RuntimeCore {
                     focus = self.link_focus().filter(|&k| n.text.as_ref().is_some_and(|t| k < t.cold.links.len()))
                         .map_or(id, |k| link_id(n.id, k));
                 }
+                if holder.is_none() && n.a11y.more.as_ref().is_some_and(|m| m.holds_keys) { holder = Some(id); }
                 slots.push(Slot { id, element: Some(i), walk: w, role, print, live_sig, set_size: None });
                 w.slot = slots.len() - 1;
             }
@@ -713,6 +725,7 @@ impl RuntimeCore {
         for (k, s) in slots.iter_mut().enumerate() {
             s.print = mix(mix(s.print, kid_prints[k]), s.set_size.map_or(0, |(n, _)| n as u64 + 1));
         }
+        if focused.is_none() && let Some(holder) = holder { focus = holder; }
         Found { slots, kids, focus, scrollers, long_fields, modal_hidden_live }
     }
 
