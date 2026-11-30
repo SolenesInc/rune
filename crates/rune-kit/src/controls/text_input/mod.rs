@@ -305,7 +305,7 @@ macro_rules! field_hook_forwarders {
         /// app, a hidden window), Tab, a click elsewhere or `Tx::focus` moving it off, so a form
         /// can commit a half-typed value. Use [`Self::on_focus_change`] for in-window focus gain
         /// and loss that stays silent on window deactivation and return. Return stays
-        /// [`Self::on_submit`]. An open IME composition is finished first. Not called for a field
+        /// [`Self::on_submit`]. An open IME composition is finished first. Also called for a field
         /// removed from the view while focused. Skipped when disabled. Keys are untouched: held
         /// modifiers still release ([`El::on_focus_lost`](rune::El::on_focus_lost)).
         /// ```

@@ -1,5 +1,5 @@
 //! `on_blur` on `TextInput`, `TextArea` and `TextField`: window focus loss and focus moving
-//! off the field commit, Return does not, and a disabled field never hears it.
+//! off the field or out of the view commit, Return does not, and a disabled field never hears it.
 
 use rune::{Cx, El, Env, Key, KeyEvent, Modifier, Mods, PhysicalInput, PhysicalKeyCode, Runtime, TextEdit, col, el, text};
 use rune_kit::{Kit, TextArea, TextField, TextInput};
@@ -114,15 +114,18 @@ fn return_submits_without_blur_and_moving_focus_blurs() {
 }
 
 #[test]
-fn disabled_or_removed_fields_do_not_blur() {
+fn a_focused_field_removed_from_the_view_blurs_once() {
     let mut rt = runtime();
     focus(&mut rt, |s| &mut s.input);
+    type_text(&mut rt, "kept");
     rt.update(|s, _| s.shown = false);
     rt.frame(0.0);
-    rt.window_focus(false);
     rt.frame(0.0);
-    assert!(!rt.state.blurred.iter().any(|(who, _)| *who == "input"), "{:?}", rt.state.blurred);
+    assert_eq!(rt.state.blurred, [("input", "kept".to_owned())]);
+}
 
+#[test]
+fn a_disabled_field_does_not_blur() {
     let mut rt = runtime();
     rt.update(|s, _| s.disabled = true);
     rt.frame(0.0);

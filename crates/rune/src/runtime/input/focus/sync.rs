@@ -132,6 +132,7 @@ impl RuntimeCore {
         if asked.is_none() && let Some(owed) = waits { self.kbd.focus_owed = Some(owed); }
         let old_path = self.kbd.focus.owned();
         let moved = old_path.as_deref() != next.as_deref();
+        let removed_focus_lost = self.removed_focus_lost(old_path.as_deref(), next.as_deref(), nodes);
         let was_built = std::mem::replace(&mut self.tree.built, false);
         std::mem::swap(&mut self.tree.nodes, nodes);
         self.nodes_replaced();
@@ -155,6 +156,12 @@ impl RuntimeCore {
             changed |= dirty;
             self.finish_focus_tx(app, &mut cb_tx);
         }
+        if let Some(f) = removed_focus_lost && !self.kbd.focus_lost_sent {
+            let mut one = self.transaction(app);
+            f(app.states(), &mut one);
+            self.finish_focus_tx(app, &mut one);
+            changed = true;
+        }
         if blurred && self.kbd.focus.path().is_none() {
             // An explicit blur is not the temporary pointer-down blur of a scrim, and nothing
             // hands focus on from it: only a control the user blurred and then left does.
@@ -169,6 +176,17 @@ impl RuntimeCore {
         }
         self.kbd.prune_unmounted_focused(nodes, &self.commit.virtual_inputs);
         changed
+    }
+
+    /// The `El::on_focus_lost` of the focused element that the rebuilt `nodes` leave out, unless
+    /// it is a field whose model `next` focuses again under another path.
+    fn removed_focus_lost(&self, old: Option<&str>, next: Option<&str>, nodes: &[Node]) -> Option<crate::input::physical_input::FocusLostFn> {
+        let old = old.filter(|p| !nodes.iter().any(|n| n.path == *p))?;
+        let gone = self.tree.nodes.iter().find(|n| n.path == old)?;
+        let remounted = next.and_then(|p| nodes.iter().find(|n| n.path == p)).and_then(|n| n.input.as_ref())
+            .zip(gone.input.as_ref())
+            .is_some_and(|(now, was)| now.edit.same_model(&was.edit));
+        (!remounted).then(|| gone.focus.focus_lost.clone()).flatten()
     }
 
     /// In a group whose selection follows focus, focus follows selection too: when the app

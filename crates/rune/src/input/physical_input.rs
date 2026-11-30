@@ -47,7 +47,7 @@ impl crate::El {
         self
     }
     /// Called when this element has focus and loses it: the window deactivating (another app,
-    /// a hidden window) or focus moving off it inside the window. Use
+    /// a hidden window), focus moving off it inside the window, or a rebuild removing it. Use
     /// [`El::on_focus_change`](Self::on_focus_change) for in-window focus gain and loss that
     /// stays silent on window deactivation and return. It only observes: the element's
     /// `on_physical_input` and held modifier keys still hear `FocusLost` as if it weren't there,
