@@ -516,7 +516,7 @@ impl Drop for Receiving {
 }
 
 /// The host an engine's activations belong to.
-struct Delivery<S> {
+struct Delivery<S: 'static> {
     shared: std::sync::Weak<Shared<S>>,
     generation: u64,
     wake: Waker,

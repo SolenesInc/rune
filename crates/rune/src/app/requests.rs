@@ -334,30 +334,33 @@ impl SharedCore {
     }
 }
 
-pub(crate) struct Shared<S> {
+pub(crate) struct Shared<S: 'static> {
     pub(crate) core: Arc<SharedCore>,
     pub(crate) menus: crate::native_menu::Hub<S>,
     pub(crate) shortcuts: crate::shortcuts::Hub<S>,
     updates: Mutex<Vec<Update<S>>>,
+    /// `AppHandle::inspect`, run after the updates (`app/inspect.rs`).
+    pub(super) inspections: Mutex<Vec<super::inspect::Inspection<S>>>,
 }
 
-impl<S> Default for Shared<S> {
+impl<S: 'static> Default for Shared<S> {
     fn default() -> Self {
         Shared {
             core: Arc::default(),
             menus: crate::native_menu::Hub::default(),
             shortcuts: crate::shortcuts::Hub::default(),
             updates: Mutex::default(),
+            inspections: Mutex::default(),
         }
     }
 }
 
-impl<S> std::ops::Deref for Shared<S> {
+impl<S: 'static> std::ops::Deref for Shared<S> {
     type Target = SharedCore;
     fn deref(&self) -> &SharedCore { &self.core }
 }
 
-impl<S> Shared<S> {
+impl<S: 'static> Shared<S> {
     #[cfg(test)]
     pub fn take(&self) -> Requests<S> {
         let updates = self.take_updates();
@@ -390,6 +393,7 @@ impl<S> Shared<S> {
             minimize = minimize.max(ordered);
             after(changed);
         }
+        for f in self.take_inspections() { after(super::inspect::inspect(rt, f)); }
         self.core.finish_drain_window(rt.core_mut(), minimize)
     }
 

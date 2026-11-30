@@ -35,6 +35,7 @@ use crate::tooling::{AppSpec, Args};
 mod config;
 mod handle;
 mod hooks;
+mod inspect;
 mod observability;
 mod options;
 mod quit_request;
