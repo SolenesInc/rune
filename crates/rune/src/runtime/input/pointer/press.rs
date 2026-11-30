@@ -4,7 +4,9 @@ use super::*;
 
 impl RuntimeCore {
     pub(crate) fn pointer_down(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
-        let _ = self.press_down(app, x, y, false);
+        if self.press_down(app, x, y, false) && let Some((x, y)) = self.pointer.pos {
+            self.queue_presses_within(x, y, crate::PointerButton::Primary);
+        }
     }
 
     /// Queues the focus or blur change caused by a primary press on non-textbox node `ti` at

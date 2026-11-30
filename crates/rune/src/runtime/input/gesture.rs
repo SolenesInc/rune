@@ -634,9 +634,10 @@ impl RuntimeCore {
         if button == PointerButton::Middle { self.tint_down(x, y, button); }
         // On Linux a middle click in a text field pastes the primary selection there.
         #[cfg(any(target_os = "linux", test))]
-        if primary_paste && button == PointerButton::Middle && self.primary_paste_down(x, y) { return; }
+        if primary_paste && button == PointerButton::Middle && self.primary_paste_down(x, y) { return self.queue_presses_within(x, y, button); }
         #[cfg(not(any(target_os = "linux", test)))]
         let _ = primary_paste;
+        self.queue_presses_within(x, y, button);
         self.dismiss_help();
         let hit = self.hit.top_hit(|id, r| self.hit_contains(id, r, x, y)).and_then(|id| self.tree.node_index.get(&id).copied());
         let middle = button == PointerButton::Middle;

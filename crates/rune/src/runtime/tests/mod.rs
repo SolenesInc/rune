@@ -40,6 +40,7 @@ mod pointer_hit;
 mod positioned_text;
 mod press_moving;
 mod press_pointer;
+mod press_within;
 mod read_only_input;
 mod relayout;
 mod remount;

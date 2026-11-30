@@ -478,7 +478,7 @@ impl RuntimeCore {
     fn resolve_selectable_target(&self, i: usize, x: f32, y: f32) -> usize {
         let n = &self.tree.nodes[i];
         if !self.is_selectable(i) || n.has_primary_handler() || self.link_at(i, x, y).is_some() { return i; }
-        let handles = |n: &Node| n.has_primary_handler() || n.focus.enabled;
+        let handles = |n: &Node| n.has_primary_handler() || n.focus.enabled || n.handlers.get().is_some_and(|h| h.on_press_within.is_some());
         let mut p = n.parent;
         while let Some(a) = p {
             if self.subtree_exiting(a) || !self.pointer_allowed(a) || self.tree.nodes[a].handlers.modal.is_some() { break; }
