@@ -5,6 +5,7 @@ use super::*;
 
 mod blocks;
 mod code;
+mod fork;
 mod inline;
 mod source_copy;
 
@@ -80,6 +81,10 @@ pub(super) struct Flow {
     /// The marker a copy puts before the paragraph that opens a list item, its indent, and the
     /// newlines before it: two to set a top-level list apart from the block before it.
     pub(super) lead: Option<(usize, Lead, u8)>,
+    /// Whether their text is italic, as a quote's may be.
+    pub(super) italic: bool,
+    /// Whether their text is struck through, as a finished task's may be.
+    pub(super) struck: bool,
 }
 
 /// A list item's marker as copying writes it.

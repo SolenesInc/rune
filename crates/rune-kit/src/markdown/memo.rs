@@ -336,8 +336,8 @@ fn hash_align(a: Align, h: &mut impl Hasher) {
 }
 
 fn hash_flow(f: Flow, h: &mut impl Hasher) {
-    let Flow { lists, ink, inset, cols, lead } = f;
-    (lists, ink, inset.to_bits(), cols).hash(h);
+    let Flow { lists, ink, inset, cols, lead, italic, struck } = f;
+    (lists, ink, inset.to_bits(), cols, italic, struck).hash(h);
     match lead {
         None => 0u8.hash(h),
         Some((cols, lead, before)) => {
@@ -635,7 +635,7 @@ impl Renderer {
 
     pub(super) fn table_row_width_key(
         &self, cells: &[Inline], pre: Option<&PreRow>, n: usize,
-        fkey: &(u32, u32, u32, u32, String), inline_code_key: (u32, u32, u32, u32), epoch: u64,
+        fkey: &(u32, u32, u32, u32, String), inline_code_key: (u32, u32, u32, u32, u32), epoch: u64,
     ) -> (u64, u64) {
         let mut h = PairHasher::new();
         (n, fkey, inline_code_key, epoch, cells.len().min(n)).hash(&mut h);

@@ -71,6 +71,12 @@ pub(super) struct TaskPaint {
     pub(super) top: Option<f32>,
     /// `- [~]` boxes (`None`: an accent dot in an accent-tinted outline on `fill_off`).
     pub(super) active: Option<TaskActive>,
+    /// The outline's width, and the room from the box to the item's text (`None`: the rest of
+    /// the marker column).
+    pub(super) ring: f32,
+    pub(super) gap: Option<f32>,
+    /// A checked item's text colour, struck through (`None`: drawn as an open item's).
+    pub(super) done: Option<Color>,
 }
 
 /// Default horizontal gap between a task checkbox and its item content when
@@ -121,7 +127,7 @@ impl MarkdownStyle {
             Some(left) if self.list_indent < left + t.size => left,
             _ => (indent - t.size - gap).max(0.0),
         };
-        (ml, gap)
+        (ml, t.gap.unwrap_or(gap))
     }
 
     /// Total horizontal space reserved before a task item's content inside a list with `indent`.

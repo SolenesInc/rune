@@ -97,7 +97,7 @@ impl Renderer {
                 let q = self.s.quote;
                 let saved = self.flow.get();
                 let first_task = self.next_task.get();
-                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, ..saved });
+                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, ..saved });
                 self.run_frames(
                     vec![
                         RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task },
@@ -129,7 +129,7 @@ impl Renderer {
                     Some([bullets, numbers]) if saved.lists > 0 => if start.is_some() { numbers } else { bullets },
                     _ => self.s.list_indent,
                 };
-                let space = if self.s.list_outside { rune::text::measure("x x", &[], self.s.body, None).0 - rune::text::measure("xx", &[], self.s.body, None).0 } else { 0.0 };
+                let space = self.s.marker_space();
                 self.run_frames(
                     vec![RenderFrame::List {
                         list_block: b,
@@ -193,7 +193,7 @@ impl Renderer {
                         let top = match b {
                             _ if i == 0 => 0.0,
                             Block::Heading(..) | Block::Rule | Block::Image { .. } => mt.max(*prev_mb),
-                            _ if *after_heading => *prev_mb,
+                            _ if *after_heading && !self.s.heading_margins_collapse => *prev_mb,
                             _ => mt.max(*prev_mb),
                         };
                         *prev_mb = mb;
@@ -244,7 +244,7 @@ impl Renderer {
                                 let q = self.s.quote;
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
-                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, ..saved });
+                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, italic: saved.italic || q.italic, ..saved });
                                 stack.push(RenderFrame::Quote { quote_block: b, inner, inner_maps, saved_flow: saved, first_task });
                                 stack.push(RenderFrame::Blocks { blocks: inner, pre: pb.map(|p| &*p.inner), maps: inner_maps, names: rendered_keys(inner.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
                                 descended = true;
@@ -258,7 +258,7 @@ impl Renderer {
                                     Some([bullets, numbers]) if saved.lists > 0 => if start.is_some() { numbers } else { bullets },
                                     _ => self.s.list_indent,
                                 };
-                                let space = if self.s.list_outside { rune::text::measure("x x", &[], self.s.body, None).0 - rune::text::measure("xx", &[], self.s.body, None).0 } else { 0.0 };
+                                let space = self.s.marker_space();
                                 stack.push(RenderFrame::List { list_block: b, start: *start, items, pre_items: pb.map(|p| &*p.items), item_maps, saved_flow: saved, indent, space, open_tail: child_open_tail, allow_memo: am, idx: 0, col: list_container(*start), pending_item: None });
                                 descended = true;
                                 break;
@@ -339,6 +339,7 @@ impl Renderer {
                         let st = *start;
                         if is_deep_tail {
                             self.flow.set(Flow { lists: sf.lists + 1, inset: sf.inset + ind, cols: sf.cols, lead: None, ..sf });
+                            self.item_done(None);
                             *pending_item = Some((k, gap_mt, None, true));
                             stack.push(RenderFrame::Blocks { blocks: item, pre: ipre.map(|p| &*p.inner), maps: imap, names: rendered_keys(item.len(), &[]), top_level: false, in_item: true, open_tail: item_open_tail, allow_memo: false, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
                         } else {
@@ -354,6 +355,7 @@ impl Renderer {
                                 ind
                             };
                             self.flow.set(Flow { lists: sf.lists + 1, inset: sf.inset + item_inset, cols: sf.cols + lead.width(), lead: Some((sf.cols, lead, if k == 0 && sf.lists == 0 { 2 } else { 1 })), ..sf });
+                            self.item_done(task);
                             if task.is_none() && am && !item_open_tail {
                                 let (src_at, src_n) = (self.next_source.get(), ipre.map_or_else(|| item.iter().map(memo::source_count).sum::<usize>(), |p| p.src_n as usize));
                                 let (task_at, task_n) = (self.next_task.get(), ipre.map_or_else(|| item.iter().map(memo::task_count).sum::<usize>(), |p| p.task_n as usize));
@@ -423,7 +425,7 @@ impl Renderer {
             .center()
             .radius(t.radius)
             .fill(fill)
-            .border(1.0, border)
+            .border(t.ring, border)
             .token_motion(t.motion)
             .focus_ring(1.0, 0.0, t.focus_ring)
             .child(mark)
@@ -453,7 +455,7 @@ impl Renderer {
 
     fn list_marker(&self, start: Option<u64>, k: usize, indent: f32, space: f32) -> El {
         let s = &self.s;
-        if start.is_none() && s.list_outside {
+        if start.is_none() && s.list_outside && s.list_marker_gap.is_none() {
             el().w(indent).h(s.item_font().line_px()).child(el().outside_list_disc(s.item_font()).fill(s.marker_ink()))
         } else {
             let words = start.map_or_else(|| "•".into(), |num| format!("{}.", num + k as u64));
@@ -583,7 +585,7 @@ impl Renderer {
             }
             Block::Image { src, alt, title } => self.image(src, alt, title),
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
-            Block::Rule => el().w_full().h(0.5).fill(s.rule),
+            Block::Rule => el().w_full().h(s.line).fill(s.rule),
             Block::List { .. } | Block::Quote(_) => unreachable!(),
         }
     }

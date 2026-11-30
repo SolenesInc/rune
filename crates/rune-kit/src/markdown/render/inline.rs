@@ -79,7 +79,7 @@ impl Renderer {
                 Style::Code if self.code_link_color(a, b, inl).is_some() => {
                     sp.mono = true;
                     sp.weight = Some(s.inline_code_weight);
-                    sp.size = Some(base * s.inline_code_scale);
+                    sp.size = Some(s.inline_code_size_in(base));
                     sp.color = self.code_link_color(a, b, inl);
                     code.push(sp);
                     continue;
@@ -88,7 +88,7 @@ impl Renderer {
                     let link_base = in_link.and_then(|l| l.size).unwrap_or(base);
                     sp.mono = true;
                     sp.weight = Some(s.inline_code_weight);
-                    sp.size = Some(link_base * s.inline_code_scale);
+                    sp.size = Some(s.inline_code_size_in(link_base));
                     // Code inside a link reads as part of the link's label: it inherits the link's
                     // colour, underline and hover with no code-pill background or padding.
                     if in_link.is_none() {
@@ -221,6 +221,7 @@ impl Renderer {
     }
 
     pub(in crate::markdown) fn para(&self, inl: &Inline, map: Option<&SpanMap>, style: TextStyle, color: Color) -> El {
+        let style = self.flow_font(style);
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
         let mut e = rich(inl.text.clone(), self.spans(inl, style)).font(style).color(color).exact_lines();
@@ -228,6 +229,7 @@ impl Renderer {
             e = e.wrap_anywhere();
         }
         let e = self.with_reveal(self.with_emoji(self.with_math(e, inl, style, color), inl, style)).w_full();
+        let e = self.flow_strike(e, inl.text.len());
         let e = bidi::directed(bidi::isolated(e, inl), bidi::inline_dir(inl));
         // A copy puts a blank line around a paragraph, one newline around a list item's first
         // with its marker before it.

@@ -421,10 +421,10 @@ impl Renderer {
         let body_font = self.body_font();
         let head_pad = self.head_pad();
         let build_head = || self.table_row(&t.head, head_maps, t, &cols, widths, head_font, s.table_head_text, head_pad, "columnheader").key("th");
-        let rule = |key: String| el().key(key).w_full().h(0.5).fill(s.table_rule).a11y_hidden();
+        let rule = |key: String| el().key(key).w_full().h(s.line).fill(s.table_rule).a11y_hidden();
         let row_at = |i: usize, cells: &[Inline]| {
             let rmap = row_maps.get(i).map_or(&[][..], Vec::as_slice);
-            let r = self.table_row(cells, rmap, t, &cols, widths, body_font, s.text, s.table_pad, "cell").key(format!("r{i}"));
+            let r = self.table_row(cells, rmap, t, &cols, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell").key(format!("r{i}"));
             match s.table_row_hover {
                 Some(c) => {
                     let r = r.hover(c);
@@ -469,8 +469,8 @@ impl Renderer {
                     let rpre = pre.and_then(|p| p.rows.get(i));
                     let rkey = format!("r{i}");
                     let extra = hash_of((2u8, bordered));
-                    let style_row = |row: El| if bordered { row.border_sides([0.0, 0.0, 0.5, 0.0], s.table_rule).border_layout() } else { row };
-                    let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.text, s.table_pad, "cell", &rkey, extra)).flatten() {
+                    let style_row = |row: El| if bordered { row.border_sides([0.0, 0.0, s.line, 0.0], s.table_rule).border_layout() } else { row };
+                    let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra)).flatten() {
                         Some(digest) => rune::memo::cached(digest, || {
                             super::memo::note_block_build();
                             style_row(row_at(i, cells))
@@ -516,7 +516,7 @@ impl Renderer {
                 let round_bottom = ring.is_some() && s.table_row_hover.is_some() && i + 1 == t.rows.len();
                 let extra = if round_bottom { hash_of((4u8, true, r.to_bits())) } else { 4 };
                 let style_row = |row: El| if round_bottom { row.clip_corners([0.0, 0.0, r, r]) } else { row };
-                let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.text, s.table_pad, "cell", &rkey, extra)).flatten() {
+                let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra)).flatten() {
                     Some(digest) => rune::memo::cached(digest, || {
                         super::memo::note_block_build();
                         style_row(row_at(i, cells))
@@ -664,6 +664,7 @@ impl Renderer {
             self.s.inline_code_weight.to_bits(),
             self.s.inline_code_pad.to_bits(),
             self.s.strong_weight.to_bits(),
+            self.s.inline_code_size.map_or(0, f32::to_bits),
         );
         let head_fkey = font_key(head);
         let body_fkey = font_key(body);
