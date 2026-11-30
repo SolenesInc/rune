@@ -188,6 +188,8 @@ pub(in crate::runtime) struct Glides {
     size: [f32; 2],
     /// A layer's correction still has a visible way to go.
     easing: bool,
+    /// This frame lands every motion (`Runtime::settle_all`): a layer holds where it is, on the grid.
+    settled: bool,
 }
 
 /// Frames a glide outlives its node's last paint (a cached subtree, a removed node).
@@ -260,10 +262,10 @@ fn reach(map: [f32; 4], size: [f32; 2]) -> f32 {
 
 impl Glides {
     /// Called once before each paint pass, at animation time `t`, in a window `size` across
-    /// (device px).
-    pub(in crate::runtime) fn begin_frame(&mut self, t: f64, size: [f32; 2]) {
+    /// (device px), on a frame that lands every motion when `settled`.
+    pub(in crate::runtime) fn begin_frame(&mut self, t: f64, size: [f32; 2], settled: bool) {
         self.frame = self.frame.wrapping_add(1);
-        (self.t, self.size) = (t, size);
+        (self.t, self.size, self.settled) = (t, size, settled);
         self.now.clear();
         self.easing = false;
         let frame = self.frame;
@@ -295,7 +297,10 @@ impl Glides {
             x * x * (3.0 - 2.0 * x)
         };
         let to;
-        if reach(affine(l.rect, cur), size) > 1.0 / 256.0 {
+        if self.settled {
+            (l.rect, l.phase, l.outs) = (cur, LayerPhase::Rest { since: f64::NEG_INFINITY }, [(cur, 0.0); 2]);
+            to = 1.0;
+        } else if reach(affine(l.rect, cur), size) > 1.0 / 256.0 {
             if let LayerPhase::Rest { since } = l.phase {
                 // It drew `f` of this rest's correction, and `1 - f` of what the rests before it
                 // still drew.
@@ -601,7 +606,7 @@ mod layer_tests {
         let (id, frame) = (NodeId(1), 1.0 / 60.0);
         let mut g = Glides::default();
         let paint = |g: &mut Glides, t: f64, r: [f32; 4]| {
-            g.begin_frame(t, [800.0, 600.0]);
+            g.begin_frame(t, [800.0, 600.0], false);
             g.layer(id, (r, r), [0.0; 2], false);
             (g.layers[&id].phase, g.now[0].to)
         };
@@ -623,28 +628,28 @@ mod layer_tests {
         let m = Motion { by: [4.0, 0.0, 4.0, 0.0], rest: [12.3, 10.3, 52.3, 50.3], k: 1.0 };
         let still = snap(r, [0.0; 4], [0.0; 2], None, |_, c| c).0;
         let mut g = Glides::default();
-        g.begin_frame(0.0, size);
+        g.begin_frame(0.0, size, false);
         assert_eq!(g.at_rest(a, r, [0.0; 2], None).0, still);
         assert!(g.glides.is_empty() && g.gliding == 0, "nothing glides: at rest records nothing");
 
-        g.begin_frame(1.0 / 60.0, size);
+        g.begin_frame(1.0 / 60.0, size, false);
         g.glide(a, m, r, [0.0; 2], None);
         assert!(g.glides.contains_key(&a) && g.gliding & glide_bit(a) != 0);
         assert_eq!(g.at_rest(b, r, [0.0; 2], None).0, still);
         assert!(g.glides.contains_key(&a) && !g.glides.contains_key(&b), "another node at rest leaves a's glide");
 
-        g.begin_frame(2.0 / 60.0, size);
+        g.begin_frame(2.0 / 60.0, size, false);
         assert_eq!(g.at_rest(a, r, [0.0; 2], None).0, still);
         assert!(!g.glides.contains_key(&a), "a at rest lets go of its glide");
 
         // Gliding again starts over from where it draws at rest, as a node that never glided.
         let mut fresh = Glides::default();
-        fresh.begin_frame(3.0 / 60.0, size);
-        g.begin_frame(3.0 / 60.0, size);
+        fresh.begin_frame(3.0 / 60.0, size, false);
+        g.begin_frame(3.0 / 60.0, size, false);
         assert_eq!(g.glide(a, m, r, [0.0; 2], None).0, fresh.glide(a, m, r, [0.0; 2], None).0);
 
         // Unseen for KEEP frames, a glide goes and its bit with it.
-        for f in 0..KEEP { g.begin_frame(4.0 / 60.0 + f as f64 / 60.0, size); }
+        for f in 0..KEEP { g.begin_frame(4.0 / 60.0 + f as f64 / 60.0, size, false); }
         assert!(g.glides.is_empty() && g.gliding == 0);
     }
 }

@@ -633,6 +633,7 @@ impl RuntimeCore {
         let captured = self.pointer.captured_path();
         let alone = self.hovered_alone_at(top);
         let shared = self.shared_hovered_at(top);
+        let lands = self.settled;
         for i in 0..self.tree.nodes.len() {
             let n = &self.tree.nodes[i];
             let press_scale = n.handlers.get().and_then(|h| h.press_scale);
@@ -640,14 +641,20 @@ impl RuntimeCore {
             // An element with curves of its own for its group styles has a track of its own.
             if n.vis.group_motion.is_some()
                 && let Some(f) = self.member_flip(i, top, captured, alone, &shared)
-                && f.changed
             {
-                flips.push(f);
+                if f.changed {
+                    flips.push(f);
+                } else if lands && self.scene.store().is_animating(f.id, P_GROUP_LIT) {
+                    self.scene.set(f.id, P_GROUP_LIT, f.on as u8 as f32);
+                }
             }
             if !n.vis.tracks_hover_paint() && !n.vis_flags.hover_group() && !n.vis.tracks_press() && press_scale.is_none() && press_offset.is_none() { continue; }
             if self.subtree_exiting(i) { continue; }
             match self.hover_flip(i, top, captured, alone, &shared) {
                 Some(f) if f.changed => flips.push(f),
+                Some(f) if lands && self.scene.store().is_animating(f.id, P_HOVER) => {
+                    self.scene.set(f.id, P_HOVER, f.on as u8 as f32);
+                }
                 // Default hover animations inherit velocity and have no completion token.
                 // An unchanged target preserves its trajectory in the store already; avoid
                 // dirtying the scene node for that no-op. Custom animations may carry an
@@ -720,7 +727,7 @@ impl RuntimeCore {
             // until the track does.
             let prop = if f.member { P_GROUP_LIT } else { P_HOVER };
             if paint_tracks::ready_from_rest(&mut self.scene, f.id, prop, 0.0, f.on as u8 as f32) {
-                if !f.member && unseen.get_or_insert_with(|| self.drew_nothing()).get(f.i).copied().unwrap_or(false) {
+                if lands || (!f.member && unseen.get_or_insert_with(|| self.drew_nothing()).get(f.i).copied().unwrap_or(false)) {
                     self.scene.set(f.id, prop, f.on as u8 as f32);
                 } else {
                     self.scene.animate(f.id, prop, f.on as u8 as f32, f.anim);
