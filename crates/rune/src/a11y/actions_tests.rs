@@ -2,7 +2,7 @@
 
 use accesskit::{Action as Ak, ActionData, ActionRequest, TreeId};
 
-use crate::{Cx, El, Env, Runtime, TextEdit, col, el, text_input};
+use crate::{Cx, El, Env, Runtime, ScrollSpec, TextEdit, col, el, text, text_input};
 
 struct Slider {
     value: f64,
@@ -782,4 +782,35 @@ fn delegated_a11y_action_mirrors_and_dispatches_on_web() {
     assert!(!rt.web_a11y_action(&json!({"kind": "a11y_press", "path": disabled_path})));
     rt.frame(0.016);
     assert_eq!(rt.state.log, vec![("o1".to_owned(), Ak::Click), ("t1".to_owned(), Ak::Click)]);
+}
+
+fn nested(_: &(), _: &mut Cx<()>) -> El {
+    let inner = col()
+        .key("inner")
+        .h(60.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().h(200.0))
+        .child(text("Deep").key("deep").h(20.0));
+    col()
+        .key("outer")
+        .h(200.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().h(600.0))
+        .child(inner)
+}
+
+#[test]
+fn scroll_into_view_reveals_through_every_scroll_view_around_the_element() {
+    let mut rt = Runtime::new((), nested, (300.0, 200.0), Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.0); }
+    let shown = |rt: &Runtime<()>| {
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("deep")).unwrap();
+        e.visible[3]
+    };
+    assert_eq!(shown(&rt), 0.0, "the row starts out of view");
+
+    assert!(rt.accessibility_action("deep", Ak::ScrollIntoView, None));
+    for _ in 0..4 { rt.frame(0.0); }
+
+    assert_eq!(shown(&rt), 20.0, "the whole row shows in the window");
 }

@@ -309,7 +309,12 @@ impl RuntimeCore {
                 self.set_caret_browse_selection(app, &path, anchor_path, anchor, focus_path, focus)
             }
             A11yAct::ScrollIntoView => {
+                let viewports: Vec<String> = self.tree.nodes.iter().position(|n| n.path == path).into_iter()
+                    .flat_map(|i| std::iter::successors(self.viewport_of(i), |&v| self.viewport_of(v)))
+                    .map(|v| self.tree.nodes[v].path.clone())
+                    .collect();
                 tx.scroll_into_view(path);
+                for viewport in viewports { tx.scroll_into_view(viewport); }
                 true
             }
             A11yAct::Scroll { x, y, pages } => {

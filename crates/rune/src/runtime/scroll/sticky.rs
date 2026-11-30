@@ -220,7 +220,7 @@ impl RuntimeCore {
     }
 
     /// The nearest vertical scroll viewport around node `i`.
-    pub(in crate::runtime) fn viewport_of(&self, i: usize) -> Option<usize> {
+    pub(crate) fn viewport_of(&self, i: usize) -> Option<usize> {
         vertical_viewport(&self.tree.nodes, i)
     }
 
