@@ -100,6 +100,17 @@ impl MarkdownStyle {
         self
     }
 
+    /// A code block that scrolls sideways ([`Markdown::scroll_wide`]) gets a scroll bar in
+    /// `style` along its bottom edge, as a web page's `pre { overflow-x: auto }` does: an overlay
+    /// bar draws over the block's bottom padding, and a classic one (the system showing classic
+    /// bars, or an [`ScrollBarStyle::always_visible`](crate::ScrollBarStyle::always_visible) bar) adds its strip
+    /// under the padding while the code overflows ([`ScrollBarStyle::room`](crate::ScrollBarStyle::room)).
+    /// None by default.
+    pub fn code_scroll_bar(mut self, style: crate::ScrollBarStyle) -> Self {
+        self.code_bar = Some(style);
+        self
+    }
+
     pub(in crate::markdown) fn para_font(&self, lists: u32) -> TextStyle {
         if lists > 0 { self.item_font() } else { self.body }
     }

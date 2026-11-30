@@ -1,3 +1,4 @@
+mod fork_code_scroll_bar;
 mod fork_prose_measure;
 mod markdown;
 mod markdown_blocks_and_highlights;

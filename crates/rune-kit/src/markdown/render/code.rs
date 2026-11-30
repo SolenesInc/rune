@@ -347,7 +347,11 @@ impl Renderer {
             } else {
                 inner.child(self.select(body))
             };
-            return frame.child(viewport.child(inner));
+            let viewport = viewport.child(inner);
+            return frame.child(match s.code_bar {
+                Some(bar) => crate::ScrollBar::scroll_bar_styled(viewport, bar.horizontal().room()),
+                None => viewport,
+            });
         }
         frame.px(s.code_block_pad[0]).py(s.code_block_pad[1]).child(self.select(body.w_full()))
     }
