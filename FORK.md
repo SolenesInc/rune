@@ -94,6 +94,26 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   leaves the corner between them; the fork's
   `a_viewport_scrolling_both_ways_carries_both_bars_and_leaves_the_corner_between_them` passes
   against it. `ScrollBarStyle::inside` stays, as upstream has it.
+- `ScrollBarStyle::always` (fork main's row 90): upstream's `ScrollBarStyle::always_visible`.
+  The fork's `an_always_shown_bar_stays_up_at_rest_under_every_system_setting` passes against
+  it (`rune-kit/src/scroll_bar/always_visible_tests.rs`).
+- `Sequence::repeat` (fork main's row 113): upstream's `Sequence::repeating`. The fork's
+  `a_repeating_sequence_bounces_every_lap_without_commits_and_cools_to_rest_when_dropped`
+  passes against it (`runtime/tests/sequence_repeating.rs`).
+- `Tx::focus_within()` with no key, from the press-within row (fork main's row 21):
+  upstream's `Tx::focus_within(key)` answers inside `on_press_within` after the press moved
+  the focus, and the row's focus test passes with the element's key.
+- `Markdown::id` (fork main's row 107): upstream keeps each wide block's scroll bar by its
+  element path, and the fork's test that each wide block keeps its own bar passes without it.
+- The block margins of fork main's row 95 (`paragraph_margin`, `list_margin`,
+  `quote_margin`, `rule_margin`): upstream's margin builders, which take a top and a bottom.
+- Left: `list_tabular_figures` (fork main's row 95). Upstream always sets ordered list
+  numbers in tabular figures, so nothing turns it on, and the fork's test of it is not ported.
+- Left: an alert's bar running the whole height of its box (fork main's row 92). Upstream
+  draws no GFM alerts.
+- Left: the `<details>`/`<summary>` source map of fork main's row 179 and its drawn-text
+  test, which reads the fork's `Markdown::drawn`. attn's annotations in a `<summary>` wait on
+  them.
 
 The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
 patched areas' tests on macOS for each push to `attn`.

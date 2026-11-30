@@ -349,6 +349,8 @@ fn attach_xy(vertical: ScrollBarStyle, horizontal: ScrollBarStyle, key: &str, ou
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod always_visible_tests;
+#[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
 mod visibility_tests;

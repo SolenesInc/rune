@@ -59,6 +59,7 @@ mod secure_text;
 mod selection_edge_walk;
 mod selection_phase;
 mod selection_phase_virtual;
+mod sequence_repeating;
 mod settle_input;
 mod shimmer;
 mod shrink_first;
