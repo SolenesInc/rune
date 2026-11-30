@@ -157,3 +157,50 @@ fn under_controls_keep_focus_a_press_on_a_control_that_takes_physical_keys_focus
 fn rt_focused(rt: &Runtime<Recorder>) -> Option<String> {
     rt.elements().iter().find(|e| e.focused).and_then(|e| e.key.clone())
 }
+
+#[derive(Default)]
+struct Pane {
+    field: TextEdit,
+    presses: u32,
+}
+
+fn pane_view(s: &Pane, cx: &mut Cx<Pane>) -> El {
+    cx.controls_keep_focus();
+    col()
+        .size(300.0, 100.0)
+        .child(
+            crate::text_input(&s.field, TextStyle::new(14.0, 400.0))
+                .key("field")
+                .w(150.0)
+                .on_edit(|s: &mut Pane| &mut s.field),
+        )
+        .child(
+            row()
+                .key("pane")
+                .size(200.0, 40.0)
+                .focusable(true)
+                .on_key(|_: &mut Pane, _: &KeyEvent, _| false)
+                .child(
+                    row()
+                        .key("button")
+                        .role("button")
+                        .label("Go")
+                        .size(60.0, 24.0)
+                        .on_press(|s: &mut Pane| s.presses += 1),
+                ),
+        )
+}
+
+#[test]
+fn under_controls_keep_focus_a_press_on_a_button_inside_a_pane_that_hears_keys_hands_the_pane_the_keyboard() {
+    let mut s = Pane::default();
+    s.field.focused = true;
+    let mut rt = Runtime::new(s, pane_view, (300.0, 100.0), Env::default());
+    rt.frame(0.0);
+    let (x, y) = rt.find("button").expect("laid out");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.presses, 1);
+    assert_eq!(rt.elements().iter().find(|e| e.focused).and_then(|e| e.key.clone()).as_deref(), Some("pane"));
+}
