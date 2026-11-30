@@ -54,9 +54,10 @@ impl<S: 'static> App<S> {
     }
 
     /// Runs on the UI thread after each `Drawn` frame of the app's window (desktop windows and
-    /// the web runner, and never on unchanged or skipped frames), with the runtime as that frame
-    /// presented it (`Runtime::elements`, `Runtime::state`), for an app that watches its own
-    /// motion or waits for presented frames. Pair it with [`last_input`](crate::last_input) to
+    /// the web runner), and after a desktop window's `Unchanged` frame, whose build matches what
+    /// is on screen, never on skipped frames. It reads the runtime as the window shows it
+    /// (`Runtime::elements`, `Runtime::state`, `Runtime::stats`), for an app that watches its own
+    /// motion, waits for presented frames, or waits for its window to show its latest commit. Pair it with [`last_input`](crate::last_input) to
     /// tell motion the user caused from motion they didn't. Like `on_frame_encoded`, it changes
     /// nothing about when or what the window draws.
     ///

@@ -31,6 +31,7 @@ pub(in crate::window) mod lifecycle;
 pub(in crate::window) mod render;
 pub(in crate::window) mod shell_requests;
 pub(in crate::window) mod stepping;
+pub(in crate::window) mod unchanged;
 pub(in crate::window) mod window_script;
 
 #[cfg(test)]

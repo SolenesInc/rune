@@ -28,4 +28,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: "cargo test -p rune --lib --no-fail-fast -- overlay:: native_menu:: platform::macos:: app::inspect:: window::tests::a_key_that_changes_nothing_on_screen_presents_no_frame open_url::any_scheme:: runtime::tests::modal_press_through:: runtime::tests::pick_reads::"
+      - run: "cargo test -p rune --lib --no-fail-fast -- overlay:: native_menu:: platform::macos:: app::inspect:: window::tests::a_key_that_changes_nothing_on_screen_presents_no_frame open_url::any_scheme:: runtime::tests::modal_press_through:: runtime::tests::pick_reads:: window::host::unchanged::"

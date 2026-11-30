@@ -536,7 +536,7 @@ impl FrameHost for WindowFrame<'_> {
         l.stop_pacing();
         self.host.meter.set_pacing(l.pacing_state(false));
         self.state.redraw_stage.end();
-        self.host.frame_reports.unchanged(self.state.target);
+        super::unchanged::report_unchanged(&mut self.host.frame_reports, &mut *self.host.app, self.state.target);
     }
 
     fn on_quiet_will_draw(&mut self) {
