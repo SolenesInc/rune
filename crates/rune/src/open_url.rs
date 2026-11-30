@@ -13,6 +13,7 @@
 //! [`Tx::open_url_then`](crate::Tx::open_url_then) also hands the app what came of the open, on
 //! a later frame, for an inline error or a link to copy instead.
 
+mod any_scheme;
 pub(crate) mod incoming;
 pub(crate) mod instance;
 pub(crate) mod scheme;
