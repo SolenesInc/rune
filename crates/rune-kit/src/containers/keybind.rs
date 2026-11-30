@@ -69,6 +69,9 @@ impl Keybind {
         row().role("group").label(label).dir(rune::Direction::Ltr).gap(2.0).center_y().children(self.keys.into_iter().enumerate().map(
             |(i, key)| {
                 let cap = if keep_case { key } else { keycap(key) };
+                if let Some(draw) = k.keycap {
+                    return draw(k, cap).key(format!("key{i}")).a11y_hidden();
+                }
                 let mut cap_el = row()
                     .key(format!("key{i}"))
                     .min_w(height)

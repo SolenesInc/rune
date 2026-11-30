@@ -25,6 +25,7 @@ mod icon_button_metrics;
 mod image_zoom;
 mod interactive;
 mod keybind;
+mod keybind_keycap;
 mod kit_metrics;
 mod kit_motion;
 mod list_keyboard;

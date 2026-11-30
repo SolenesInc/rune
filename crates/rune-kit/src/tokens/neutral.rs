@@ -145,6 +145,7 @@ impl Kit {
             metrics: crate::Metrics::default(),
             standard_menu: None,
             standard_menu_label: None,
+            keycap: None,
         }
     }
 }

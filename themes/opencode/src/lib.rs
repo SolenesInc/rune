@@ -251,6 +251,7 @@ fn build(dark: bool) -> Kit {
         metrics: rune_kit::Metrics::default(),
         standard_menu: None,
         standard_menu_label: None,
+        keycap: None,
     }
 }
 
