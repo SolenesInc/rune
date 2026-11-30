@@ -1,8 +1,31 @@
-use rune::{Color, El, Icon, RichStyle, Span, TextEdit, Tx, col, row};
+use rune::{Color, El, Icon, RichStyle, Span, TextEdit, Tx, col, el, row};
 
 use crate::{Kit, ScrollBarStyle, State, TextAreaMetrics};
 
 use super::{EditActs, editor_input, field_shell, name_field};
+
+/// The grip's drag, given the height the field shows now, when known, and its least height.
+type ResizeDrag = Box<dyn FnOnce(El, Option<f32>, f32) -> El>;
+
+/// Drags the field's [`TextEdit::dragged_height`] from where the press found it, never below
+/// `least`; a cancelled drag puts back where it started.
+fn resize_drag<S: 'static>(lens: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> ResizeDrag {
+    Box::new(move |grip: El, shown: Option<f32>, least: f32| {
+        grip.on_drag(move |s: &mut S, d: &mut rune::Drag, _: &mut Tx| {
+            let edit = lens(s);
+            match d.phase {
+                rune::Phase::Down => d.data = edit.dragged_height().or(shown).unwrap_or(least),
+                rune::Phase::Move => edit.set_dragged_height(Some((d.data + d.dy).max(least).round())),
+                rune::Phase::Up if d.cancelled() => edit.set_dragged_height(Some(d.data)),
+                rune::Phase::Up => {}
+            }
+        })
+    })
+}
+
+fn shared_lens<S, F: for<'a> Fn(&'a mut S) -> &'a mut TextEdit>(f: std::rc::Rc<F>) -> impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit {
+    move |s| f(s)
+}
 
 #[derive(Clone, Copy)]
 enum AreaScrollBar {
@@ -29,6 +52,7 @@ pub struct TextArea {
     rows: usize,
     grow: Option<(usize, usize)>,
     max_height: Option<f32>,
+    min_height: Option<f32>,
     plain: bool,
     trailing: Option<El>,
     scroll_bar: AreaScrollBar,
@@ -36,6 +60,8 @@ pub struct TextArea {
     read_only: bool,
     state: State,
     edits: EditActs,
+    resizable: bool,
+    resize: Option<ResizeDrag>,
 }
 
 impl TextArea {
@@ -114,6 +140,7 @@ impl TextArea {
             rows: 3,
             grow: None,
             max_height: None,
+            min_height: None,
             plain: false,
             trailing: None,
             scroll_bar: AreaScrollBar::None,
@@ -121,6 +148,8 @@ impl TextArea {
             read_only: false,
             state: State::Rest,
             edits: EditActs::default(),
+            resizable: false,
+            resize: None,
         }
     }
     pub fn placeholder(mut self, p: impl Into<String>) -> Self {
@@ -169,6 +198,21 @@ impl TextArea {
     /// also stop growing at this many points of text.
     pub fn max_height(mut self, h: f32) -> Self {
         self.max_height = Some(h);
+        self
+    }
+    /// The box's least height in points (`min-height`), where its rows ask for less: the kit's
+    /// `Metrics::text_area_min_height` unless set, and none for an
+    /// [`TextArea::auto_grow`] area. A [`TextArea::resizable`] drag stops there too.
+    pub fn min_height(mut self, h: f32) -> Self {
+        self.min_height = Some(h);
+        self
+    }
+    /// A grip in the bottom-right corner drags the field taller or back to its least height
+    /// (`resize: vertical`). The dragged height lives in the field's [`TextEdit`]
+    /// ([`TextEdit::dragged_height`]) and fixes the box, scrolling longer text inside; the grip
+    /// shows once [`TextArea::on_edit`] gives the kit the edit to keep it in.
+    pub fn resizable(mut self) -> Self {
+        self.resizable = true;
         self
     }
     /// A borderless multi-line field for sitting inside a custom container, such as a chat
@@ -291,7 +335,9 @@ impl TextArea {
     }
     crate::controls::state_setters!();
     pub fn on_edit<S: 'static>(mut self, f: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> Self {
-        self.edits.edit(f);
+        let lens = std::rc::Rc::new(f);
+        self.edits.edit(shared_lens(lens.clone()));
+        self.resize = Some(resize_drag(shared_lens(lens)));
         self
     }
     pub fn on_submit<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
@@ -315,7 +361,8 @@ impl TextArea {
         let TextAreaMetrics { style, padding } = k.text_area_metrics();
         let style = self.font.unwrap_or(style);
         let (pad_x, pad_y) = self.padding.unwrap_or((padding, padding));
-        let min_height = k.text_area_min_height();
+        let min_height = self.min_height.unwrap_or_else(|| k.text_area_min_height());
+        let least = self.least_height(style.line_px(), pad_y, min_height);
         let red = self.invalid && !disabled && (k.invalid_text || self.plain);
         let ink = match (red, disabled, self.disabled_ink) {
             (true, ..) => c.danger.fg,
@@ -338,7 +385,18 @@ impl TextArea {
             Some(s) => crate::ScrollBar::scroll_bar_styled(viewport, s),
             None => viewport,
         };
-        let (content, min_h) = if let Some((min_rows, max_rows)) = self.grow {
+        let dragged = self.edit.dragged_height().filter(|_| self.resizable);
+        let (content, height) = if let Some(h) = dragged {
+            let viewport = col()
+                .key("scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec { stick_bottom: false })
+                .child(field.animate_edit_layout());
+            (attach_bar(viewport), Some(h.max(least)))
+        } else if let Some((min_rows, max_rows)) = self.grow {
             let viewport = rune::auto_grow(field, min_rows, max_rows);
             let viewport = match self.max_height {
                 Some(h) => viewport.max_h(h.min(max_rows as f32 * line).max(line)),
@@ -356,10 +414,9 @@ impl TextArea {
                 .max_h(max_inner)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(field.animate_edit_layout());
-            (attach_bar(viewport), Some(min_inner + 2.0 * pad_y))
+            (attach_bar(viewport), None)
         } else {
-            // A <textarea rows=3>: rows of its line height plus padding, at least min_height.
-            (field, Some((self.rows as f32 * line + 2.0 * pad_y).max(min_height)))
+            (field, None)
         };
         let mut e = if let Some(t) = self.trailing {
             row()
@@ -371,13 +428,37 @@ impl TextArea {
         } else {
             col().role("textbox").px(pad_x).py(pad_y).child(content)
         };
-        if let Some(h) = min_h {
-            e = e.min_h(h);
+        if let Some(h) = height {
+            e = e.h(h);
         }
+        e = e.min_h(least);
         e = match self.width {
             Some(w) => e.w(w),
             None => e.w_full(),
         };
+        if let (true, false, Some(drag)) = (self.resizable, disabled, self.resize) {
+            let box_key = format!("{}-resizable", self.key);
+            let shown = if dragged.is_none() { rune::memo::layout_size(&box_key).map(|[_, h]| h) } else { None };
+            let grip = el()
+                .key(format!("{}-grip", self.key))
+                .size(12.0, 12.0)
+                .pin(None, None, Some(2.0), Some(2.0))
+                .center()
+                .cursor(rune::Cursor::ResizeRow)
+                .child(rune::icon(k.glyph.resize_grip, 10.0).color(c.icon_muted));
+            e = e.key(box_key).child(drag(grip, shown, least));
+        }
         field_shell(k, e, self.plain, self.state, self.invalid, self.edit.focused, self.disabled_ink.is_none())
+    }
+
+    /// The box's least height: what it shows with no text, which a drag never goes below. A
+    /// `<textarea rows=3>` is its rows of its line height plus padding, at least `min_height`.
+    fn least_height(&self, line: f32, pad_y: f32, min_height: f32) -> f32 {
+        let inset = 2.0 * pad_y;
+        match (self.grow, self.max_height) {
+            (Some((min_rows, _)), _) => (min_rows as f32 * line + inset).max(self.min_height.unwrap_or(0.0)),
+            (None, Some(h)) => (self.rows as f32 * line).max(min_height - inset).min((h - inset).max(line)) + inset,
+            (None, None) => (self.rows as f32 * line + inset).max(min_height),
+        }
     }
 }

@@ -17,6 +17,7 @@ use rune_text::Link;
 mod caret_motion;
 mod direction_keys;
 mod display;
+mod field_height;
 mod history;
 mod html;
 mod ime;
@@ -153,6 +154,8 @@ pub struct TextEdit {
     pub affinity: parley::Affinity,
     /// The direction Ctrl+Left Shift or Ctrl+Right Shift set (`direction_keys`).
     dir: FieldDir,
+    /// The height a person dragged the field to ([`TextEdit::dragged_height`]).
+    dragged_height: Option<f32>,
 }
 
 impl std::fmt::Debug for TextEdit {
@@ -218,6 +221,7 @@ impl std::hash::Hash for TextEdit {
         self.revealed.hash(h);
         self.is_single_line().hash(h);
         self.dir.hash(h);
+        self.dragged_height.map(f32::to_bits).hash(h);
     }
 }
 
@@ -312,6 +316,7 @@ impl TextEdit {
             column: Column::Free,
             affinity: parley::Affinity::Downstream,
             dir: FieldDir::Natural,
+            dragged_height: None,
         }
     }
 

@@ -58,6 +58,7 @@ the patch unneeded.
 | `Menu::anchor` opens a menu beside an element the view keys elsewhere, in place of a trigger it wraps, and `Menu::build` returns an empty element; as it closes, focus goes back to where it was when it opened, not to that element (`rune-kit/src/overlays/menu/fork.rs`, `rune-kit/src/overlays/menu/mod.rs`). attn opens its row menus from a button inside a memoized list and from keys and the command palette, where no trigger can be wrapped. The row's `MenuItem::key` is upstream's | A menu's anchor is the trigger row the kit wraps, and its focus return is that row; the app reaches neither | `crates/rune-kit/tests/integration/menu_anchor.rs` |
 | `Side::Over` and rune-kit's `Placement::Center` center an anchored overlay over its anchor both ways, kept 8 points inside its bounds, with no flip (`rune/src/el/anchor.rs`, `rune/src/runtime/anchor.rs`, `rune-kit/src/overlays/overlay.rs`). attn's snooze menu sits on the middle of the agent's pane, as the Tauri app's does | Where an anchored overlay goes is worked out in the runtime from sizes the app never sees; centering on both axes needs the overlay's own height | `runtime::anchor_over_tests::an_overlay_over_its_anchor_sits_on_the_anchors_middle_whatever_its_gap_and_alignment`, `runtime::anchor_over_tests::an_overlay_over_an_anchor_by_the_windows_edge_stays_8_points_inside` |
 | `Select::height` sets a field select's trigger height, 28 points unless set (`rune-kit/src/overlays/select.rs`). attn's notebook root picker is a 24-point field select | The trigger's height is fixed inside the kit's select | `crates/rune-kit/tests/integration/select_height.rs` |
+| `TextArea::resizable` draws a grip in the field's bottom-right corner that drags it taller and back to its least height, as `resize: vertical` does; the height lives in the field's `TextEdit` (`TextEdit::dragged_height`), so no app keeps a height of its own and a memo versioned on the edit redraws. `TextArea::min_height` sets one area's least height as CSS `min-height`, in place of the kit's `Metrics::text_area_min_height`, so an area is its rows of its own type and padding tall and a drag stops there; `Glyphs::resize_grip` is the grip (`rune-kit/src/controls/text_input/area.rs`, `rune-edit/src/field_height.rs`, `rune-edit/src/lib.rs`, `rune-kit/src/tokens/glyphs.rs`, `rune-kit/src/tokens/kit.rs`). attn's asks, settings, garden and annotation fields drag taller by the kit's grip, as its Tauri app's textareas do | Each field of attn's drew and dragged its own grip from a height it kept; the box and its least height are built inside the kit's text area | `crates/rune-kit/tests/integration/text_area_resize.rs`, `crates/rune-kit/tests/integration/glyphs.rs` |
 
 Dropped when the fork moved to upstream `f3ab74c1`:
 
@@ -90,12 +91,6 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   Upstream keeps Windows and Linux OS code in those files (92 reads at the base),
   so a file list cannot tell them from a behaviour branch; `platform_override.rs`
   checks the branches a run acts on.
-- Left: the rest of the row that brought `Glyphs::select` (fork main's row 99):
-  `TextArea::resizable` with `TextEdit::dragged_height` and `TextArea::min_height`.
-  attn calls none of them.
-- Left: `TextArea::min_height` from the row that brought `TextArea::font` (fork main's
-  row 103); upstream's `Metrics::text_area_min_height` sets it for a kit. attn calls
-  neither.
 - `ScrollBarStyle::both_ways` (fork main's row 110): upstream's
   `ScrollBar::scroll_bars_xy_styled` puts a vertical and a horizontal bar on one viewport and
   leaves the corner between them; the fork's
