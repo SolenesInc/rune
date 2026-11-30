@@ -32,6 +32,8 @@ pub(in crate::runtime) enum Action {
     MiddlePress(String, Option<PointerEvent>),
     /// `El::on_any_press`: passive window-wide mouse button-down observer.
     AnyPress(String, crate::PointerButton, PointerEvent),
+    /// `El::on_press_outside`.
+    PressOutside(String),
     /// `El::on_press_within`.
     PressWithin(String),
     /// A text's link and the button that clicked it (the primary or the middle).
@@ -202,6 +204,7 @@ pub(in crate::runtime) fn live_only_handler(action: &Action) -> Option<&'static 
         Action::DoublePress(..) => "on_double_press",
         Action::MiddlePress(..) => "on_middle_press",
         Action::AnyPress(..) => "on_any_press",
+        Action::PressOutside(_) => "on_press_outside",
         Action::PressWithin(_) => "on_press_within",
         Action::Link(..) => "on_link",
         Action::LinkSecondary(..) => "on_link_secondary",
@@ -228,7 +231,7 @@ pub(in crate::runtime) fn live_only_handler(action: &Action) -> Option<&'static 
 #[cfg(debug_assertions)]
 pub(in crate::runtime) fn action_path(action: &Action) -> Option<&str> {
     match action {
-        Action::PointerMove(path, _) | Action::PointerLockMotion(path, _) | Action::DrawnLayout(path, ..) | Action::Layout(path, _) | Action::Hover(path) | Action::HoverChange(path, _) | Action::SelectionChange(path, _) | Action::Press(path, ..) | Action::DoublePress(path, ..) | Action::MiddlePress(path, ..) | Action::AnyPress(path, ..) | Action::PressWithin(path)
+        Action::PointerMove(path, _) | Action::PointerLockMotion(path, _) | Action::DrawnLayout(path, ..) | Action::Layout(path, _) | Action::Hover(path) | Action::HoverChange(path, _) | Action::SelectionChange(path, _) | Action::Press(path, ..) | Action::DoublePress(path, ..) | Action::MiddlePress(path, ..) | Action::AnyPress(path, ..) | Action::PressOutside(path) | Action::PressWithin(path)
         | Action::Link(path, ..) | Action::LinkSecondary(path, ..) | Action::LinkHover(path, ..) | Action::SecondaryPress(path, _) | Action::Drag(path, ..) | Action::DragRepeat(path, ..) | Action::DragStart(path)
         | Action::DragEnd(path, _) | Action::EdgeDrag(path, _) | Action::Visible(path, _) => Some(path),
         Action::Wheel { chain, .. } => chain.as_deref().and_then(|c| c.first()).map(String::as_str),
@@ -494,6 +497,12 @@ impl RuntimeCore {
                 log_event!(self, "any press {path}");
                 one.button = button;
                 f(app.states(), button, point, &mut one);
+                true
+            }
+            Action::PressOutside(path) => {
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_press_outside.clone()) else { return false };
+                log_event!(self, "press outside {path}");
+                f(app.states(), &mut one);
                 true
             }
             Action::PressWithin(path) => {

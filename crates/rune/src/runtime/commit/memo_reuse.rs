@@ -363,6 +363,7 @@ fn same_handlers(
         on_secondary_press,
         on_middle_press,
         on_any_press,
+        on_press_outside,
         on_press_within,
         keeps_press_from_within,
         on_hover,
@@ -429,6 +430,7 @@ fn same_handlers(
         && opt_rc_eq(&a.on_secondary_press, on_secondary_press)
         && opt_rc_eq(&a.on_middle_press, on_middle_press)
         && opt_rc_eq(&a.on_any_press, on_any_press)
+        && opt_rc_eq(&a.on_press_outside, on_press_outside)
         && opt_rc_eq(&a.on_press_within, on_press_within)
         && a.keeps_press_from_within == *keeps_press_from_within
         && opt_rc_eq(&a.on_hover, on_hover)

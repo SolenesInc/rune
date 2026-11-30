@@ -69,6 +69,7 @@ impl RuntimeCore {
             Action::SecondaryRepost { .. } => ("on_secondary_press", 3, None),
             Action::MiddlePress(p, ..) => ("on_middle_press", 3, Some(p)),
             Action::AnyPress(p, ..) => ("on_any_press", 2, Some(p)),
+            Action::PressOutside(p) => ("on_press_outside", 2, Some(p)),
             Action::PressWithin(p) => ("on_press_within", 2, Some(p)),
             Action::Link(p, ..) => ("on_link", 3, Some(p)),
             Action::LinkSecondary(p, ..) => ("on_link_secondary", 3, Some(p)),

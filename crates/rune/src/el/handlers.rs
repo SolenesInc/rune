@@ -55,6 +55,13 @@ impl El {
     pub fn on_background_press<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
         self.on_background_press_tx(move |s: &mut S, _tx: &mut Tx| f(s))
     }
+    /// Runs `f` when a primary press lands outside where this element is drawn, before the
+    /// press acts. The press still goes where it was aimed, so a card that points at the
+    /// window can step aside for a click elsewhere without a modal's inert background.
+    pub fn on_press_outside<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        self.handlers.on_press_outside = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+        self
+    }
     /// [`El::on_background_press`] with the transaction.
     pub fn on_background_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.handlers.on_press = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));

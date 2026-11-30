@@ -36,6 +36,8 @@ pub(crate) struct Handlers {
     pub on_middle_press: Option<PressFn>,
     /// `El::on_any_press`: passive window-wide mouse button-down observer.
     pub on_any_press: Option<AnyPressFn>,
+    /// `El::on_press_outside`: a primary press landed outside where the element is drawn.
+    pub on_press_outside: Option<PressFn>,
     /// `El::on_press_within`: a press landed on the element or on something it holds.
     pub on_press_within: Option<PressFn>,
     /// `El::keeps_press_from_within`.
@@ -178,6 +180,7 @@ impl Empty for Handlers {
         on_secondary_press: None,
         on_middle_press: None,
         on_any_press: None,
+        on_press_outside: None,
         on_press_within: None,
         keeps_press_from_within: false,
         on_hover: None,

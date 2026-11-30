@@ -9,6 +9,18 @@ impl RuntimeCore {
         }
     }
 
+    /// Queues `on_press_outside` for each element drawn away from (x, y).
+    fn queue_presses_outside(&mut self, x: f32, y: f32) {
+        for i in 0..self.tree.nodes.len() {
+            let n = &self.tree.nodes[i];
+            if n.handlers.get().is_none_or(|h| h.on_press_outside.is_none()) || self.subtree_exiting(i) { continue; }
+            let Some(&[left, top, w, h]) = self.paint.drawn.get(i) else { continue };
+            if x < left || x >= left + w || y < top || y >= top + h {
+                self.frame.queue.push(Action::PressOutside(n.path.clone()));
+            }
+        }
+    }
+
     /// Queues the focus or blur change caused by a primary press on non-textbox node `ti` at
     /// `(x, y)`. Mouse presses run this on down; touch presses defer it until tap-up so panning
     /// a scroll view keeps any focused field and soft keyboard open.
@@ -89,6 +101,7 @@ impl RuntimeCore {
         // A press is the hand's: hover follows the pointer through moving layout.
         self.release_hover_hold();
         self.kbd.focus.step(focus_machine::FocusEvent::Pointed);
+        self.queue_presses_outside(x, y);
         self.dismiss_help();
         // A press cancels the waits to report an enter; the next move after it starts them again.
         self.pointer.press_hover_delays();
