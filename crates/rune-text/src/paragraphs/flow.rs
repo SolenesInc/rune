@@ -365,6 +365,17 @@ impl<'a> TextFlow<'a> {
         (lo <= hi).then_some((lo, hi))
     }
 
+    /// [`Self::extent`] without the whitespace that hangs past a line's end: where its glyphs
+    /// draw.
+    pub fn ink_extent(self) -> Option<(f32, f32)> {
+        let (lo, hi) = self.pieces().flat_map(|p| p.layout.lines().map(|l| {
+            let m = l.metrics();
+            (m.inline_min_coord + m.offset, m.advance - m.hanging_advance)
+        }))
+            .fold((f32::MAX, f32::NEG_INFINITY), |(lo, hi), (start, advance)| (lo.min(start), hi.max(start + advance)));
+        (lo <= hi).then_some((lo, hi))
+    }
+
     /// Contiguous vertical extent `(top, bottom)` in device px of all visual lines intersecting
     /// content bytes `start..end`, or `None` when no line intersects it.
     #[doc(hidden)]

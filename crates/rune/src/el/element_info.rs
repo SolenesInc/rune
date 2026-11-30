@@ -63,6 +63,7 @@ impl Default for ElementInfo {
             stuck: 0.0,
             material_fallback: false,
             picture: None,
+            text_ink: None,
         }
     }
 }
