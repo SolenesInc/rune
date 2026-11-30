@@ -438,6 +438,11 @@ impl WindowHandle {
         self.send(move |slot| WakeEvent::Window(slot, request));
     }
     pub fn show(&self) { self.set_visible(true); }
+    /// Show, in front of the app's other windows and with the app's keys, without activating
+    /// the app: the window takes the keyboard now if the app has it, and when the app next
+    /// does otherwise, as a window the app opens itself does. Elsewhere than macOS the window
+    /// manager decides, as for a new window.
+    pub fn show_key(&self) { self.send(|slot| WakeEvent::Window(slot, WindowRequest::ShowKey)); }
     pub fn hide(&self) { self.set_visible(false); }
     /// [`hide`](Self::hide), with the native window off the screen before this returns, so a
     /// screen grab made next in the same handler doesn't see it. Call it on the UI thread.

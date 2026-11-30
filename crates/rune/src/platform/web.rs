@@ -167,7 +167,7 @@ fn spawn(mut app: PendingApp) -> Result<(), String> {
 }
 
 fn warn_native_window(requests: &crate::app::WindowRequests) {
-    if requests.window.as_ref().is_some_and(|r| !matches!(r, crate::app::WindowRequest::Open(_) | crate::app::WindowRequest::Show))
+    if requests.window.as_ref().is_some_and(|r| !matches!(r, crate::app::WindowRequest::Open(_) | crate::app::WindowRequest::Show | crate::app::WindowRequest::ShowKey))
         || requests.position.is_some() || requests.place.is_some() || requests.activation == Some(crate::app::Activation::Minimize) {
         web_sys::console::warn_1(&"Native window management is ignored on web.".into());
     }

@@ -231,7 +231,7 @@ impl Host {
             match request {
                 WindowRequest::Close | WindowRequest::Hide => self.window_request(event_loop, request),
                 // Refused permanently once latched.
-                WindowRequest::Show | WindowRequest::Open(_) => {}
+                WindowRequest::Show | WindowRequest::ShowKey | WindowRequest::Open(_) => {}
             }
         }
         if requests.activation == Some(Activation::Focus) { self.focus(event_loop); }

@@ -445,7 +445,7 @@ impl PageStack {
         let mut changed = false;
         for event in events {
             match event {
-                WakeEvent::Window(slot, WindowRequest::Open(_) | WindowRequest::Show) => {
+                WakeEvent::Window(slot, WindowRequest::Open(_) | WindowRequest::Show | WindowRequest::ShowKey) => {
                     changed |= self.show_slot(slot);
                 }
                 WakeEvent::Window(slot, WindowRequest::Hide) => {
@@ -486,7 +486,7 @@ impl PageStack {
                 changed |= self.set_slot_color_scheme(slot, scheme);
             }
             match batch.window {
-                Some(WindowRequest::Open(_) | WindowRequest::Show) => {
+                Some(WindowRequest::Open(_) | WindowRequest::Show | WindowRequest::ShowKey) => {
                     changed |= self.show_slot(slot);
                 }
                 Some(WindowRequest::Hide) => {

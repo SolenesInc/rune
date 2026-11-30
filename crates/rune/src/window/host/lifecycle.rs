@@ -123,6 +123,7 @@ impl Host {
         match request {
             WindowRequest::Open(token) => self.open(event_loop, token),
             WindowRequest::Show => self.show(event_loop),
+            WindowRequest::ShowKey => self.show_key(event_loop),
             WindowRequest::Hide => self.hide(event_loop),
             WindowRequest::Close => self.close(event_loop),
         }
@@ -398,7 +399,7 @@ impl Host {
         if let Some(scheme) = requests.color_scheme {
             self.set_app_color_scheme(scheme);
         }
-        let shows = matches!(requests.window, Some(WindowRequest::Show | WindowRequest::Open(_)));
+        let shows = matches!(requests.window, Some(WindowRequest::Show | WindowRequest::ShowKey | WindowRequest::Open(_)));
         let polled = wake && !quiet && self.poll_hidden(event_loop, shows);
         if let Some(position) = requests.position { self.set_position(event_loop, position); }
         if let Some(position) = requests.logical_position { self.set_logical_position(event_loop, position); }

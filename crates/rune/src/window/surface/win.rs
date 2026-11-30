@@ -528,6 +528,14 @@ impl Win {
     }
 
     /// Whether this window is backed by an adopted macOS `NSPanel`.
+    pub(in crate::window) fn make_key(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(panel) = &self.native.panel { panel.request_keys(); return; }
+            crate::platform::macos::make_key(&self.window);
+        }
+    }
+
     pub(in crate::window) fn is_panel(&self) -> bool {
         #[cfg(target_os = "macos")]
         return self.native.panel.is_some();

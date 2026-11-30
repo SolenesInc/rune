@@ -42,6 +42,11 @@ impl Host {
         self.reveal(event_loop, Reveal::Show, None);
     }
 
+    pub(in crate::window) fn show_key(&mut self, event_loop: &ActiveEventLoop) {
+        if self.launcher() { self.reveal_launcher(event_loop); return; }
+        self.reveal(event_loop, Reveal::Key, None);
+    }
+
     pub(in crate::window) fn open(&mut self, event_loop: &ActiveEventLoop, token: Option<String>) {
         if self.launcher() { self.reveal_launcher(event_loop); return; }
         // Always read and clear the process's initial startup token env on the first window so
@@ -112,6 +117,7 @@ impl Host {
                     self.native_handle.native.number.store(native_window_number(&w.window).unwrap_or(0), Ordering::Release);
                 },
                 RevealEffect::Focus => if !self.no_activate() { self.activate(event_loop, token.take()); },
+                RevealEffect::MakeKey => if let Some(w) = &self.win { w.make_key() },
                 RevealEffect::Redraw => if let Some(w) = &self.win { w.request_redraw() },
                 // No settle, frame, surface configure or acquisition on a cached reveal, unless
                 // the refreshed frame left motion running.

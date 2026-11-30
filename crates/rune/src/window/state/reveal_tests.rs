@@ -148,3 +148,15 @@ fn host_resume_and_try_create_route_through_resume_action_and_create_visible() {
         "Host::try_create must route creation visibility through create_visible",
     );
 }
+
+#[test]
+fn show_key_shows_as_show_does_then_takes_the_keys_without_activating() {
+    for found in [HIDDEN, SHOWN, COVERED, MINIMIZED] {
+        let show = effects(Reveal::Show, found);
+        let key = effects(Reveal::Key, found);
+        let (redraw, before) = show.split_last().unwrap();
+        assert_eq!(key, [before, &[MakeKey, *redraw]].concat(), "{found:?}");
+        assert!(!key.contains(&Focus), "only open activates the app: {found:?}");
+    }
+    assert_eq!(effects(Reveal::Key, Found::Missing), [ReadSystem, Create, MakeKey]);
+}
