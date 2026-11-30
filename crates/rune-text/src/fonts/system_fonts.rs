@@ -45,7 +45,8 @@ mod platform {
 }
 
 pub use installed::{InstalledFamily, installed_families};
-pub use switch::{set_system_fonts, system_fonts_enabled};
+pub use switch::{set_system_fonts, system_fonts_enabled, without_system_fonts};
+pub(crate) use switch::replacement_mono_if_set;
 
 /// Starts initializing the process-wide system font registry and preloading common fallback
 /// families (symbols, colour emoji, CJK, and system monospace) on a background thread so the

@@ -43,3 +43,29 @@ pub(super) fn from_env(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
 }
 
+static REPLACEMENT_MONO: std::sync::OnceLock<Option<&'static [u8]>> = std::sync::OnceLock::new();
+
+/// The font [`without_system_fonts`] set in place of the system's monospace. Reading it settles
+/// that this process has none if no call came first.
+pub(crate) fn replacement_mono() -> Option<&'static [u8]> {
+    *REPLACEMENT_MONO.get_or_init(|| None)
+}
+
+/// The font [`without_system_fonts`] set, read without settling that there is none.
+pub(crate) fn replacement_mono_if_set() -> Option<&'static [u8]> {
+    REPLACEMENT_MONO.get().copied().flatten()
+}
+
+/// Makes text in this process load no installed font, as [`set_system_fonts`]`(false)` does, and
+/// takes `mono`, a font file, as the system's monospace (`Family::SystemMono`, `ui-monospace` and
+/// the generic `monospace`), where system fonts off would fall back to the sans slot. So text measures the same on every
+/// machine, as a test suite needs. Call it before any text lays out; it panics when text
+/// already asked for the system's monospace, or when it was called with another font.
+pub fn without_system_fonts(mono: &'static [u8]) {
+    let set = *REPLACEMENT_MONO.get_or_init(|| Some(mono));
+    assert!(
+        set.is_some_and(|set| std::ptr::eq(set, mono)),
+        "without_system_fonts was called after text asked for the system's fonts, or with another font"
+    );
+    set_system_fonts(false);
+}

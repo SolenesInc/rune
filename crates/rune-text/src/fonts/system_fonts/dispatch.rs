@@ -407,6 +407,13 @@ impl TextSystem {
         if self.system_mono.is_some() {
             return self.system_mono.as_deref().unwrap_or_default();
         }
+        if super::switch::replacement_mono().is_some() {
+            let collection = &mut self.font_cx.collection;
+            let ids: Vec<_> = collection.generic_families(parley::GenericFamily::Monospace).collect();
+            let names = ids.into_iter().filter_map(|id| collection.family_name(id).map(str::to_owned)).collect();
+            self.system_mono = Some(names);
+            return self.system_mono.as_deref().unwrap_or_default();
+        }
         if !system_fonts_enabled() {
             self.system_mono = Some(Vec::new());
             return self.system_mono.as_deref().unwrap_or_default();

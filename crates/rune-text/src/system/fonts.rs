@@ -32,6 +32,14 @@ impl TextSystem {
             added.sort_unstable();
             registered.extend(added);
         }
+        if let Some(mono) = system_fonts::replacement_mono_if_set() {
+            let ids: Vec<_> = collection
+                .register_fonts(parley::fontique::Blob::new(std::sync::Arc::new(mono)), None)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            collection.set_generic_families(parley::GenericFamily::Monospace, ids.into_iter());
+        }
         // A web app's own fonts first: the embedded faces fill in only a family it brought none
         // of, so they never stand in for its own, and the full Inter faces are fetched only when
         // the embedded Inter is in use.
