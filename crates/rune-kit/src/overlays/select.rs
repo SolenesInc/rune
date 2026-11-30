@@ -53,6 +53,7 @@ pub struct Select {
     width: f32,
     fill: bool,
     menu_width: Option<f32>,
+    height: f32,
     current: Option<String>,
     placeholder: String,
     name: Option<String>,
@@ -81,6 +82,7 @@ impl Select {
             width: 280.0,
             fill: false,
             menu_width: None,
+            height: 28.0,
             current: None,
             placeholder: String::new(),
             name: None,
@@ -115,6 +117,11 @@ impl Select {
     /// or when the appearance is [`SelectAppearance::Inline`].
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+    /// The [`SelectAppearance::Field`] trigger's height in points (default 28).
+    pub fn height(mut self, h: f32) -> Self {
+        self.height = h;
         self
     }
     /// The [`SelectAppearance::Field`] trigger fills its parent's width instead of using
@@ -449,7 +456,7 @@ impl Select {
             SelectAppearance::Field => {
                 let t = if self.fill { trigger.w_full().shrink() } else { trigger.w(self.width) };
                 let mut t = t
-                    .h(28.0)
+                    .h(self.height)
                     .pr(6.0)
                     .gap(8.0)
                     .radius(k.radius.md)

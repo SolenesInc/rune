@@ -57,6 +57,7 @@ the patch unneeded.
 | `Span::underline_dashed` underlines text in dashes, as a CSS `1px dashed` border draws: dashes and gaps three times the line's width, stretched so the line starts and ends on a dash; the web export writes `text-decoration: underline dashed` (`rune-text/src/layout/span.rs`, `rune-text/src/layout/decorations.rs`, `rune/src/runtime/web/export/css.rs`). attn's notebook underlines a link to a missing note in dashes, as the Tauri editor's `.cm-md-link-broken` does | An underline is drawn inside Rune's text decorations as one rect; the app has no way to break it | `crates/rune/tests/integration/dashed_underline.rs` |
 | `Menu::anchor` opens a menu beside an element the view keys elsewhere, in place of a trigger it wraps, and `Menu::build` returns an empty element; as it closes, focus goes back to where it was when it opened, not to that element (`rune-kit/src/overlays/menu/fork.rs`, `rune-kit/src/overlays/menu/mod.rs`). attn opens its row menus from a button inside a memoized list and from keys and the command palette, where no trigger can be wrapped. The row's `MenuItem::key` is upstream's | A menu's anchor is the trigger row the kit wraps, and its focus return is that row; the app reaches neither | `crates/rune-kit/tests/integration/menu_anchor.rs` |
 | `Side::Over` and rune-kit's `Placement::Center` center an anchored overlay over its anchor both ways, kept 8 points inside its bounds, with no flip (`rune/src/el/anchor.rs`, `rune/src/runtime/anchor.rs`, `rune-kit/src/overlays/overlay.rs`). attn's snooze menu sits on the middle of the agent's pane, as the Tauri app's does | Where an anchored overlay goes is worked out in the runtime from sizes the app never sees; centering on both axes needs the overlay's own height | `runtime::anchor_over_tests::an_overlay_over_its_anchor_sits_on_the_anchors_middle_whatever_its_gap_and_alignment`, `runtime::anchor_over_tests::an_overlay_over_an_anchor_by_the_windows_edge_stays_8_points_inside` |
+| `Select::height` sets a field select's trigger height, 28 points unless set (`rune-kit/src/overlays/select.rs`). attn's notebook root picker is a 24-point field select | The trigger's height is fixed inside the kit's select | `crates/rune-kit/tests/integration/select_height.rs` |
 
 Dropped when the fork moved to upstream `f3ab74c1`:
 
@@ -90,8 +91,8 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   so a file list cannot tell them from a behaviour branch; `platform_override.rs`
   checks the branches a run acts on.
 - Left: the rest of the row that brought `Glyphs::select` (fork main's row 99):
-  `TextArea::resizable` with `TextEdit::dragged_height`, `TextArea::min_height` and
-  `Select::height`. attn calls none of them.
+  `TextArea::resizable` with `TextEdit::dragged_height` and `TextArea::min_height`.
+  attn calls none of them.
 - Left: `TextArea::min_height` from the row that brought `TextArea::font` (fork main's
   row 103); upstream's `Metrics::text_area_min_height` sets it for a kit. attn calls
   neither.
