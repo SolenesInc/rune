@@ -15,9 +15,14 @@ impl MarkdownStyle {
         self.list_marker = Some(c);
         self
     }
-    /// Level 4 and deeper headings ([`Self::muted`] by default).
-    pub fn deep_heading(mut self, c: Color) -> Self {
-        self.heading_text[3] = Some(c);
+    /// Level 4 and deeper headings: [`Self::heading_text`] at level 4.
+    pub fn deep_heading(self, c: Color) -> Self {
+        self.heading_text(4, c)
+    }
+    /// The headings of `level` (1 to 4, where 4 is every deeper level too), as a page that
+    /// colours `h1`, `h2` and `h3` apart draws them.
+    pub fn heading_text(mut self, level: u8, c: Color) -> Self {
+        self.heading_text[usize::from(level.clamp(1, 4)) - 1] = Some(c);
         self
     }
 
