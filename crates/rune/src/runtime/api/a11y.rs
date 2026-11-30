@@ -13,9 +13,11 @@ impl<S: 'static> Runtime<S> {
         self.core_mut().accessibility_action(key, action, data)
     }
 
-    #[cfg(test)]
+    /// An assistive client started listening, as the platform adapter hears it: updates
+    /// ([`Self::a11y_update`]) now carry the tree. `name` names the root when the runtime has
+    /// no window title. Tests listen this way to hear what a screen reader is sent.
     #[inline(always)]
-    pub(crate) fn a11y_activate(&mut self, name: &str) { self.core_mut().a11y_activate(name); }
+    pub fn a11y_activate(&mut self, name: &str) { self.core_mut().a11y_activate(name); }
 
     #[cfg(test)]
     #[inline(always)]
@@ -25,9 +27,10 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub(crate) fn a11y_changes(&self) -> crate::a11y::tree::Changes { self.core().a11y_changes() }
 
-    #[cfg(test)]
+    /// The update to send the adapter, when the tree is active and something it shows changed
+    /// since the last one. `None` before the first frame has laid anything out.
     #[inline(always)]
-    pub(crate) fn a11y_update(&mut self) -> Option<accesskit::TreeUpdate> {
+    pub fn a11y_update(&mut self) -> Option<accesskit::TreeUpdate> {
         self.a11y_read_own_texts();
         self.core_mut().a11y_update()
     }
