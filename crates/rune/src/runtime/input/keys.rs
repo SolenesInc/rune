@@ -8,6 +8,7 @@ impl RuntimeCore {
         let physical_key = one.physical_key;
         one.by_keys = true;
         one.focused = self.focused_key();
+        one.in_text_field = self.focused_input().is_some();
         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(app, ev, one); }
         if matches!(ev.key, crate::Key::Media(_)) && !self.kbd.media_keys { return false; }
         // Any other key while Ctrl and Shift are down makes them a shortcut, not a direction.
@@ -21,6 +22,8 @@ impl RuntimeCore {
         // Return and Escape that reach a field mid-composition belong to the input method: they
         // confirm or cancel it, and submit, blur and press nothing.
         if matches!(ev.key, crate::Key::Enter | crate::Key::Escape) && self.composing(app) { return true; }
+        if one.in_text_field && !app.playground_typing() && app.has_on_field_key()
+            && Tx::took(app.on_field_key(ev, one), one) { return true; }
         if self.element_key_preview(app, ev, one) { return true; }
         if self.element_key(app, ev, one) { return true; }
         one.physical_key = None;
@@ -722,3 +725,7 @@ impl RuntimeCore {
 #[cfg(test)]
 #[path = "key_preview_tests.rs"]
 mod key_preview_tests;
+
+#[cfg(test)]
+#[path = "field_key_tests.rs"]
+mod field_key_tests;

@@ -43,6 +43,7 @@ pub(crate) struct RuntimeConfig<S: 'static> {
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_ime: Option<fn(&mut S, &crate::Ime, &mut Tx) -> bool>,
+    pub(crate) on_field_key: Option<fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool>,
     pub(crate) on_field_menu: Option<fn(&mut S, crate::FieldMenuRequest, &mut Tx)>,
     pub(crate) on_popup_menu: Option<fn(&mut S, crate::PopupMenuRequest, &mut Tx)>,
     pub(crate) modifier_keys: bool,
@@ -80,6 +81,7 @@ impl<S: 'static> Clone for RuntimeConfig<S> {
             on_mods: self.on_mods,
             on_visibility: self.on_visibility,
             on_ime: self.on_ime,
+            on_field_key: self.on_field_key,
             on_field_menu: self.on_field_menu,
             on_popup_menu: self.on_popup_menu,
             modifier_keys: self.modifier_keys,
@@ -105,6 +107,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
             on_mods: None,
             on_visibility: None,
             on_ime: None,
+            on_field_key: None,
             on_field_menu: None,
             on_popup_menu: None,
             modifier_keys: false,
@@ -176,6 +179,7 @@ impl<S: 'static> Runtime<S> {
             on_mods,
             on_visibility,
             on_ime,
+            on_field_key,
             on_field_menu,
             on_popup_menu,
             modifier_keys,
@@ -196,6 +200,7 @@ impl<S: 'static> Runtime<S> {
         self.hooks.on_mods = on_mods;
         self.hooks.on_visibility = on_visibility;
         self.hooks.on_ime = on_ime;
+        self.hooks.on_field_key = on_field_key;
         self.hooks.on_field_menu = on_field_menu;
         self.hooks.on_popup_menu = on_popup_menu;
         self.core_mut().configure_core(CoreConfig {

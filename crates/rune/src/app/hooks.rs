@@ -107,6 +107,15 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Hear each key pressed while a text field has focus before the field's own key handler
+    /// and its editor do, as a page's capture-phase listener does; true consumes the key. An
+    /// app's shortcuts fire from inside a field this way, as they do in a browser, and keys it
+    /// leaves reach the field, then `on_key`, as before.
+    pub fn on_field_key(mut self, f: fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool) -> Self {
+        self.runtime.on_field_key = Some(f);
+        self
+    }
+
     /// Fallback handler for a text field's context menu (right-click, Menu key, Shift+F10) on
     /// platforms where [`crate::popup_menu_supported`] is false (such as Linux).
     ///
