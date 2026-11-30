@@ -99,12 +99,14 @@ impl RuntimeCore {
             && target.is_none_or(|t| !self.allowed(t))
         {
             self.host.titlebar.other_press();
-            if !self.point_in_modal(i, x, y)
+            let outside = self.outside_press(target);
+            if outside.dismiss
+                && !self.point_in_modal(i, x, y)
                 && self.tree.nodes[i].handlers.modal.as_ref().is_some_and(|m| m.outside && m.dismiss.is_some())
             {
                 self.frame.queue.push(Action::Dismiss(self.tree.nodes[i].path.clone()));
             }
-            return false;
+            if !outside.through { return false; }
         }
         self.playground_pointer_down(app, x);
         if !touch {

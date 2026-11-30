@@ -23,7 +23,7 @@ impl RuntimeCore {
             for &(id, rect) in self.hit.hits() {
                 if self.hit_contains(id, rect, x, y)
                     && let Some(&i) = self.tree.node_index.get(&id)
-                    && self.allowed(i)
+                    && self.pointer_allowed(i)
                     && self.tree.nodes[i].handlers.get().is_some_and(|h| h.on_pointer_move.is_some())
                     && self.node_holds(i, top)
                 {
@@ -188,7 +188,7 @@ impl RuntimeCore {
     fn cursor_origin(&self, x: f32, y: f32) -> Option<usize> {
         match self.pointer.press.path() {
             Some(_) if self.edit.selectable.phase.dragging() => self.selection_holder(),
-            Some(p) => self.live_index(p).filter(|&i| self.allowed(i)),
+            Some(p) => self.live_index(p).filter(|&i| self.pointer_allowed(i)),
             // Moving layout holds hover: the cursor stays with what the pointer was over.
             None => self.held_hover().flatten().or_else(|| self.cursor_target(x, y)),
         }

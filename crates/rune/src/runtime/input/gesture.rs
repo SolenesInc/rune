@@ -534,7 +534,7 @@ impl RuntimeCore {
     pub(crate) fn has_magnify_or_rotate(&self, x: f32, y: f32) -> bool {
         let mut at = self.chain_start(x, y);
         while let Some(i) = at {
-            if self.subtree_exiting(i) || !self.allowed(i) { break; }
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) { break; }
             if self.tree.nodes[i].handlers.gestures.as_deref()
                 .is_some_and(|g| g.magnify.is_some() || g.rotate.is_some())
             {
@@ -556,7 +556,7 @@ impl RuntimeCore {
         let mut chain = Vec::new();
         let mut at = start;
         while let Some(i) = at {
-            if self.subtree_exiting(i) || !self.allowed(i) { break; }
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) { break; }
             let n = &self.tree.nodes[i];
             if n.handlers.gestures.as_deref().is_some_and(&has) { chain.push(n.path.clone()); }
             at = n.parent;
@@ -573,13 +573,13 @@ impl RuntimeCore {
         self.hit.find_wheel_hit(|id, r| {
             if !self.hit_contains(id, r, x, y) { return None; }
             let i = *self.tree.node_index.get(&id)?;
-            (!self.subtree_exiting(i) && self.allowed(i)).then_some(i)
+            (!self.subtree_exiting(i) && self.pointer_allowed(i)).then_some(i)
         })
     }
 
     /// Element `path` (not exiting or inert) and the handler `pick` takes from its canvas input.
     fn gesture_handler<F>(&self, path: &str, pick: impl Fn(&CanvasInput) -> Option<F>) -> Option<(usize, F)> {
-        let i = self.tree.find_path(path, |i| !self.subtree_exiting(i) && self.allowed(i))?;
+        let i = self.tree.find_path(path, |i| !self.subtree_exiting(i) && self.pointer_allowed(i))?;
         Some((i, pick(self.tree.nodes[i].handlers.gestures.as_deref()?)?))
     }
 
@@ -601,7 +601,7 @@ impl RuntimeCore {
         if !self.tree.has_any_press { return; }
         for i in (0..self.tree.nodes.len()).rev() {
             if self.tree.nodes[i].handlers.get().is_some_and(|h| h.on_any_press.is_some())
-                && self.allowed(i)
+                && self.pointer_allowed(i)
                 && !self.subtree_exiting(i)
                 && !self.subtree_unmounted(i)
             {
@@ -641,7 +641,7 @@ impl RuntimeCore {
         let hit = self.hit.top_hit(|id, r| self.hit_contains(id, r, x, y)).and_then(|id| self.tree.node_index.get(&id).copied());
         let middle = button == PointerButton::Middle;
         let target = std::iter::successors(hit, |&i| self.tree.nodes[i].parent)
-            .take_while(|&i| !self.subtree_exiting(i) && self.allowed(i))
+            .take_while(|&i| !self.subtree_exiting(i) && self.pointer_allowed(i))
             .find_map(|i| {
                 let h = &self.tree.nodes[i].handlers;
                 if self.takes_button(i, button) && (h.on_press.is_some() || h.on_drag.is_some()) { return Some((i, None)); }
@@ -721,7 +721,7 @@ impl RuntimeCore {
 
     /// Some reachable element has an `on_wheel` handler.
     pub(crate) fn hears_wheel(&self) -> bool {
-        self.tree.nodes.iter().enumerate().any(|(i, n)| n.handlers.get().is_some_and(|h| h.gestures.as_ref().is_some_and(|g| g.wheel.is_some())) && self.allowed(i))
+        self.tree.nodes.iter().enumerate().any(|(i, n)| n.handlers.get().is_some_and(|h| h.gestures.as_ref().is_some_and(|g| g.wheel.is_some())) && self.pointer_allowed(i))
     }
 
     /// Some element hears key releases, so a host maps them to logical keys.
