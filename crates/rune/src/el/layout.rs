@@ -4,6 +4,7 @@
 use super::*;
 
 mod grow_from;
+mod max_w_frac;
 mod place;
 mod pointer;
 mod spacing;

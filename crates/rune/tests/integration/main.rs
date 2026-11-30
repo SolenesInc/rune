@@ -59,6 +59,7 @@ mod live_only;
 mod margin_axes;
 mod matched;
 mod matched_rotation;
+mod max_w_frac;
 mod measure_scope;
 mod motion_elements;
 mod motion_exports;
