@@ -689,7 +689,7 @@ impl RuntimeCore {
         if look.arrow > 0.0 {
             let cr = (look.radius * s).min(full[2] * 0.5).min(full[3] * 0.5);
             let tri = match placed {
-                crate::Side::Top | crate::Side::Bottom => {
+                crate::Side::Top | crate::Side::Bottom | crate::Side::Over => {
                     let (lo, hi) = (full[0] + cr, full[0] + full[2] - cr);
                     let hb = (look.arrow * s).min((hi - lo).max(0.0) * 0.5);
                     (hb > 0.0).then(|| {

@@ -185,6 +185,11 @@ pub(crate) fn anchor_position(a: &Anchor, t: [f32; 4], size: (f32, f32), bounds:
     };
     let (mut side, mut align) = (a.side, a.align);
     let (mut x, mut y) = match a.side {
+        Side::Over => {
+            let centered = |lo: f32, hi: f32, len: f32, b_lo: f32, b_hi: f32| ((lo + hi - len) * 0.5).clamp(b_lo, (b_hi - len).max(b_lo));
+            let (x, y) = (centered(t[0], t[2], w, left_min, right_max), centered(t[1], t[3], h, top_min, bottom_max));
+            return if a.round { ((x + 0.5).floor(), (y + 0.5).floor(), side, align) } else { (x, y, side, align) };
+        }
         Side::Top => (along(t[0], t[2], w), t[1] - h - a.gap),
         Side::Bottom => (along(t[0], t[2], w), t[3] + a.gap),
         Side::Left => (t[0] - w - a.gap, along(t[1], t[3], h)),
@@ -245,6 +250,7 @@ pub(crate) fn anchor_position(a: &Anchor, t: [f32; 4], size: (f32, f32), bounds:
 /// that side.
 fn fit_bound(a: &Anchor, t: [f32; 4], len: f32, bounds: [f32; 4]) -> Option<f32> {
     let (before, after) = match a.side {
+        Side::Over => return None,
         Side::Top | Side::Bottom => (t[1] - a.gap - (bounds[1] + MARGIN), bounds[3] - MARGIN - (t[3] + a.gap)),
         Side::Left | Side::Right => (t[0] - a.gap - (bounds[0] + MARGIN), bounds[2] - MARGIN - (t[2] + a.gap)),
     };
@@ -259,6 +265,7 @@ fn fit_bound(a: &Anchor, t: [f32; 4], len: f32, bounds: [f32; 4]) -> Option<f32>
 /// `bounds`, or `None` when it already fits with [`MARGIN`] on both ends.
 fn cross_fit_bound(a: &Anchor, cross_len: f32, bounds: [f32; 4]) -> Option<f32> {
     let room = match a.side {
+        Side::Over => return None,
         Side::Top | Side::Bottom => bounds[2] - bounds[0] - 2.0 * MARGIN,
         Side::Left | Side::Right => bounds[3] - bounds[1] - 2.0 * MARGIN,
     };
@@ -585,6 +592,7 @@ fn attach_point(a: &Anchor, t: [f32; 4], d: [f32; 4]) -> [f32; 2] {
     };
     let facing = |lo: f32, hi: f32, t_lo: f32, t_hi: f32| if lo + hi > t_lo + t_hi { lo } else { hi };
     match a.side {
+        Side::Over => [(d[0] + d[2]) * 0.5, (d[1] + d[3]) * 0.5],
         Side::Top | Side::Bottom => [along(d[0], d[2]), facing(d[1], d[3], t[1], t[3])],
         Side::Left | Side::Right => [facing(d[0], d[2], t[0], t[2]), along(d[1], d[3])],
     }

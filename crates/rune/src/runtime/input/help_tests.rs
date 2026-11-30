@@ -576,6 +576,7 @@ fn help_look_arrow_emits_triangle_facing_anchor_and_omits_when_disabled() {
                 assert!((cx - (ax - expected_h)).abs() < 0.01, "Right arrow points left toward anchor");
                 assert!(cx >= b[2] * s + 4.0 * s - 1.0, "tip keeps gap clear of anchor");
             }
+            Side::Over => unreachable!("only the four sides are tried"),
         }
     }
 

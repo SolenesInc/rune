@@ -59,6 +59,8 @@ pub enum Placement {
     /// assert_eq!(r, [104.0, 90.0, 184.0, 130.0]);
     /// ```
     RightEnd,
+    /// Centered over the anchor both ways.
+    Center,
 }
 
 impl Placement {
@@ -76,6 +78,7 @@ impl Placement {
             Placement::Right => (Side::Right, Align::Center),
             Placement::RightStart => (Side::Right, Align::Start),
             Placement::RightEnd => (Side::Right, Align::End),
+            Placement::Center => (Side::Over, Align::Center),
         }
     }
 }
@@ -91,6 +94,7 @@ fn anchor_origin(side: Side, align: Align) -> Vec2 {
         Side::Bottom => Vec2::new(along, 0.0),
         Side::Left => Vec2::new(1.0, along),
         Side::Right => Vec2::new(0.0, along),
+        Side::Over => Vec2::new(0.5, 0.5),
     }
 }
 

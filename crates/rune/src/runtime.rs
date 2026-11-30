@@ -271,6 +271,8 @@ mod selection_enabled_tests;
 #[cfg(test)]
 mod anchored_grow_tests;
 #[cfg(test)]
+mod anchor_over_tests;
+#[cfg(test)]
 mod languages_tests;
 #[cfg(test)]
 mod layout_seed_tests;
