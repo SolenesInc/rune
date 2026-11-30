@@ -4,7 +4,7 @@ use super::*;
 
 impl RuntimeCore {
     pub(crate) fn pointer_move(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
-        self.heard_input();
+        self.heard_input(Heard::Following);
         self.move_pointer(app, x, y, true);
     }
 

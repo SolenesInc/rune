@@ -4,6 +4,7 @@ use crate::el::{col, el};
 
 mod app_ime;
 mod app_input;
+mod person_acts;
 mod context_menu_key;
 mod controls_keep_focus;
 mod disabled_builder_order;

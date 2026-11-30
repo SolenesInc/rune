@@ -16,6 +16,7 @@ pub(super) mod focus;
 pub(super) mod focus_machine;
 pub(super) mod gesture;
 pub(super) mod heard;
+use heard::Heard;
 pub(super) mod help;
 pub(super) mod help_look;
 pub(super) mod hit;

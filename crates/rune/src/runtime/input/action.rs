@@ -116,6 +116,8 @@ pub(in crate::runtime) struct Queued {
     pub(in crate::runtime) action: Action,
     pub(in crate::runtime) at: Option<Instant>,
     pub(in crate::runtime) input: bool,
+    /// The person's acts as of the input that queued it (`Tx::inputs`).
+    pub(in crate::runtime) acts: u64,
 }
 
 /// The actions waiting for the next frame, in order, each with its input's arrival time.
@@ -132,7 +134,7 @@ impl ActionQueue {
             | Action::Visible(..) | Action::VisibleRows(..) | Action::AtBottom(..) | Action::FarFromBottom(..)
             | Action::WindowFocus(_) | Action::Physical(crate::PhysicalInput::FocusLost, _) | Action::FinishIme { reset_ime: true }
             | Action::ClipboardRead(..) | Action::CopyImageDone(..) | Action::UrlOpened(..) | Action::SelectionChange(..)) || at.is_some();
-        self.0.push(Queued { action, at, input });
+        self.0.push(Queued { action, at, input, acts: crate::input::acts::queued() });
     }
     /// A stationary pointer was re-hit after layout; no pointer event asked for that hover.
     pub(in crate::runtime) fn observe_since(&mut self, start: usize) {
@@ -289,7 +291,7 @@ pub(crate) fn merge(tx: &mut Tx, one: Tx) {
 /// runs at a time and hosts report ends in order, so each belongs to the oldest open drag: it
 /// runs before any later drag's start, and after its own start when both are queued.
 pub(in crate::runtime) fn order_drag_ends(queue: ActionQueue, ended: Vec<(String, crate::DragOutcome)>, open: &mut usize) -> ActionQueue {
-    let mut ended = ended.into_iter().map(|(path, outcome)| Queued { action: Action::DragEnd(path, outcome), at: None, input: true });
+    let mut ended = ended.into_iter().map(|(path, outcome)| Queued { action: Action::DragEnd(path, outcome), at: None, input: true, acts: crate::input::acts::queued() });
     let mut out = Vec::with_capacity(queue.len() + ended.len());
     for queued in queue {
         match &queued.action {

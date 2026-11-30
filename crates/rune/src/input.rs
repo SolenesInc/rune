@@ -18,5 +18,6 @@ pub(crate) mod pointer_input;
 pub(crate) mod pointer_observer;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod secure_input;
+pub(crate) mod acts;
 pub(crate) mod time;
 pub(crate) mod arrival;

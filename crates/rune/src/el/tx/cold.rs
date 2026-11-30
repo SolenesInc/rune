@@ -29,6 +29,8 @@ pub(crate) struct TxCold {
     pub(crate) scroll_stops: Vec<String>,
     /// Elements to hold where they show across this commit (`Tx::keep_on_screen`).
     pub(crate) keep_on_screen: Vec<String>,
+    /// `Tx::keep_focus_on_screen`.
+    pub(crate) keep_focus_on_screen: bool,
     /// `Tx::fly_text`: (source, destination).
     pub(crate) text_flights: Vec<(String, String)>,
     /// `Tx::launch`: (source, destination).
@@ -170,6 +172,7 @@ impl TxCold {
         self.scroll_offsets.extend(one.scroll_offsets);
         self.scroll_stops.extend(one.scroll_stops);
         self.keep_on_screen.extend(one.keep_on_screen);
+        self.keep_focus_on_screen |= one.keep_focus_on_screen;
         self.text_flights.extend(one.text_flights);
         self.launches.extend(one.launches);
         self.unclipped_flights |= one.unclipped_flights;

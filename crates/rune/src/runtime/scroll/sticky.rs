@@ -260,17 +260,35 @@ impl RuntimeCore {
         }
     }
 
+    /// Whether the last frame's rects describe these nodes: nothing committed since it drew
+    /// them, or what did, such as a press's commit before its focus moves, kept every node.
+    fn drawn_describes_nodes(&self) -> bool {
+        self.paint.drawn.len() == self.tree.nodes.len() && (self.tree.built || self.tree.built_matches())
+    }
+
+    /// The focused element's path, when the last frame drew it whole in its vertical viewport
+    /// (`Tx::keep_focus_on_screen`).
+    fn focus_drawn_whole(&self) -> Option<String> {
+        let i = self.focused_index()?;
+        let s = self.viewport_of(i)?;
+        let ([_, y, _, h], [_, top, _, height]) = (self.paint.drawn[i], self.paint.drawn[s]);
+        (h > 0.0 && y >= top - 0.5 && y + h <= top + height + 0.5).then(|| self.tree.nodes[i].path.clone())
+    }
+
     /// Records where each `El::scroll_anchor` and `Tx::keep_on_screen` element showed on the
     /// last frame, before the commit moves it. Explicit `Tx::keep_on_screen` entries arrive
     /// after `El::scroll_anchor` captures and replace them on the same viewport.
     pub(in crate::runtime) fn capture_keeps(&mut self, tx: &mut Tx) {
-        // The last frame's rects describe these nodes only until a commit replaces them.
-        if !self.tree.built || self.paint.drawn.len() != self.tree.nodes.len() {
+        // A field's blur handler runs inside the focus move, and what it asks waits in `pending`.
+        let keep_focus = tx.take_cold(|cold| &mut cold.keep_focus_on_screen)
+            | self.frame.pending.take_cold(|cold| &mut cold.keep_focus_on_screen);
+        if !self.drawn_describes_nodes() {
             if let Some(cold) = tx.cold.as_deref_mut() { cold.keep_on_screen.clear(); }
             return;
         }
         self.capture_anchor_keeps();
-        let keys = tx.take_cold(|cold| &mut cold.keep_on_screen);
+        let mut keys = tx.take_cold(|cold| &mut cold.keep_on_screen);
+        if keep_focus && let Some(path) = self.focus_drawn_whole() { keys.push(path); }
         if keys.is_empty() { return; }
         for key in keys {
             let Some(i) = self.live_named(None, &key) else { continue };

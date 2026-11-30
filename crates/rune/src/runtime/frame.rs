@@ -514,7 +514,10 @@ impl RuntimeCore {
         if std::mem::take(&mut tx.request_poll) {
             self.schedule_wakes([std::time::Duration::ZERO]);
         }
-        if let Some(cold) = tx.cold.as_deref_mut() { cold.keep_on_screen.clear(); }
+        if let Some(cold) = tx.cold.as_deref_mut() {
+            cold.keep_on_screen.clear();
+            cold.keep_focus_on_screen = false;
+        }
         self.queue_reveal_selected(&mut tx, pointer_hover);
         #[cfg(debug_assertions)]
         let instant_scroll = tx.cold().and_then(|cold| cold.scroll_offsets.iter().find(|r| tx.commit.snaps() || r.glide.is_none()).map(|r| r.key.clone()));

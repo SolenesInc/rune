@@ -54,6 +54,8 @@ pub struct Tx {
     pub(crate) drag_repeat_after: Option<std::time::Duration>,
     /// `Tx::input_time`.
     pub(crate) input_time: Option<crate::time::Instant>,
+    /// `Tx::inputs`.
+    pub(crate) inputs: u64,
     /// `Tx::input_waiting`.
     pub(crate) input_waiting: bool,
     pub(crate) physical_key: Option<crate::PhysicalKeyCode>,
