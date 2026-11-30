@@ -13,6 +13,7 @@ mod diff_custom;
 mod diff_labels;
 mod diff_scroll_bar;
 mod disabled;
+mod disabled_ink;
 mod elevation_compat;
 mod field_menu;
 mod focus_ring;

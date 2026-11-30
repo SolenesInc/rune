@@ -18,8 +18,9 @@ pub(crate) fn kit_rich_style(k: &Kit) -> RichStyle {
 
 /// Shared shell painting (text-input.css:5-75, textarea.css): the base fill, input elevation,
 /// hover overlay, a 1 point focus or invalid ring just inside the box in place of the shadow
-/// (or the kit's own radius and ring, `Kit::metrics.field`), disabled dimming.
-pub(crate) fn shell(k: &Kit, e: El, state: State, invalid: bool, focused: bool) -> El {
+/// (or the kit's own radius and ring, `Kit::metrics.field`), disabled dimming unless
+/// `dim_when_disabled` is off for a field that shows it is disabled by its value's ink.
+pub(crate) fn shell(k: &Kit, e: El, state: State, invalid: bool, focused: bool, dim_when_disabled: bool) -> El {
     let c = &k.c;
     let m = k.field_metrics();
     let hover = state == State::Hover && !invalid && !focused;
@@ -31,7 +32,7 @@ pub(crate) fn shell(k: &Kit, e: El, state: State, invalid: bool, focused: bool) 
         state == State::Rest && !invalid && !focused,
     );
     if state == State::Disabled {
-        return k.disabled_dim(k.elevate(e, k.elevation.input()), true);
+        return k.disabled_dim(k.elevate(e, k.elevation.input()), dim_when_disabled);
     }
     if let Some(highlight) = k.forced {
         let e = if invalid { e.border(2.0, c.text_base).border_dash(4.0, 3.0) } else { e.border(1.0, c.text_base) };
@@ -49,7 +50,7 @@ pub(crate) fn shell(k: &Kit, e: El, state: State, invalid: bool, focused: bool) 
 /// Shared field chrome for `TextInput` and `TextArea`: a plain field draws only a forced-colors
 /// focus outline (honouring both live focus and `State::Focus`) plus disabled dimming, while a
 /// boxed field delegates to [`shell`].
-pub(crate) fn field_shell(k: &Kit, e: El, plain: bool, state: State, invalid: bool, focused: bool) -> El {
+pub(crate) fn field_shell(k: &Kit, e: El, plain: bool, state: State, invalid: bool, focused: bool, dim_when_disabled: bool) -> El {
     let disabled = state == State::Disabled;
     if plain {
         // A contrast theme shows the ring a plain field (a palette's search) otherwise leaves
@@ -58,9 +59,9 @@ pub(crate) fn field_shell(k: &Kit, e: El, plain: bool, state: State, invalid: bo
             Some(highlight) if (focused || state == State::Focus) && !disabled => e.outline(2.0, 2.0, highlight),
             _ => e,
         };
-        return k.disabled_dim(e, disabled);
+        return k.disabled_dim(e, disabled && dim_when_disabled);
     }
-    shell(k, e, state, invalid && !disabled, focused && !disabled)
+    shell(k, e, state, invalid && !disabled, focused && !disabled, dim_when_disabled)
 }
 
 /// Shared inner `text_input` setup for `TextInput`, `TextArea` and `TextField`.
@@ -349,6 +350,7 @@ macro_rules! field_hook_forwarders {
 
 mod area;
 mod area_look;
+mod disabled_ink;
 mod field;
 mod key;
 
@@ -459,6 +461,7 @@ pub struct TextInput {
     read_only: bool,
     auto_complete: Option<rune::AutoComplete>,
     active: Option<String>,
+    disabled_ink: Option<rune::Color>,
     state: State,
     edits: EditActs,
     copy_acts: Acts,
@@ -540,6 +543,7 @@ impl TextInput {
             read_only: false,
             auto_complete: None,
             active: None,
+            disabled_ink: None,
             state: State::Rest,
             edits: EditActs::default(),
             copy_acts: Acts::default(),
@@ -690,7 +694,11 @@ impl TextInput {
         let c = &k.c;
         let disabled = self.state == State::Disabled;
         let red = self.invalid && !disabled && (k.invalid_text || self.plain);
-        let ink = if red { c.danger.fg } else { c.text_base };
+        let ink = match (red, disabled, self.disabled_ink) {
+            (true, ..) => c.danger.fg,
+            (false, true, Some(ink)) => ink,
+            _ => c.text_base,
+        };
         let hint = if red { c.danger.fg } else { c.text_faint };
         let style = self.style.unwrap_or(k.ty.ui_compact);
         let m = k.field_metrics();
@@ -758,7 +766,7 @@ impl TextInput {
             }
             e = e.child(b);
         }
-        field_shell(k, e, self.plain, self.state, self.invalid, self.edit.focused)
+        field_shell(k, e, self.plain, self.state, self.invalid, self.edit.focused, self.disabled_ink.is_none())
     }
 }
 

@@ -524,7 +524,7 @@ impl NumberField {
             box_el = box_el.child(row().key("stepper").gap(2.0).self_center().center_y().child(dec).child(inc));
         }
 
-        field_shell(k, box_el, self.plain, self.visual_state, show_invalid, self.state.edit.focused)
+        field_shell(k, box_el, self.plain, self.visual_state, show_invalid, self.state.edit.focused, true)
     }
 }
 

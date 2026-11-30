@@ -21,6 +21,7 @@ pub struct TextArea {
     description: Option<String>,
     placeholder: String,
     pub(super) placeholder_ink: Option<rune::Color>,
+    pub(super) disabled_ink: Option<rune::Color>,
     pub(super) font: Option<rune::TextStyle>,
     pub(super) padding: Option<(f32, f32)>,
     width: Option<f32>,
@@ -105,6 +106,7 @@ impl TextArea {
             description: None,
             placeholder: String::new(),
             placeholder_ink: None,
+            disabled_ink: None,
             font: None,
             padding: None,
             width: Some(280.0),
@@ -314,7 +316,11 @@ impl TextArea {
         let (pad_x, pad_y) = self.padding.unwrap_or((padding, padding));
         let min_height = k.text_area_min_height();
         let red = self.invalid && !disabled && (k.invalid_text || self.plain);
-        let ink = if red { c.danger.fg } else { c.text_base };
+        let ink = match (red, disabled, self.disabled_ink) {
+            (true, ..) => c.danger.fg,
+            (false, true, Some(ink)) => ink,
+            _ => c.text_base,
+        };
         let hint = if red { c.danger.fg } else { self.placeholder_ink.unwrap_or(c.text_faint) };
         let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint).w_full();
         let field = name_field(field, self.label.as_deref(), &self.placeholder, self.description.as_deref(), disabled)
@@ -371,6 +377,6 @@ impl TextArea {
             Some(w) => e.w(w),
             None => e.w_full(),
         };
-        field_shell(k, e, self.plain, self.state, self.invalid, self.edit.focused)
+        field_shell(k, e, self.plain, self.state, self.invalid, self.edit.focused, self.disabled_ink.is_none())
     }
 }
