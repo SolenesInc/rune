@@ -5,6 +5,8 @@ use rune::{Anim, Icon};
 use super::*;
 use crate::tokens::palette::tint;
 
+mod fork;
+
 /// How markdown looks. [`MarkdownStyle::from_kit`] takes every colour and font from the kit's
 /// tokens, [`MarkdownStyle::neutral`] needs no kit; each builder
 /// overrides one thing.
@@ -27,6 +29,13 @@ pub struct MarkdownStyle {
     pub(super) headings: [TextStyle; 4],
     /// Heading text colour for all levels (levels 1 to 3 use `text` and 4+ use `muted` by default).
     pub(super) heading_color: Option<Color>,
+    /// List items' text and markers (`None`: the body font).
+    pub(super) list_font: Option<TextStyle>,
+    /// List markers' colour (`None`: [`MarkdownStyle::muted`]).
+    pub(super) list_marker: Option<Color>,
+    /// Each heading level's colour, levels 1 to 3 and then 4 and deeper (`None`: the text
+    /// colour for levels 1 to 3, [`MarkdownStyle::muted`] deeper).
+    pub(super) heading_text: [Option<Color>; 4],
     pub(super) code_block: TextStyle,
     /// Code blocks' text where the highlighter leaves it (the body text colour by default).
     pub(super) code_text: Option<Color>,
@@ -193,6 +202,9 @@ impl MarkdownStyle {
             body,
             headings: [heading(17.0, 24.0), heading(15.0, 24.0), heading(13.0, 20.0), heading(13.0, 20.0)],
             heading_color: None,
+            list_font: None,
+            list_marker: None,
+            heading_text: [None; 4],
             code_block: TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono },
             code_text: None,
             plain_code_text: None,
@@ -306,7 +318,8 @@ impl MarkdownStyle {
         self.text = c;
         self
     }
-    /// Level 4+ headings and list markers.
+    /// Level 4+ headings and list markers, unless [`Self::deep_heading`] or
+    /// [`Self::list_marker`] gives them their own.
     pub fn muted(mut self, c: Color) -> Self {
         self.muted = c;
         self
@@ -752,6 +765,9 @@ impl std::hash::Hash for MarkdownStyle {
             body,
             headings,
             heading_color,
+            list_font,
+            list_marker,
+            heading_text,
             code_block,
             code_text,
             plain_code_text,
@@ -821,6 +837,7 @@ impl std::hash::Hash for MarkdownStyle {
             diagram,
         } = *self;
         (text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule).hash(state);
+        (list_font, list_marker, heading_text).hash(state);
         (body, headings, heading_color, code_block, (code_text, plain_code_text, inline_code_text, strong_color), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], code_block_radius, list_indent, list_gap, strong_weight, table_min_column]

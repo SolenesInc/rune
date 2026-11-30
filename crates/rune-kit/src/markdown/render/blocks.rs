@@ -454,13 +454,14 @@ impl Renderer {
     fn list_marker(&self, start: Option<u64>, k: usize, indent: f32, space: f32) -> El {
         let s = &self.s;
         if start.is_none() && s.list_outside {
-            el().w(indent).h(s.body.line_px()).child(el().outside_list_disc(s.body).fill(s.muted))
+            el().w(indent).h(s.item_font().line_px()).child(el().outside_list_disc(s.item_font()).fill(s.marker_ink()))
         } else {
             let words = start.map_or_else(|| "•".into(), |num| format!("{}.", num + k as u64));
             // CSS Lists Level 3 / Blink UA stylesheet sets `::marker { font-variant-numeric: tabular-nums; }`
             // so `1.` aligns with `2.` and `3.`.
-            let font = if start.is_some() { TextStyle { features: table::with_tnum(s.body.features), ..s.body } } else { s.body };
-            let marker = text(words).font(font).color(s.muted).exact_lines().w(indent);
+            let item = s.item_font();
+            let font = if start.is_some() { TextStyle { features: table::with_tnum(item.features), ..item } } else { item };
+            let marker = text(words).font(font).color(s.marker_ink()).exact_lines().w(indent);
             if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) }
         }
     }
@@ -487,13 +488,13 @@ impl Renderer {
             _ => None,
         };
         match b {
-            Block::Para(inl) => self.para(inl, inl_map, s.body, self.flow.get().ink.unwrap_or(s.text)),
+            Block::Para(inl) => self.para(inl, inl_map, s.para_font(self.flow.get().lists), self.flow.get().ink.unwrap_or(s.text)),
             Block::Heading(l, inl) => self
                 .para(
                     inl,
                     inl_map,
                     s.headings[(*l as usize).clamp(1, 4) - 1],
-                    s.heading_color.unwrap_or(if *l >= 4 { s.muted } else { s.text }),
+                    s.heading_ink(*l),
                 )
                 .role("heading")
                 .level(u32::from(*l)),
