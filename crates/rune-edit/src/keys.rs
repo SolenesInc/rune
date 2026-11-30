@@ -25,9 +25,14 @@ pub enum KeyPlatform {
 }
 
 impl KeyPlatform {
+    /// The platform `RUNE_PLATFORM` names (`mac` or `linux`), else the one
+    /// [`KeyPlatform::set_default`] gave, else the one this build runs on. Read once per process.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn current() -> Self { crate::platform_default::settled(Self::host) }
+
     /// The platform this build runs on.
     #[cfg(not(target_arch = "wasm32"))]
-    pub const fn current() -> Self {
+    pub(crate) const fn host() -> Self {
         if cfg!(any(target_os = "macos", target_os = "ios")) { return Self::Mac; }
         if cfg!(target_os = "windows") { return Self::Windows; }
         Self::Linux
@@ -46,7 +51,7 @@ impl KeyPlatform {
         })
     }
 
-    fn mac(self) -> bool { matches!(self, Self::Mac) }
+    pub(crate) fn mac(self) -> bool { matches!(self, Self::Mac) }
 }
 
 /// The modifiers held with a key. `shift`, `alt`, `ctrl` and `logo` are keys; `cmd` is the
@@ -87,7 +92,7 @@ pub fn held(m: Mods, platform: KeyPlatform) -> u8 {
     let bare = m.cmd && !m.ctrl && !m.logo;
     let (ctrl, logo) = if bare || cfg!(target_arch = "wasm32") {
         (m.ctrl, m.logo)
-    } else if cfg!(target_os = "macos") {
+    } else if KeyPlatform::current().mac() {
         (m.ctrl, m.logo || m.cmd)
     } else {
         (m.ctrl || m.cmd, m.logo)
@@ -306,7 +311,7 @@ impl KeyEvent {
     #[doc(hidden)]
     pub fn is_window_menu_chord(&self) -> bool {
         let m = self.mods;
-        !cfg!(target_os = "macos") && matches!(&self.key, Key::Text(t) if t == " ") && m.alt && !m.ctrl && !m.cmd && !m.logo
+        !KeyPlatform::current().mac() && matches!(&self.key, Key::Text(t) if t == " ") && m.alt && !m.ctrl && !m.cmd && !m.logo
     }
 
     /// A macOS Control-letter text binding (Ctrl-A, Ctrl-E, Ctrl-K, …), as in every AppKit field.
@@ -315,7 +320,7 @@ impl KeyEvent {
         let m = self.mods;
         let Key::Text(s) = &self.key else { return None };
         let c = s.chars().next().filter(|_| s.chars().count() == 1)?.to_ascii_lowercase();
-        (cfg!(target_os = "macos") && m.ctrl && !m.cmd && !m.alt && "abefpndhk".contains(c)).then_some(c)
+        (KeyPlatform::current().mac() && m.ctrl && !m.cmd && !m.alt && "abefpndhk".contains(c)).then_some(c)
     }
 }
 

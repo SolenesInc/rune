@@ -521,7 +521,7 @@ impl RuntimeCore {
         self.host.titlebar.window_menu_trigger = trigger;
     }
 
-    /// What a run without a window reports and draws for `App::titlebar` on this platform, as
+    /// What a run without a window reports and draws for `App::titlebar` on `KeyPlatform::current()`, as
     /// its window would at rest: `Cx::titlebar_inset`, `Cx::chrome_insets` and the caption
     /// buttons. Returns the frame the headless traffic-light checks see.
     pub(crate) fn headless_chrome(&mut self, chrome: crate::Chrome, titlebar: Option<crate::Titlebar>, borderless: bool) -> crate::Chrome {
@@ -554,8 +554,9 @@ impl RuntimeCore {
             caption.mirrored = rtl;
             caption
         });
-        let height = titlebar.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))).map_or(0.0, |t| t.height());
-        let lights = if cfg!(target_os = "macos") { inset } else { 0.0 };
+        let platform = crate::KeyPlatform::current();
+        let height = titlebar.filter(|_| matches!(platform, crate::KeyPlatform::Mac | crate::KeyPlatform::Windows)).map_or(0.0, |t| t.height());
+        let lights = if platform == crate::KeyPlatform::Mac { inset } else { 0.0 };
         let buttons = caption.map_or(0.0, |c| c.width(self.env.scale));
         // The traffic lights' room is on the right in a right-to-left app on macOS, as the
         // caption buttons' is on the left on Windows.

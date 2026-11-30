@@ -25,6 +25,7 @@ mod keys;
 mod marks;
 mod model;
 mod multi_caret;
+mod platform_default;
 mod replace;
 mod secure;
 mod typing;

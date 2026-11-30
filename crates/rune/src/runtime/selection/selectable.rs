@@ -19,7 +19,7 @@ use std::ops::Range;
 
 /// A secondary press outside the selection selects the word under it first: AppKit text does,
 /// Chromium on Windows and Linux doesn't.
-const SECONDARY_SELECTS_WORD: bool = cfg!(target_os = "macos");
+fn secondary_selects_word() -> bool { crate::KeyPlatform::current() == crate::KeyPlatform::Mac }
 
 #[path = "caret_browse/mod.rs"]
 pub(crate) mod caret_browse;
@@ -740,7 +740,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn selection_menu(&mut self, app: &dyn ViewDriver, path: &str, x: f32, y: f32) -> bool {
         let Some(i) = self.live(path) else { return false };
         if !self.is_selectable(i) || self.tree.nodes[i].handlers.on_secondary_press.is_some() { return false; }
-        if (SECONDARY_SELECTS_WORD || self.host.text_menus)
+        if (secondary_selects_word() || self.host.text_menus)
             && let Some(at) = self.text_index_at(i, x, y)
             && range_in(&self.selection_ranges(), i).is_none_or(|(a, b)| at < a || at >= b)
         {

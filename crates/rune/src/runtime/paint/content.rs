@@ -545,7 +545,7 @@ impl RuntimeCore {
                     // Typing shows in the paragraphs shown, the caret's among them.
                     let watched = if e.text.is_char_boundary(from) && e.text.is_char_boundary(to) { &e.text[from..to] } else { e.text.as_str() };
                     let caret = if e.focused { crate::spell::pause::observe(&mut self.edit.spell_watch, &n.path, watched, e.range(), self.clock) } else { None };
-                    let color = premul(SPELLING, o, srgb);
+                    let color = premul(spelling(), o, srgb);
                     for &(a, b) in found.iter().filter(|&&(a, b)| caret.is_none_or(|c| c < a || c > b)) {
                         let (da, db) = e.display_selection_range(a, b);
                         if db < shown_a || da > shown_b { continue; }

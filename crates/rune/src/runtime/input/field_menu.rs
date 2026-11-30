@@ -121,7 +121,7 @@ impl RuntimeCore {
             .item(PopupItem::new("cut", label(Label::Cut)).enabled(selected && !read_only))
             .item(PopupItem::new("copy", label(Label::Copy)).enabled(selected))
             .item(PopupItem::new("paste", label(Label::Paste)).enabled(!read_only));
-        if !cfg!(target_os = "macos") {
+        if crate::KeyPlatform::current() != crate::KeyPlatform::Mac {
             menu = menu.item(PopupItem::new("select-all", label(Label::SelectAll)));
         }
         let toggle = (!read_only).then_some(toggle).flatten();
@@ -345,7 +345,7 @@ impl RuntimeCore {
         if self.kbd.focus.path() != Some(menu.path.as_str()) && self.live(&menu.path).is_some() {
             self.set_focus(app, Some(menu.path.clone()), false);
         }
-        let command = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() } };
+        let command = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ctrl: (crate::KeyPlatform::current() != crate::KeyPlatform::Mac), ..Mods::default() } };
         match picked {
             "cut" => {
                 self.copy_or_cut_focused(app, true, one);

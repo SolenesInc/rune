@@ -313,6 +313,15 @@ name = "integration"
 name = "alloc"
 
 [[test]]
+name = "platform_default"
+
+[[test]]
+name = "platform_host"
+
+[[test]]
+name = "platform_override"
+
+[[test]]
 name = "heap_trim_custom_alloc"
 
 [[test]]
