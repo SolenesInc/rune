@@ -323,7 +323,8 @@ pub(super) fn retire_removed_nodes(
             if tx.commit.lands() || ((instant || tx.unprompted) && !rides_parent && !is_exiting) || drew_nothing.get(oi).copied().unwrap_or(false) {
                 scene.unmount(old.id);
             } else {
-                if let Some(t) = old_parent_id.and_then(|pid| node_index.get(&pid)).and_then(|&p| nodes[p].vis.child_exit.as_deref().copied()) {
+                let still = old.transition.as_deref() == Some(&Transition::none());
+                if let Some(t) = old_parent_id.and_then(|pid| node_index.get(&pid)).and_then(|&p| nodes[p].vis.child_exit.as_deref().copied()).filter(|_| !still) {
                     scene.set_transition(old.id, t);
                     if !is_exiting {
                         scene.clear_transition_motion(old.id);
