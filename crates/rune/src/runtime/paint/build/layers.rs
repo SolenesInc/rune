@@ -252,6 +252,16 @@ impl RuntimeCore {
     }
 
     #[inline(always)]
+    /// Whether an ancestor of node `i` is fading, or rests part-way faded.
+    fn ancestor_fades(&self, i: usize) -> bool {
+        let store = self.scene.store();
+        std::iter::successors(self.tree.nodes[i].parent, |&j| self.tree.nodes[j].parent).any(|j| {
+            let id = self.tree.nodes[j].id;
+            store.is_animating(id, prop::OPACITY) || store.is_animating(id, prop::PRESENCE)
+                || self.scene.presented(id).is_some_and(|p| p.opacity < 1.0)
+        })
+    }
+
     pub(super) fn open_node_layers(&mut self, node: NodeLayers<'_>) -> LayerScope {
         let NodeLayers {
             i, s, now, p, pinh, pcold, r, r_exact, radii, w, h, sc, scale_target, m,
@@ -365,6 +375,11 @@ impl RuntimeCore {
             && effective_opacity > 0.001 && paint_own * pinh.paint_opacity * n.vis.paint_alpha > 0.001)
             .then(|| paint_slots::push_backdrop_blur(&mut self.instances, n.vis.backdrop_blur, ([r[0], r[1], w, h], radii, n.vis_flags.continuous_corners()),
                 (*clip, *fade, *fade_origin), *rounded, sc * s, (paint_own * pinh.paint_opacity * n.vis.paint_alpha).clamp(0.0, 1.0)));
+        if n.vis.backdrop_blur > 0.0 && !self.host.system_reduced_transparency && !skip_paint && visible
+            && (!layers.is_empty() || self.ancestor_fades(i))
+        {
+            self.layered_backdrop_blurs.push(n.path.clone());
+        }
         let paint_visible_alpha = (paint_own * pinh.paint_opacity) > 0.001;
         // The packed ABI carries one clip rectangle. Preserve a rectangular cut through
         // a rounded corner on a separate outer scope, never recenter the rounded mask.

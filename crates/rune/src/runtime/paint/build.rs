@@ -73,6 +73,7 @@ impl RuntimeCore {
         let mark_ranges = self.mark_ranges();
         self.ime_area = None;
         self.paint.ime_anchor = None;
+        self.layered_backdrop_blurs.clear();
         self.edit.ime_option_as_alt = crate::OptionAsAlt::None;
         let now = self.t;
         let vp = [0.0, 0.0, self.viewport.0 * s, self.viewport.1 * s];

@@ -43,6 +43,7 @@ impl RuntimeCore {
             shell_request: None,
             wall_start: None,
             events: Vec::new(),
+            layered_backdrop_blurs: Vec::new(),
             stats: FrameStats::default(),
             ambient: None,
             double_click_interval: 0.5,

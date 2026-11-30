@@ -454,6 +454,10 @@ runtime_core_fields! {
     pub wall_start: Option<crate::time::Instant>,
     /// Input markers for traces and headless tests, at most `event_log::CAP` of them unread.
     pub events: Vec<String>,
+    /// The paths of the backdrop blurs (`El::backdrop_blur`) the last paint drew inside an
+    /// ancestor drawn as one layer, or under an ancestor whose opacity is moving or rests below
+    /// 1: each blurs only what that layer has drawn, not the window behind it.
+    pub layered_backdrop_blurs: Vec<String>,
     /// Counters for perf gates.
     pub stats: FrameStats,
     /// How long (seconds) the pointer rests on an `El::help` element before its tooltip shows:
