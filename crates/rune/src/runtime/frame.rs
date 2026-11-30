@@ -5,6 +5,7 @@ pub(in crate::runtime) mod drain;
 mod latch;
 mod motion;
 mod mount;
+mod pick_clock;
 mod wakes;
 
 /// Side effects collected across a frame (`open_urls`, `open_paths`, `haptics`) and committed
@@ -291,6 +292,7 @@ impl RuntimeCore {
         self.motion.clear_landing_holds();
         // `RUNE_LOOP_CHECK=1`: the frame that runs instead of a checked step samples at its clock.
         self.clock = self.paint.take_cycle_check_clock().unwrap_or_else(|| self.wall_clock().unwrap_or(self.clock + elapsed));
+        tx = self.frame_tx(app, tx);
         if self.wall_start.is_none() {
             crate::video::headless_frame(self.clock);
             // Fake recorders publish this frame's level to bound meters, drawn this frame.

@@ -131,7 +131,7 @@ impl RuntimeCore {
             self.frame.queue.push(Action::Physical(event, None));
             return !busy;
         }
-        let mut tx = Tx::default();
+        let mut tx = self.transaction(app);
         let consumed = self.dispatch_physical(app, event, None, &mut tx);
         let live_only = std::mem::take(&mut tx.live_only);
         self.latch_requests(app, &mut tx);
@@ -251,7 +251,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn physical_focus_lost(&mut self, app: &mut dyn AppDriver) -> bool {
         self.kbd.disarm_direction_chord();
         if self.kbd.focus_lost_sent { return false; }
-        let mut tx = Tx::default();
+        let mut tx = self.transaction(app);
         let mut live = None;
         let consumed = self.offer_physical(app, &PhysicalInput::FocusLost, &mut tx, &mut live);
         let observed = self.observe_focus_lost(app, &mut tx, &mut live);
