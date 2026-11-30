@@ -167,8 +167,7 @@ use paint::shape::push_shape;
 use paint::soft_edges::{in_fade, inherit_fade};
 
 pub(crate) use scroll::offset::{ScrollAnchor, ScrollRequest};
-pub(crate) use scroll::reveal::ScrollReveal;
-#[doc(hidden)]
+pub(crate) use scroll::reveal::ScrollReveal;#[doc(hidden)]
 pub use commit::path::{child_path, path_segment};
 #[doc(hidden)]
 pub use scroll::watch::scroll_watch_state;
@@ -191,6 +190,7 @@ pub use selection::selectable::{SelectedText, SelectionChange, TextSelection};
 pub use selection::field_lines::TextLine;
 pub use selection::image_menu::ImageMenu;
 pub use selection::text_marks::TextMark;
+pub use selection::links::ShownLink;
 use selection::{caret, click as input_click, links, select_all, text_marks};
 
 use virtual_list::{fill as virtual_fill, row_reorder};

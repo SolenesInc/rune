@@ -706,6 +706,13 @@ impl RuntimeCore {
                         self.commit.dirty = true;
                     }
                 }
+                crate::el::PickRead::Links { prefix, f } => {
+                    if let Some(f) = f.take() {
+                        let links = self.links(&prefix);
+                        f(app.states(), links, tx);
+                        self.commit.dirty = true;
+                    }
+                }
             }
         }
         // A callback may ask again, but cannot keep this dispatch running indefinitely.

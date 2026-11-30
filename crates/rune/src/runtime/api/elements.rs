@@ -20,6 +20,9 @@ impl<S: 'static> Runtime<S> {
     pub fn presented(&self, key: &str) -> Option<([f32; 4], f32)> { self.core().presented(key) }
 
     #[inline(always)]
+    pub fn links(&self, prefix: &str) -> Vec<ShownLink> { self.core().links(prefix) }
+
+    #[inline(always)]
     pub fn element_at(&self, x: f32, y: f32) -> Option<Picked> { self.core().element_at(x, y) }
 
     #[inline(always)]
