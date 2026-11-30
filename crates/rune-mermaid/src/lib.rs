@@ -359,6 +359,14 @@ pub fn supported_with(src: &str, style: &DiagramStyle) -> bool {
     parse_with(src, style.max_items).is_some()
 }
 
+/// The statements a diagram in `src` leaves out because it cannot read them, in order, so an
+/// app can say what the drawing is missing. Empty when every statement reads, or when `src`
+/// does not draw at all ([`supported`] is false).
+pub fn skipped(src: &str) -> Vec<String> {
+    let (drawn, skipped) = error::collect_skipped(|| parse(src).is_some());
+    if drawn { skipped } else { Vec::new() }
+}
+
 pub(crate) enum Diagram {
     Flowchart(graph::flowchart::Flowchart),
     Sequence(sequence::Sequence),

@@ -24,7 +24,7 @@ use crate::markdown::{DiagramPaint, MarkdownStyle};
 
 pub use rune_mermaid::{
     DiagramStyle, Drawing, DrawingModel, Hover, MermaidError, may_draw, render_svg,
-    render_svg_bare, supported, supported_with, try_prepare_drawing, try_render_drawing,
+    render_svg_bare, skipped, supported, supported_with, try_prepare_drawing, try_render_drawing,
     try_render_svg, try_render_svg_bare, try_render_with_hover,
 };
 

@@ -133,8 +133,28 @@ pub(crate) struct Skipped {
     first: Option<(usize, String)>,
 }
 
+thread_local! {
+    /// Every statement skipped while [`crate::skipped`] parses, in order.
+    static ALL: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `parse`, returning what it returns and every statement a diagram parser skipped
+/// meanwhile.
+pub(crate) fn collect_skipped<T>(parse: impl FnOnce() -> T) -> (T, Vec<String>) {
+    ALL.set(Some(Vec::new()));
+    let out = parse();
+    (out, ALL.take().unwrap_or_default())
+}
+
 impl Skipped {
     pub(crate) fn record(&mut self, line: usize, stmt: &str) {
+        ALL.with_borrow_mut(|all| {
+            if let Some(all) = all
+                && !stmt.trim().is_empty()
+            {
+                all.push(stmt.trim().to_owned());
+            }
+        });
         if self.first.is_none() {
             let trimmed = stmt.trim();
             if !trimmed.is_empty() {
