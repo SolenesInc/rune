@@ -76,6 +76,7 @@ mod alert_icon;
 mod autolink;
 mod bidi;
 mod cache;
+mod drawn;
 mod emoji;
 mod find;
 mod highlight;
@@ -95,6 +96,7 @@ mod table;
 mod task;
 mod text_links;
 
+pub use drawn::{Drawn, DrawnStep, DrawnText};
 pub use find::{Case, Rendered, find};
 pub use image::{ImageFrame, MissingImage};
 pub use style::MarkdownStyle;

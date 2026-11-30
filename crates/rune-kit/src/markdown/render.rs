@@ -9,7 +9,7 @@ mod fork;
 mod inline;
 mod source_copy;
 
-pub(super) use code::code_overflows_at;
+pub(super) use code::{code_overflows_at, tab_shown};
 pub(super) use source_copy::source_copy;
 
 pub(super) struct Renderer {

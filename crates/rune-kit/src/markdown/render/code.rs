@@ -279,6 +279,13 @@ fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, 
     tabs.iter().fold(shown, |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))
 }
 
+/// `code` as [`tabbed`] draws it in `style`, each tab padded to the next stop unless the font
+/// is monospaced, and where a byte of `code` lands in it.
+pub(in crate::markdown) fn tab_shown(code: &str, style: TextStyle) -> (String, impl Fn(usize) -> usize) {
+    let (shown, tabs) = tabs_padded(code, style);
+    (shown, move |b: usize| shift_past(&tabs, b))
+}
+
 /// (source byte, shown byte, pad, padding so far including this tab's) for each padded tab.
 type Tabs = Vec<(usize, usize, usize, usize)>;
 

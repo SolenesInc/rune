@@ -629,3 +629,84 @@ fn a_highlight_is_a_button_over_its_glyphs_beside_the_links_inside_it() {
     assert_eq!(rt.state.heard, ["n1", "https://x.dev", "n1", "n2"], "the link inside the mark opens as a link");
     assert!(names(&rt, "button").iter().any(|n| n == "this "), "a mark is a button named by its words: {:?}", names(&rt, "button"));
 }
+
+const DRAWN: &str = "# A \"title\"\n\nHello **world** &amp; [a link](https://x.dev) -- it's `code`.\n\n- one\n- two\n\n  second paragraph\n  - nested\n\n- [ ] a task\n\n> quoted\n\n> [!NOTE]\n> noted\n\n<details>\n<summary>More</summary>\n\nhidden body\n\n</details>\n\n| a | b |\n|---|---|\n| c | d |\n\n```rust\nfn main() {}\n```\n\n```diff\n-old\n+new\n```\n";
+
+const DRAWN_HELD: &str = "Noted[^1] here.\n\n1. first\n2. second\n   - nested\n\n> - a quoted item\n\n> [!TIP]\n> - an alert's item\n\n<details>\n<summary>\n  Summary   <b>label</b>\n</summary>\n\n- folded item\n\n</details>\n\n[^1]: the note\n";
+
+fn drawn_view((src, wide, measure): &(String, bool, Option<f32>), _: &mut Cx<(String, bool, Option<f32>)>) -> El {
+    let style = MarkdownStyle::from_kit(&Kit::neutral(true));
+    let style = match measure { Some(m) => style.prose_measure(*m), None => style };
+    col().w_full().child(Markdown::new(src.clone()).style(style).smart_punctuation(true).selectable(true).scroll_wide(*wide).build(&Kit::neutral(true)).key("md"))
+}
+
+#[test]
+fn each_selectable_text_a_document_draws_is_drawn_text_found_by_its_path() {
+    for measure in [None, Some(320.0)] {
+        for src in [DRAWN, DRAWN_HELD] {
+            each_selected_text_is_drawn_text_found_by_its_path_at(src, false, measure);
+        }
+    }
+}
+
+#[test]
+fn a_details_summary_maps_its_collapsed_text_to_the_source_it_came_from() {
+    let drawn = Markdown::new(DRAWN_HELD).drawn(&Kit::neutral(true));
+    let summary = drawn.texts().iter().find(|t| t.text == "Summary label").expect("the summary");
+    let sources = |r: std::ops::Range<usize>| summary.source(r).into_iter().map(|r| &DRAWN_HELD[r]).collect::<Vec<_>>();
+    assert_eq!(sources(0..7), ["Summary"]);
+    assert_eq!(sources(8..13), ["label"]);
+    assert_eq!(sources(0..13), ["Summary ", "label"], "a run of whitespace maps to its first byte");
+    let label = DRAWN_HELD.find("label").unwrap();
+    assert_eq!(find(DRAWN_HELD, "label", Case::Insensitive), vec![vec![label..label + 5]], "find reaches a summary");
+}
+
+fn each_selected_text_is_drawn_text_found_by_its_path_at(src: &str, wide: bool, measure: Option<f32>) {
+    let mut rt = Runtime::new((src.to_owned(), wide, measure), drawn_view, (480.0, 4000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let first = rt.elements().into_iter().find(|e| e.path.ends_with("md/b0")).expect("the first block");
+    rt.pointer_down(first.rect[0] + 2.0, first.rect[1] + 4.0);
+    rt.pointer_up(first.rect[0] + 2.0, first.rect[1] + 4.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ctrl: cfg!(not(target_os = "macos")), ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    let drawn = Markdown::new(src).smart_punctuation(true).drawn(&Kit::neutral(true));
+    let sel = rt.selection().expect("everything selected");
+    let elements = rt.elements();
+    let mut seen = vec![0; drawn.texts().len()];
+    for piece in sel.texts().iter().filter(|t| t.len() > 0) {
+        let within = piece.path().split_once("md/").map(|(_, p)| p).unwrap_or_else(|| panic!("{} is outside the document", piece.path()));
+        let i = drawn.at(within).unwrap_or_else(|| panic!("no drawn text at {within}"));
+        let element = elements.iter().find(|e| e.path == piece.path()).expect("the piece's element");
+        let unmarked = |s: &str| s.chars().filter(|c| !('\u{2066}'..='\u{2069}').contains(c)).collect::<String>();
+        assert_eq!(unmarked(element.text.as_deref().unwrap_or_default()), unmarked(&drawn.texts()[i].text), "{within}");
+        assert!(piece.is_whole(), "{within}: the whole text");
+        seen[i] += 1;
+    }
+    assert!(seen.iter().all(|&n| n == 1), "each drawn text is one selected text: {seen:?} of {:#?}", drawn.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
+}
+
+#[test]
+fn drawn_text_maps_selected_bytes_to_the_source_they_came_from() {
+    let src = "Hello **world** &amp; it's here.";
+    let drawn = Markdown::new(src).smart_punctuation(true).drawn(&Kit::neutral(true));
+    let [para] = drawn.texts() else { panic!("one paragraph") };
+    assert_eq!(para.text, "Hello world & it\u{2019}s here.");
+    let world = para.text.find("world").unwrap();
+    assert_eq!(para.source(world..world + 5), [8..13]);
+    assert_eq!(para.source(0..world + 5), [0..6, 8..13]);
+    let amp = para.text.find('&').unwrap();
+    assert_eq!(para.source(amp..amp + 1), [16..21], "an entity maps as a whole");
+    let quote = para.text.find('\u{2019}').unwrap();
+    assert_eq!(&src[para.source(quote..quote + 3)[0].clone()], "'", "a curly quote maps to its straight one");
+}
+
+#[test]
+fn drawn_blocks_span_their_lines_and_texts_say_where_they_sit() {
+    let src = "# Title\n\n```\ncode\n```\n\n- a\n- b\n";
+    let drawn = Markdown::new(src).drawn(&Kit::neutral(true));
+    let blocks: Vec<&str> = drawn.blocks().iter().map(|r| &src[r.clone()]).collect();
+    assert_eq!(blocks, ["# Title", "```\ncode\n```", "- a\n- b"]);
+    let at: Vec<&[DrawnStep]> = drawn.texts().iter().map(DrawnText::at).collect();
+    use DrawnStep::*;
+    assert_eq!(at, [&[Block(0)][..], &[Block(1)], &[Block(2), Item(0), Block(0)], &[Block(2), Item(1), Block(0)]]);
+}
