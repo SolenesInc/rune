@@ -161,7 +161,7 @@ impl<S: 'static> PopupBind for PopupHandlers<S> {
     }
 
     fn bind_content(&self, content: El) -> El {
-        content.on_press(|_: &mut S| {})
+        content.on_background_press(|_: &mut S| {})
     }
 
     fn virtual_rows(&self, list: El, count: usize, row_h: f32, key: RowKey, build: RowBuild) -> El {

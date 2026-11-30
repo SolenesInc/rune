@@ -484,3 +484,16 @@ fn popup_list_build_list_mounts_standalone_listbox_with_handlers_and_empty_state
     assert_eq!(empty.opacity, 1.0);
     assert!((empty.rect[3] - 28.0).abs() < 0.5);
 }
+
+#[test]
+fn the_popup_body_is_no_unnamed_button_to_a_screen_reader() {
+    let rt = runtime(3);
+    fn role_of(node: &serde_json::Value, key: &str) -> Option<String> {
+        if node["key"] == key {
+            return node["role"].as_str().map(str::to_owned);
+        }
+        node["children"].as_array()?.iter().find_map(|c| role_of(c, key))
+    }
+    let role = role_of(&rt.accessibility_json(), "commands-content");
+    assert_ne!(role.as_deref(), Some("button"), "the popup's body reads as a button");
+}
