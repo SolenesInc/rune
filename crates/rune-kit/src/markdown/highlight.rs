@@ -18,6 +18,7 @@ pub struct Highlight {
     pub(crate) radius: Option<f32>,
     pub(crate) vpad: Option<f32>,
     pub(crate) key: Option<String>,
+    pub(crate) strike: bool,
 }
 
 impl Highlight {
@@ -73,6 +74,11 @@ impl Highlight {
         self.vpad = Some(vpad.max(0.0));
         self
     }
+    /// Draws a line through the highlighted words, in their colour, as a deletion shows.
+    pub fn strike(mut self) -> Self {
+        self.strike = true;
+        self
+    }
     /// Sets a key for [`Tx::scroll_into_view`](rune::Tx::scroll_into_view),
     /// [`Cx::layout`](rune::Cx::layout) and [`Runtime::find`](rune::Runtime::find). When unset,
     /// the highlight is reachable under [`Markdown::highlight_key`]`(index)`.
@@ -84,9 +90,9 @@ impl Highlight {
 
 impl std::hash::Hash for Highlight {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let Highlight { current, bg, fg, ring, pad, radius, vpad, key } = self;
+        let Highlight { current, bg, fg, ring, pad, radius, vpad, key, strike } = self;
         let bits = |v: Option<f32>| v.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
-        (current, bg, fg, ring.map(|(c, w)| (c, if w == 0.0 { 0 } else { w.to_bits() })), bits(*pad), bits(*radius), bits(*vpad), key).hash(state);
+        (current, bg, fg, ring.map(|(c, w)| (c, if w == 0.0 { 0 } else { w.to_bits() })), bits(*pad), bits(*radius), bits(*vpad), key, strike).hash(state);
     }
 }
 

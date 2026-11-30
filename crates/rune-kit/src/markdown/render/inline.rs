@@ -168,6 +168,13 @@ impl Renderer {
         out
     }
 
+    /// The byte ranges of `text` whose highlights strike their words through
+    /// ([`Highlight::strike`]).
+    pub(super) fn strikes_for(&self, text: &str, map: Option<&SpanMap>) -> Vec<Range<usize>> {
+        let Some(map) = map.filter(|_| self.highlights.iter().any(|(_, hl)| hl.strike)) else { return Vec::new() };
+        self.highlights.iter().filter(|(_, hl)| hl.strike).flat_map(|(src_ranges, _)| map.map_ranges(src_ranges, text)).collect()
+    }
+
     /// `e`, a text, selectable when the markdown is (after its links, so it shows the I-beam).
     pub(in crate::markdown) fn select(&self, e: El) -> El {
         if self.selectable { e.selectable(true).selection_color(self.s.selection) } else { e }
@@ -181,7 +188,7 @@ impl Renderer {
                 e = e.strike(a, b, None);
             }
         }
-        e = e.text_highlights(self.text_highlights_for(&inl.text, map));
+        e = e.text_highlights(self.text_highlights_for(&inl.text, map)).strikes(self.strikes_for(&inl.text, map).into_iter().map(|r| (r.start, r.end, None)));
         let e = self.select(self.wire_link(self.link_icons(e, inl), inl));
         if !self.selectable { return e; }
         inl.spans.iter().filter(|s| matches!(s.2, Style::CodePad)).fold(e, |e, s| e.uncopied(s.0..s.1))

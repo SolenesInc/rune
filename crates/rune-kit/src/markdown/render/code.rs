@@ -253,13 +253,14 @@ const SHELLS: [&str; 7] = ["bash", "sh", "shell", "zsh", "fish", "console", "ter
 /// Plain-text fence names, which [`MarkdownStyle::plain_code_text`] colours as a fence with none.
 const PLAIN_TEXT: [&str; 4] = ["text", "txt", "plain", "plaintext"];
 
-/// Code as rich text with `spans` and `highlights` (byte ranges of `code`). Text layout widens
+/// Code as rich text with `spans`, `highlights` and `strikes` (byte ranges of `code`). Text layout widens
 /// tabs in a monospace `style` to four-column stops itself; in any other family it draws a tab
 /// as one space, so each tab is padded with uncopied spaces to the next stop: lines line up and a
 /// copy still gets the tab.
-fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, style: TextStyle) -> El {
+fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, strikes: Vec<Range<usize>>, style: TextStyle) -> El {
+    let struck = |el: El, shift: &dyn Fn(u32) -> u32| el.strikes(strikes.iter().map(|r| (shift(r.start as u32) as usize, shift(r.end as u32) as usize, None)));
     if !code.contains('\t') || matches!(style.family, Family::Mono | Family::SystemMono) {
-        return rich(code.to_owned(), spans).text_highlights(highlights);
+        return struck(rich(code.to_owned(), spans).text_highlights(highlights), &|b| b);
     }
     let mut shown = String::with_capacity(code.len() + code.len() / 8);
     // (source byte, shown byte, pad, padding so far including this tab's)
@@ -289,7 +290,8 @@ fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, 
         let r = hl.range();
         *hl = hl.clone().with_range(shift(r.start as u32) as usize..shift(r.end as u32) as usize);
     }
-    tabs.iter().fold(rich(shown, spans).text_highlights(highlights), |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))
+    let shown = struck(rich(shown, spans).text_highlights(highlights), &shift);
+    tabs.iter().fold(shown, |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))
 }
 
 impl Renderer {
@@ -315,7 +317,7 @@ impl Renderer {
             None => (s.code_block_fill, s.code_block_border, s.code_text.unwrap_or(s.text)),
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
-        let body = tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink).by_line();
+        let body = tabbed(code, spans, highlights, self.strikes_for(code, map), s.code_block).font(s.code_block).color(ink).by_line();
         // Under `scroll_wide`, unwrapped code sits inside `scroll_x()` with unconstrained width
         // (`max_width = None`), so `wrap_anywhere().wrap_greedy()` has zero effect while unwrapped
         // and keeps `shape_key`/`style_key` identical across wrap toggles so already-shaped lines
@@ -373,6 +375,7 @@ impl Renderer {
     pub(in crate::markdown) fn diff(&self, src: &str, map: Option<&SpanMap>) -> El {
         let s = &self.s;
         let all_hl = self.text_highlights_for(src, map);
+        let all_strikes = self.strikes_for(src, map);
         let mut c = col().role("code").dir(rune::Direction::Ltr).w_full().py(s.code_block_pad[1]).radius(s.code_block_radius).fill(s.code_block_fill).border(s.line, s.code_block_border).border_layout();
         let mut line_start = 0usize;
         let last = src.split('\n').count() - 1;
@@ -387,6 +390,13 @@ impl Renderer {
                     (a < b).then(|| h.clone().with_range((a - line_start)..(b - line_start)))
                 })
                 .collect();
+            let line_strikes: Vec<Range<usize>> = all_strikes
+                .iter()
+                .filter_map(|r| {
+                    let (a, b) = (r.start.max(line_start), r.end.min(line_end));
+                    (a < b).then(|| (a - line_start)..(b - line_start))
+                })
+                .collect();
             line_start = line_end + 1;
             let line = line.strip_suffix('\r').unwrap_or(line);
             let header = ["@@", "diff ", "index ", "--- ", "+++ "].iter().any(|p| line.starts_with(p));
@@ -397,7 +407,7 @@ impl Renderer {
                 _ => (None, s.text),
             };
             let shown = if line.is_empty() { " " } else { line };
-            let mut line_text = tabbed(shown, Vec::new(), line_hl, s.code_block).font(s.code_block).color(color).wrap();
+            let mut line_text = tabbed(shown, Vec::new(), line_hl, line_strikes, s.code_block).font(s.code_block).color(color).wrap();
             if self.wrap_anywhere {
                 line_text = line_text.wrap_anywhere();
             }
@@ -513,7 +523,7 @@ impl Renderer {
                 })
                 .collect();
             let is_last = end >= full.len();
-            let mut chunk_text = tabbed(slice, Vec::new(), chunk_hl, s.code_block).font(s.code_block).color(ink).wrap();
+            let mut chunk_text = tabbed(slice, Vec::new(), chunk_hl, Vec::new(), s.code_block).font(s.code_block).color(ink).wrap();
             if self.wrap_anywhere {
                 chunk_text = chunk_text.wrap_anywhere();
             }

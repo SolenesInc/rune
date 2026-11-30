@@ -59,6 +59,9 @@ pub struct ElementInfo {
     /// Presented border colour, when this element has a non-zero border width.
     pub border_color: Option<Color>,
     pub text_color: Option<Color>,
+    /// The byte ranges of its text drawn struck through ([`El::strike`](crate::El::strike)), on
+    /// the text alone and not on the marks and links inside it.
+    pub strikes: Vec<[u32; 2]>,
     /// Resolved typography for text, rich text and text input elements.
     pub text_style: Option<ResolvedTextStyle>,
     /// Padding plus border `[left, top, right, bottom]` in window points: text draws inside it.
@@ -450,6 +453,7 @@ impl RuntimeCore {
                     border_color: (n.vis.border_width() > 0.0).then(|| self.color(n.id, P_BORDER, n.vis.border())),
                     text_color: paint_tracks::text_color(n)
                         .map(|c| paint_tracks::group_tint(n, self.color(n.id, P_TEXT, c), group_lit(&self.scene, n, self.paint.inh_scratch.get(i).map_or(0.0, |h| h.group)))),
+                    strikes: n.text.as_deref().map(|t| t.cold.strikes.iter().map(|s| [s.0, s.1]).collect()).unwrap_or_default(),
                     text_style: n.text.as_deref().map(|spec| {
                         let family = if secure {
                             self.text.resolved_family(spec.style.family)
@@ -518,7 +522,7 @@ impl RuntimeCore {
                 focusable: false, focused: false, focus_visible: false, inert: true, exiting: false,
                 key: Some(path.clone()), path, role: "text", label: None, text: None,
                 rect: [r.x, r.y, r.w, r.h], target: [t.x, t.y, t.w, t.h],
-                opacity: f.source_alpha, layer_opacity: 1.0, scale: 1.0, blur: 0.0, backdrop_blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border_color: None, text_color: None, text_style: None,
+                opacity: f.source_alpha, layer_opacity: 1.0, scale: 1.0, blur: 0.0, backdrop_blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border_color: None, text_color: None, strikes: Vec::new(), text_style: None,
                 inset: [0.0; 4], text_size: None, wrap: false, truncate: false, text_cut: false, clips: false, scroll_axes: [false, false], raised: false,
                 hover: 0.0, press: 0.0, moving: true, parent: None,
                 visible: [r.x.max(c[0]), r.y.max(c[1]), (r.edges()[2].min(c[2]) - r.x.max(c[0])).max(0.0),
