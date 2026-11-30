@@ -142,6 +142,26 @@ impl ImageZoom {
     /// ⌘ 0, 0, the level button and a double-click on a zoomed image.
     pub fn fit(&mut self, tx: &mut Tx) { self.ease(FIT_VIEW, tx) }
 
+    /// The 100% button ([`Preview::actual_size`]): the image at its natural size, about the
+    /// middle. An image that fits stays fitted.
+    pub fn actual(&mut self, tx: &mut Tx) {
+        let goal = self.glide.goal();
+        self.ease(math::zoom_at(goal, 1.0 / self.fit_ratio.get().max(f32::EPSILON), [0.0, 0.0], &self.bounds.get()), tx);
+    }
+
+    /// Opens at once at the natural size of an image `natural` pixels large in a `window` of
+    /// points, its start (left and top edges) at the body's, as a page shows a wide figure
+    /// scrolled to its beginning. An image that fits opens fitted.
+    pub fn open_actual(&mut self, natural: [f32; 2], window: [f32; 2]) {
+        *self = ImageZoom::default();
+        self.measure(window, natural);
+        let b = self.bounds.get();
+        let scale = (1.0 / self.fit_ratio.get().max(f32::EPSILON)).clamp(1.0, b.max_scale.max(1.0));
+        let start = |size: f32, viewport: f32| (size * scale - viewport) / 2.0;
+        let view = ZoomView { scale, x: start(b.width, b.viewport_width), y: start(b.height, b.viewport_height) };
+        self.glide = Glide::snap(math::clamp_view(view, &b));
+    }
+
     fn step_by(&mut self, factor: f32, tx: &mut Tx) {
         let goal = self.glide.goal();
         self.ease(math::zoom_at(goal, goal.scale * factor, [0.0, 0.0], &self.bounds.get()), tx);
@@ -314,6 +334,7 @@ trait PreviewBind {
     fn zoom_out(&self, b: IconButton) -> IconButton;
     fn zoom_in(&self, b: IconButton) -> IconButton;
     fn fit(&self, b: Button) -> Button;
+    fn actual(&self, b: Button) -> Button;
     fn close(&self, b: IconButton) -> IconButton;
 }
 
@@ -321,6 +342,10 @@ struct PreviewHandlers<S> {
     lens: Lens<S>,
     close: Option<OnClose<S>>,
     key: Option<OnKey<S>>,
+    /// The 1 key shows the image at its natural size ([`Preview::actual_size`]).
+    actual_key: bool,
+    /// Escape closes at any zoom ([`Preview::escape_returns`]).
+    escape_returns: bool,
 }
 
 impl<S: 'static> PreviewBind for PreviewHandlers<S> {
@@ -341,8 +366,9 @@ impl<S: 'static> PreviewBind for PreviewHandlers<S> {
         let (modal_lens, drag_lens, key_lens) = (self.lens.clone(), self.lens.clone(), self.lens.clone());
         let (dismiss, close, key_close) = (self.close.clone(), self.close.clone(), self.close.clone());
         let first = self.key.clone();
+        let (escape_returns, actual_key) = (self.escape_returns, self.actual_key);
         e.modal_tx(false, move |s: &mut S, tx: &mut Tx| {
-            if modal_lens(s).owns_escape() { modal_lens(s).fit(tx) } else if let Some(c) = &dismiss { c(s, tx) }
+            if !escape_returns && modal_lens(s).owns_escape() { modal_lens(s).fit(tx) } else if let Some(c) = &dismiss { c(s, tx) }
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
             if drag_lens(s).press(d, false, tx) && let Some(c) = &close { c(s, tx); }
@@ -350,6 +376,18 @@ impl<S: 'static> PreviewBind for PreviewHandlers<S> {
         .on_wheel(|_: &mut S, _, _: &mut Tx| true)
         .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             if first.as_ref().is_some_and(|f| f(s, ev, tx)) { return true; }
+            let bare = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo;
+            match &ev.key {
+                Key::Escape if escape_returns => {
+                    if let Some(c) = &key_close { c(s, tx); }
+                    return true;
+                }
+                Key::Text(t) if actual_key && bare && t == "1" => {
+                    key_lens(s).actual(tx);
+                    return true;
+                }
+                _ => {}
+            }
             match key_lens(s).key(ev, tx) {
                 Some(true) => { if let Some(c) = &key_close { c(s, tx); } true }
                 Some(false) => true,
@@ -373,6 +411,11 @@ impl<S: 'static> PreviewBind for PreviewHandlers<S> {
         b.on_press_tx(move |s: &mut S, tx: &mut Tx| lens(s).fit(tx))
     }
 
+    fn actual(&self, b: Button) -> Button {
+        let lens = self.lens.clone();
+        b.on_press_tx(move |s: &mut S, tx: &mut Tx| lens(s).actual(tx))
+    }
+
     fn close(&self, b: IconButton) -> IconButton {
         let close = self.close.clone();
         b.on_press_tx(move |s: &mut S, tx: &mut Tx| if let Some(c) = &close { c(s, tx); })
@@ -388,6 +431,8 @@ struct PreviewCore {
     controls: Option<rune::Transition>,
     pan_cursors: bool,
     scaled: bool,
+    /// The 100% button's accessible name ([`Preview::actual_size`]).
+    actual: Option<String>,
 }
 
 impl PreviewCore {
@@ -401,6 +446,7 @@ impl PreviewCore {
             controls: None,
             pan_cursors: true,
             scaled: false,
+            actual: None,
         }
     }
 
@@ -461,9 +507,16 @@ impl PreviewCore {
         .key("image-preview-zoom-level")
         // Three tabular digits, so the bar holds still as the level passes 100%.
         .min_w(58.0);
+        #[allow(deprecated)]
+        let actual = self.actual.clone().map(|label| {
+            bind.actual(Button::new("100%").variant(crate::ButtonVariant::GhostMuted).size(crate::ButtonSize::Small).help(label))
+                .build(k)
+                .key("image-preview-zoom-actual")
+        });
         bar.child(bind.zoom_out(IconButton::new(glyphs[0]).variant(IconButtonVariant::Ghost).label(out)).build(k).key("image-preview-zoom-out"))
             .child(level)
             .child(bind.zoom_in(IconButton::new(glyphs[1]).variant(IconButtonVariant::Ghost).label(into)).build(k).key("image-preview-zoom-in"))
+            .children(actual)
             .child(el().key("image-preview-divider").size(1.0, 16.0).mx(2.0).fill(k.c.border_base))
             .child(bind.close(IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(close_label)).build(k).key(CLOSE_KEY))
     }
@@ -485,7 +538,7 @@ impl<S: 'static> Preview<S> {
     /// `image` (the app's element drawing the picture, with its key and shared-element id) is
     /// placed and sized here; `natural` is its size in pixels.
     pub fn new(lens: impl for<'a> Fn(&'a mut S) -> &'a mut ImageZoom + 'static, natural: [f32; 2], image: El) -> Preview<S> {
-        Preview { core: PreviewCore::new(natural, image), handlers: PreviewHandlers { lens: Rc::new(lens), close: None, key: None } }
+        Preview { core: PreviewCore::new(natural, image), handlers: PreviewHandlers { lens: Rc::new(lens), close: None, key: None, actual_key: false, escape_returns: false } }
     }
 
     /// Lays `image` out at its `natural` size in points and draws it scaled to the zoom
@@ -493,6 +546,22 @@ impl<S: 'static> Preview<S> {
     /// diagram's drawing. Without it the preview sizes `image` itself, as a picture stretches.
     pub fn scale_content(mut self) -> Self {
         self.core.scaled = true;
+        self
+    }
+
+    /// A "100%" button in the zoom bar, after +, that shows the image at its natural size
+    /// ([`ImageZoom::actual`]), as the 1 key does; `label` names it to assistive tech. None by
+    /// default.
+    pub fn actual_size(mut self, label: impl Into<String>) -> Self {
+        self.core.actual = Some(label.into());
+        self.handlers.actual_key = true;
+        self
+    }
+
+    /// Escape closes the preview at any zoom, as a view people return from does, instead of
+    /// fitting a zoomed image first.
+    pub fn escape_returns(mut self) -> Self {
+        self.handlers.escape_returns = true;
         self
     }
 
