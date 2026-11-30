@@ -123,7 +123,7 @@ fn page_evictions_bound_empty_icon_entries() {
     let mut atlas = Atlas::new();
     assert_eq!(atlas.put(2040, 2040, &vec![1; 2040 * 2040], 0, 0).expect("fills page 0").page, 0);
     let kept = atlas.put(8, 8, &[2; 64], 0, 0).expect("page 1 mask");
-    let ik = |icon, size| IconKey { icon, size, stroke_scale: crate::icon::stroke_scale::DEFAULT_STROKE_SCALE_Q };
+    let ik = |icon, size| IconKey { icon: crate::icon::owned::IconId::Static(icon), size, stroke_scale: crate::icon::stroke_scale::DEFAULT_STROKE_SCALE_Q };
     atlas.icons.insert(ik(usize::MAX, 0), Some(kept));
     atlas.icons.insert(ik(usize::MAX, 1), None);
     let per_round = MAX_EMPTY_ICONS / 3;

@@ -11,6 +11,7 @@ mod clip;
 pub(crate) mod color;
 mod convex;
 mod dash;
+pub(crate) mod owned;
 pub(crate) mod stroke_scale;
 mod view_box;
 
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use swash::zeno::{Cap, Fill, Join, Point, Transform};
 
 use super::{Atlas, Rasterized};
+use owned::IconSource;
 
 /// An SVG icon body as found in `@opencode/ui`'s catalog, drawn in its element's colour.
 ///
@@ -219,14 +221,14 @@ pub enum Facing {
 /// `icon` drawn `size` device pixels across (its viewBox's scale) on a `px` × `px` canvas,
 /// `px` the size rounded up, so an icon at a fractional size keeps its exact scale and its canvas
 /// lands 1:1 on the device grid, as Chromium paints an SVG at its scale from a snapped origin.
-pub(super) fn rasterize_icon(icon: &Icon, (px, size): (u32, f32), facing: Facing, stroke_scale: f32, atlas: &mut Atlas) -> Rasterized {
+pub(super) fn rasterize_icon(icon: &IconSource, (px, size): (u32, f32), facing: Facing, stroke_scale: f32, atlas: &mut Atlas) -> Rasterized {
     if px == 0 {
         return Rasterized::Empty;
     }
     if px.saturating_add(4) > super::ATLAS_SIZE {
         return Rasterized::Unplaced;
     }
-    let mut cov = icon_coverage_at(icon, px, size, Point::new(0.0, 0.0), stroke_scale);
+    let mut cov = icon_coverage_at(icon.body(), icon.view(), px, size, Point::new(0.0, 0.0), stroke_scale);
     if facing == Facing::Mirrored {
         cov.chunks_exact_mut(px as usize).for_each(<[u8]>::reverse);
     }
@@ -260,14 +262,14 @@ const MAX_ICON_PX: u32 = 8192;
 
 /// `icon`'s coverage at `px` × `px` device pixels, row-major, as the glyph atlas stores it.
 pub fn icon_coverage(icon: &Icon, px: u32) -> Vec<u8> {
-    icon_coverage_at(icon, px, px as f32, Point::new(0.0, 0.0), 1.0)
+    icon_coverage_at(icon.body, icon.view, px, px as f32, Point::new(0.0, 0.0), 1.0)
 }
 
 /// [`icon_coverage`] with every stroked element's `stroke-width` multiplied by `stroke_scale`
 /// (sanitized and quantized identically to `El::icon_stroke_scale`).
 pub fn icon_coverage_scaled(icon: &Icon, px: u32, stroke_scale: f32) -> Vec<u8> {
     let (_, scale) = stroke_scale::quantize(stroke_scale);
-    icon_coverage_at(icon, px, px as f32, Point::new(0.0, 0.0), scale)
+    icon_coverage_at(icon.body, icon.view, px, px as f32, Point::new(0.0, 0.0), scale)
 }
 
 /// [`icon_coverage`] as Chromium covers it drawn with its top-left at `origin` device pixels:
@@ -275,7 +277,7 @@ pub fn icon_coverage_scaled(icon: &Icon, px: u32, stroke_scale: f32) -> Vec<u8> 
 /// that compare with Chromium's pixels; Rune draws every icon at 0.
 #[doc(hidden)]
 pub fn icon_coverage_placed(icon: &Icon, px: u32, origin: [f32; 2]) -> Vec<u8> {
-    icon_coverage_at(icon, px, px as f32, Point::new(origin[0], origin[1]), 1.0)
+    icon_coverage_at(icon.body, icon.view, px, px as f32, Point::new(origin[0], origin[1]), 1.0)
 }
 
 /// Hard finiteness and magnitude bound on a composed device-space transform so nested scales or
@@ -362,22 +364,22 @@ fn pop_layer(layers: &mut Vec<Layer>, acc: &mut [u8]) {
 /// the exact `t = 0` resting frame via [`anim::AnimatedIcons::render_rest_coverage`]; if an
 /// animated icon fails hostile-input compilation it returns empty coverage rather than falling
 /// back to the static parser.
-fn icon_coverage_at(icon: &Icon, px: u32, size: f32, origin: Point, stroke_scale: f32) -> Vec<u8> {
-    if px == 0 || px > MAX_ICON_PX || icon.body.len() > 256 * 1024 {
+fn icon_coverage_at(body: &str, view: f32, px: u32, size: f32, origin: Point, stroke_scale: f32) -> Vec<u8> {
+    if px == 0 || px > MAX_ICON_PX || body.len() > 256 * 1024 {
         return Vec::new();
     }
     let mut acc = vec![0u8; px as usize * px as usize];
-    let Some(vb) = icon.view_box() else {
+    let Some(vb) = view_box::resolve(body, view) else {
         return acc;
     };
-    if icon.body.contains("<animate") || icon.body.contains("<set") {
-        match anim::AnimatedIcons::render_rest_coverage(icon, px, size, origin, stroke_scale) {
+    if body.contains("<animate") || body.contains("<set") {
+        match anim::AnimatedIcons::render_rest_coverage(body, view, px, size, origin, stroke_scale) {
             anim::RestCoverage::Rendered(cov) => return cov,
             anim::RestCoverage::Rejected => return acc,
             anim::RestCoverage::StaticFallback => {}
         }
     }
-    let clip_defs = clip::ClipDefs::parse(icon.body);
+    let clip_defs = clip::ClipDefs::parse(body);
     let canvas_len = (px as usize).saturating_mul(px as usize);
     // Each open group with an `opacity` and/or `clip-path`: what it holds so far, opacity, clip mask.
     let mut layers: Vec<Layer> = Vec::new();
@@ -386,7 +388,7 @@ fn icon_coverage_at(icon: &Icon, px: u32, size: f32, origin: Point, stroke_scale
     let root = Scope { ctm: view_box::transform(vb, size), paints: true, group: None, layer: false };
     let mut scopes: Vec<Scope> = Vec::new();
     let mut elements = 0usize;
-    let mut rest = icon.body;
+    let mut rest = body;
     while let Some(raw) = clip::next_tag(&mut rest) {
         let el = raw.trim();
         if el.is_empty() || el.starts_with("<!") || el.starts_with("<?") {

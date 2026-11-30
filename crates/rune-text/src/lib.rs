@@ -98,6 +98,7 @@ pub use icon::color::IconKind;
 pub use icon::icon_coverage;
 pub use icon::icon_coverage_placed;
 pub use icon::icon_coverage_scaled;
+pub use icon::owned::{IconSource, OwnedIcon};
 pub use icon::set_icon_swap;
 pub use icon::set_icon_swap_size;
 #[doc(hidden)]

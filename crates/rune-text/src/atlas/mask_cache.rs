@@ -62,11 +62,11 @@ impl StableKey {
     /// An icon's drawing at `size` (the atlas's word for it: canvas, shortfall and facing) and
     /// quantized `stroke_scale`, named by what it draws, so the same icon is the same key in every
     /// launch of a build.
-    fn icon(icon: &Icon, size: u32, stroke_scale: u16) -> StableKey {
+    fn icon(icon: &IconSource, size: u32, stroke_scale: u16) -> StableKey {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
-        icon.body.hash(&mut h);
-        icon.view.to_bits().hash(&mut h);
+        icon.body().hash(&mut h);
+        icon.view().to_bits().hash(&mut h);
         let id = h.finish();
         StableKey { font: ICON_FONT, index: u32::from(stroke_scale), glyph: (id >> 32) as u32, size, coords: id, dilation: 0, subpx: 0, subpy: 0, apple: 0, skew: 0, bold: false, color: false }
     }
@@ -292,7 +292,7 @@ impl TextSystem {
     /// The mask an earlier launch saved for `icon` on a `px` canvas (`key` is the atlas's),
     /// placed as a fresh drawing is; None when there's no cache or it lacks the icon. Either way
     /// the icon is noted, so a write can name it.
-    pub(crate) fn cached_icon(&mut self, icon: &Icon, px: u32, key: super::IconKey) -> Option<Rasterized> {
+    pub(crate) fn cached_icon(&mut self, icon: &IconSource, px: u32, key: super::IconKey) -> Option<Rasterized> {
         let stable = StableKey::icon(icon, key.size, key.stroke_scale);
         self.masks.icons.insert(key, stable);
         let cache = self.masks.offered.clone()?;

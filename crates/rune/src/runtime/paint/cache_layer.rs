@@ -216,7 +216,7 @@ impl RuntimeCore {
                     || (!self.reduced_motion && self.motion.loop_active(n.id, store.node_time(n.id)))
                     || (!self.reduced_motion
                         && self.text.has_animated_icons()
-                        && (n.vis.icon.is_some_and(|(ic, _)| {
+                        && (n.vis.icon.as_ref().and_then(|(ic, _)| ic.as_static()).is_some_and(|ic| {
                             let mount_t = self.paint.icon_mount_time(n.id, ic as *const crate::text::Icon as usize, self.t);
                             self.text.icon_anim_live(ic, self.t, mount_t)
                         }) || n.text.as_ref().is_some_and(|t| {

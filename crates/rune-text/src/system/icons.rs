@@ -130,8 +130,8 @@ impl TextSystem {
     }
 
     /// The atlas quad for `icon` at `px` device pixels square, top-left at `origin`.
-    pub fn icon_quad(&mut self, icon: &'static Icon, px: u32, origin: [f32; 2]) -> Option<GlyphQuad> {
-        self.icon_quad_facing(icon, px, origin, Facing::Upright)
+    pub fn icon_quad(&mut self, icon: impl Into<IconSource>, px: u32, origin: [f32; 2]) -> Option<GlyphQuad> {
+        self.icon_source_quad(&icon.into(), (px, px as f32), origin, Facing::Upright, 1.0)
     }
 
     /// [`Self::icon_quad`], drawn facing `facing` (`El::mirror_in_rtl` mirrors it).
@@ -165,18 +165,30 @@ impl TextSystem {
     pub fn icon_quad_sized_scaled(
         &mut self,
         icon: &'static Icon,
+        sized: (u32, f32),
+        origin: [f32; 2],
+        facing: Facing,
+        stroke_scale: f32,
+    ) -> Option<GlyphQuad> {
+        self.icon_source_quad(&IconSource::Static(icon), sized, origin, facing, stroke_scale)
+    }
+
+    #[doc(hidden)]
+    pub fn icon_source_quad(
+        &mut self,
+        icon: &IconSource,
         (px, size): (u32, f32),
         origin: [f32; 2],
         facing: Facing,
         stroke_scale: f32,
     ) -> Option<GlyphQuad> {
-        let icon = icon::swapped(icon);
+        let icon = icon.resolved();
         // A mirrored drawing is cached apart, under the size's top bit; what the size falls short
         // of the canvas, in 64ths of a pixel, under the seven bits below it.
         let short = ((px as f32 - size) * 64.0).round().clamp(0.0, 63.0) as u32;
         let (stroke_q, stroke_scale) = icon::stroke_scale::quantize(stroke_scale);
         let key = IconKey {
-            icon: icon as *const Icon as usize,
+            icon: icon.id(),
             size: px | (short << 24) | (u32::from(facing == Facing::Mirrored) << 31),
             stroke_scale: stroke_q,
         };
@@ -188,7 +200,7 @@ impl TextSystem {
                 }
                 e
             }
-            None => match self.cached_icon(icon, px, key).unwrap_or_else(|| rasterize_icon(icon, (px, size), facing, stroke_scale, &mut self.atlas)) {
+            None => match self.cached_icon(&icon, px, key).unwrap_or_else(|| rasterize_icon(&icon, (px, size), facing, stroke_scale, &mut self.atlas)) {
                 Rasterized::Placed(g) => {
                     self.atlas.icons.insert(key, Some(g));
                     Some(g)

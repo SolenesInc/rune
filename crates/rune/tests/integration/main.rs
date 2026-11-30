@@ -68,6 +68,7 @@ mod multi_state_windows;
 mod offset_raise;
 mod offscreen_runtime;
 mod opacity_motion;
+mod owned_icon;
 mod pinned_scroll;
 mod pixel_scale;
 mod playground_deep;

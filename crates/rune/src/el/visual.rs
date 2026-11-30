@@ -9,7 +9,7 @@ use crate::cold::{Cold, Empty};
 use crate::color::Color;
 use crate::el::{Outline, RadialGradient, Shadow};
 use crate::shape::Shape;
-use crate::text::Icon;
+use crate::text::IconSource;
 
 /// Paint-time [`Shape`] builder (`El::shape_with`, `canvas_with`), cached per `(size, scale)`
 /// so scrolling or unrelated repaints do not re-invoke the closure while size and scale hold.
@@ -80,7 +80,7 @@ pub struct VisualCold {
     /// `El::cutout_circles`): centre x and y from the element's top-left, and the radii clear
     /// within and whole from, in points.
     pub(crate) cutouts: Vec<[f32; 4]>,
-    pub icon: Option<(&'static Icon, Color)>,
+    pub icon: Option<(IconSource, Color)>,
     /// The icon's colour came from `El::color`; without it the icon takes the window's
     /// foreground (`Cx::foreground`) when the view sets one.
     pub(crate) icon_inked: bool,

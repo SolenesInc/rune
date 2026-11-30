@@ -98,7 +98,7 @@ impl RuntimeCore {
         let k_px = sc * s;
         let link_fx = self.tree.nodes[i].text.is_some().then(|| self.link_fx(i));
         let node_id = self.tree.nodes[i].id;
-        let text_color = self.tree.nodes[i].vis.icon.map(|(_, c)| c)
+        let text_color = self.tree.nodes[i].vis.icon.as_ref().map(|(_, c)| *c)
             .or_else(|| self.tree.nodes[i].text.as_ref().map(|sp| sp.color))
             .map(|c| self.color(node_id, P_TEXT, c));
         // A terminal's cell grid paints its rows itself (`grid.rs`).
@@ -212,7 +212,7 @@ impl RuntimeCore {
                     });
             }
         }
-        if let Some((ic, _)) = n.vis.icon {
+        if let Some((ic, _)) = &n.vis.icon {
             let color = text_tint(text_color.unwrap());
             let looped = if matches!(n.looping.as_ref().map(|l| l.kind), Some(rune_motion::LoopKind::Rotation)) { loop_value.unwrap_or(0.0) } else { 0.0 };
             let turn = looped + if self.scene.store().has(n.id, P_ICON_TURN) {
@@ -251,8 +251,8 @@ impl RuntimeCore {
             // the sub-pixel path below.
             let resting = cover.is_none() && scale_motion == ScaleMotion::Still && !gliding && turn == 0.0 && (sc - 1.0).abs() < 1e-5;
             let exact = w_exact.min(h_exact);
-            let kind = self.text.icon_kind(ic);
-            if kind == crate::text::IconKind::AnimatedMono && !self.reduced_motion && drawn > 1e-4 {
+            let kind = self.text.icon_source_kind(ic);
+            if kind == crate::text::IconKind::AnimatedMono && !self.reduced_motion && drawn > 1e-4 && let Some(ic) = ic.as_static() {
                 let (canvas, scale_side, at, draw_side) = if resting && exact > 1e-4 {
                     let canvas = (exact - 1.0 / 64.0).ceil().max(1.0) as u32;
                     let at = [on_grid(r_exact[0] + (w_exact - exact) * 0.5, contain[0]), on_grid(r_exact[1] + (h_exact - exact) * 0.5, contain[1])];
@@ -274,13 +274,13 @@ impl RuntimeCore {
             } else if resting && exact > 1e-4 && kind != crate::text::IconKind::Color {
                 let canvas = (exact - 1.0 / 64.0).ceil().max(1.0) as u32;
                 let at = [on_grid(r_exact[0] + (w_exact - exact) * 0.5, contain[0]), on_grid(r_exact[1] + (h_exact - exact) * 0.5, contain[1])];
-                if let Some(q) = self.text.icon_quad_sized_scaled(ic, (canvas, exact), at, facing, n.vis.icon_stroke_scale) {
+                if let Some(q) = self.text.icon_source_quad(ic, (canvas, exact), at, facing, n.vis.icon_stroke_scale) {
                     self.push_icon(icon_inst(&q, at, canvas as f32, 0.0, premul(color, o, srgb), clip, fade));
                 }
             // An icon that paints its own colours draws as its image (or its silhouette in
             // `color`, `El::icon_one_color`), upright, faded only by the
             // element's opacity and its colour's alpha.
-            } else if kind == crate::text::IconKind::Color && drawn > 1e-4 && let Some(pixels) = self.text.color_icon_scaled(ic, px, color, n.vis.icon_one_color, n.vis.icon_stroke_scale) {
+            } else if kind == crate::text::IconKind::Color && drawn > 1e-4 && let Some(pixels) = self.text.color_icon_source(ic, px, color, n.vis.icon_one_color, n.vis.icon_stroke_scale) {
                 if let Some(image) = self.images.place(pixels, [drawn, drawn]) {
                     self.instances.push(Instance {
                         rect: [pos[0], pos[1], drawn, drawn],
@@ -293,7 +293,7 @@ impl RuntimeCore {
                         fade: crate::render::pack_fade(fade, clip, clip),
                     });
                 }
-            } else if drawn > 1e-4 && let Some(q) = self.text.icon_quad_facing_scaled(ic, px, pos, facing, n.vis.icon_stroke_scale) {
+            } else if drawn > 1e-4 && let Some(q) = self.text.icon_source_quad(ic, (px, px as f32), pos, facing, n.vis.icon_stroke_scale) {
                 self.push_icon(icon_inst(&q, pos, drawn, turn, premul(color, o, srgb), clip, fade));
             }
         } else if n.text.as_deref().is_some_and(|t| t.positioned().is_some()) {

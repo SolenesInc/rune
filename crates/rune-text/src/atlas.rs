@@ -53,7 +53,7 @@ pub(super) struct GlyphKey {
 /// Key for a static monochrome icon mask in the glyph atlas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct IconKey {
-    pub(super) icon: usize,
+    pub(super) icon: crate::icon::owned::IconId,
     /// Packed canvas side, 64th-px shortfall, and mirrored facing bit.
     pub(super) size: u32,
     /// Quantized `El::icon_stroke_scale` (`icon::stroke_scale::quantize`).

@@ -13,6 +13,7 @@ use rune_core::color::Color;
 use rune_image::pixels::Pixels;
 
 use super::anim;
+use super::owned::{IconId, IconSource};
 use crate::{Icon, TextSystem};
 
 /// CPU bytes of colour icon images kept before images unused last frame are dropped.
@@ -28,7 +29,7 @@ pub(crate) struct ColorIcons {
     kinds: FxMap<usize, Kind>,
     /// Each colour icon's image by address, device-pixel side, paint, and quantized stroke-width
     /// scale; None when it can't rasterize.
-    images: FxMap<(usize, u32, Paint, u16), Entry>,
+    images: FxMap<(IconId, u32, Paint, u16), Entry>,
     bytes: usize,
 }
 
@@ -58,8 +59,8 @@ fn srgb8(color: Color) -> [u8; 3] {
     [color.r, color.g, color.b].map(|c| (rune_core::color::srgb_encode(c) * 255.0).round() as u8)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
     Mono,
     AnimatedMono,
     Color,
@@ -106,16 +107,12 @@ impl TextSystem {
     /// builds).
     #[doc(hidden)]
     pub fn icon_kind(&mut self, icon: &'static Icon) -> IconKind {
-        let icon = super::swapped(icon);
-        let at = icon as *const Icon as usize;
-        let k = if let Some(&k) = self.color_icons.kinds.get(&at) {
-            k
-        } else {
-            let classified = classify(icon, &mut self.animated_icons);
-            self.color_icons.kinds.insert(at, classified);
-            classified
-        };
-        match k {
+        self.icon_source_kind(&IconSource::Static(icon))
+    }
+
+    #[doc(hidden)]
+    pub fn icon_source_kind(&mut self, icon: &IconSource) -> IconKind {
+        match self.classified(&icon.resolved()) {
             Kind::Mono => IconKind::Mono,
             Kind::AnimatedMono => IconKind::AnimatedMono,
             Kind::Color | Kind::ColorAndCurrent => IconKind::Color,
@@ -129,8 +126,8 @@ impl TextSystem {
     ///
     /// With `one` (`El::icon_one_color`) the image is the icon's silhouette in `color`: its own
     /// colours drawn as their coverage only, as an SVG mask filled with `currentColor` draws it.
-    pub fn color_icon(&mut self, icon: &'static Icon, px: u32, color: Color, one: bool) -> Option<&Pixels> {
-        self.color_icon_scaled(icon, px, color, one, 1.0)
+    pub fn color_icon(&mut self, icon: impl Into<IconSource>, px: u32, color: Color, one: bool) -> Option<&Pixels> {
+        self.color_icon_source(&icon.into(), px, color, one, 1.0)
     }
 
     /// Like [`Self::color_icon`], multiplying every stroked element's `stroke-width` by
@@ -143,15 +140,14 @@ impl TextSystem {
         one: bool,
         stroke_scale: f32,
     ) -> Option<&Pixels> {
-        let icon = super::swapped(icon);
-        let at = icon as *const Icon as usize;
-        let k = if let Some(&k) = self.color_icons.kinds.get(&at) {
-            k
-        } else {
-            let classified = classify(icon, &mut self.animated_icons);
-            self.color_icons.kinds.insert(at, classified);
-            classified
-        };
+        self.color_icon_source(&IconSource::Static(icon), px, color, one, stroke_scale)
+    }
+
+    #[doc(hidden)]
+    pub fn color_icon_source(&mut self, icon: &IconSource, px: u32, color: Color, one: bool, stroke_scale: f32) -> Option<&Pixels> {
+        let icon = icon.resolved();
+        let at = icon.id();
+        let k = self.classified(&icon);
         let ColorIcons { images, bytes, .. } = &mut self.color_icons;
         let paint = match k {
             Kind::Mono | Kind::AnimatedMono => return None,
@@ -162,18 +158,41 @@ impl TextSystem {
         let (scale_q, scale) = super::stroke_scale::quantize(stroke_scale);
         let entry = images.entry((at, px, paint, scale_q)).or_insert_with(|| {
             let one = matches!(paint, Paint::One(_)).then_some(color);
-            let pixels = rasterize(icon, px, &paint.current(), one, scale);
+            let pixels = rasterize(&icon, px, &paint.current(), one, scale);
             *bytes += pixels.as_ref().map_or(0, bytes_of);
             Entry { pixels, used: false }
         });
         entry.used = true;
         entry.pixels.as_ref()
     }
+
+    fn classified(&mut self, icon: &IconSource) -> Kind {
+        let icon = match icon {
+            IconSource::Static(icon) => *icon,
+            IconSource::Owned(owned) => return owned.kind(),
+        };
+        let at = icon as *const Icon as usize;
+        if let Some(&k) = self.color_icons.kinds.get(&at) {
+            k
+        } else {
+            let classified = classify(icon, &mut self.animated_icons);
+            self.color_icons.kinds.insert(at, classified);
+            classified
+        }
+    }
+}
+
+pub(crate) fn kind_of(body: &str) -> Kind {
+    if !["fill=\"#", "stroke=\"#", "stop-color=\"#"].iter().any(|p| body.contains(p)) {
+        return Kind::Mono;
+    }
+    if body.contains("currentColor") { Kind::ColorAndCurrent } else { Kind::Color }
 }
 
 fn classify(icon: &'static Icon, animated: &mut anim::AnimatedIcons) -> Kind {
     let b = icon.body;
-    if ["fill=\"#", "stroke=\"#", "stop-color=\"#"].iter().any(|p| b.contains(p)) {
+    let kind = kind_of(b);
+    if kind != Kind::Mono {
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         if anim::may_be_animated(b) {
             eprintln!(
@@ -181,7 +200,7 @@ fn classify(icon: &'static Icon, animated: &mut anim::AnimatedIcons) -> Kind {
                 icon.name
             );
         }
-        return if b.contains("currentColor") { Kind::ColorAndCurrent } else { Kind::Color };
+        return kind;
     }
     if anim::may_be_animated(b)
         && let anim::CompileOutcome::Animated(plan) = anim::compile(b, icon.view)
@@ -198,12 +217,12 @@ fn bytes_of(p: &Pixels) -> usize {
 }
 
 #[cfg(feature = "svg")]
-fn rasterize(icon: &Icon, px: u32, current: &str, one: Option<Color>, stroke_scale: f32) -> Option<Pixels> {
+fn rasterize(icon: &IconSource, px: u32, current: &str, one: Option<Color>, stroke_scale: f32) -> Option<Pixels> {
     if px == 0 {
         return None;
     }
-    let vb = icon.view_box()?;
-    let body = if current.is_empty() { icon.body.to_owned() } else { icon.body.replace("currentColor", current) };
+    let vb = super::view_box::resolve(icon.body(), icon.view())?;
+    let body = if current.is_empty() { icon.body().to_owned() } else { icon.body().replace("currentColor", current) };
     let doc = super::view_box::svg_document(&body, vb, px);
     let doc = if stroke_scale == 1.0 { doc } else { super::stroke_scale::scale_svg_strokes(&doc, stroke_scale) };
     let (w, h, mut rgba) = rune_image::svg_rgba(doc.as_bytes(), px).ok()?;
@@ -218,7 +237,7 @@ fn rasterize(icon: &Icon, px: u32, current: &str, one: Option<Color>, stroke_sca
 }
 
 #[cfg(not(feature = "svg"))]
-fn rasterize(_: &Icon, _: u32, _: &str, _: Option<Color>, _: f32) -> Option<Pixels> {
+fn rasterize(_: &IconSource, _: u32, _: &str, _: Option<Color>, _: f32) -> Option<Pixels> {
     None
 }
 

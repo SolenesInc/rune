@@ -19,7 +19,7 @@ use std::hash::BuildHasherDefault;
 
 use swash::zeno::Point;
 
-use super::{Facing, Icon};
+use super::Facing;
 use crate::atlas::{ATLAS_SIZE, Atlas, AtlasGlyph, GlyphQuad, InPlaceAtlas};
 use eval::{LayerPool, NodeOverrides, RenderScope};
 pub(super) use eval::local_ctm_is_safe;
@@ -233,8 +233,8 @@ impl AnimatedIcons {
 
     /// Renders `icon_ptr`'s `t = 0.0` resting frame (for reduced motion / static fallback),
     /// distinguishing hostile-cap rejection from benign SVGs with unsupported SMIL attributes.
-    pub(crate) fn render_rest_coverage(icon: &Icon, px: u32, size: f32, origin: Point, stroke_scale: f32) -> RestCoverage {
-        let plan = match compile(icon.body, icon.view) {
+    pub(crate) fn render_rest_coverage(body: &str, view: f32, px: u32, size: f32, origin: Point, stroke_scale: f32) -> RestCoverage {
+        let plan = match compile(body, view) {
             CompileOutcome::Animated(plan) => plan,
             CompileOutcome::StaticOnly => return RestCoverage::StaticFallback,
             CompileOutcome::Rejected => return RestCoverage::Rejected,
