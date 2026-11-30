@@ -21,6 +21,7 @@ pub struct MenuItem {
     lead: Option<El>,
     shortcut: Option<String>,
     badge: Option<String>,
+    pub(super) detail: Option<String>,
     description: Option<String>,
     danger: bool,
     /// Checkbox and radio items: whether the indicator shows.
@@ -43,6 +44,7 @@ impl MenuItem {
             lead: None,
             shortcut: None,
             badge: None,
+            detail: None,
             description: None,
             danger: false,
             checked: None,
@@ -222,7 +224,8 @@ impl MenuItem {
         let highlighted = self.state == State::Hover || self.sub.as_ref().is_some_and(|s| s.1);
         let hover = if standard { c.surface_raised_hover } else { c.hover };
         let (font, ink) = if standard {
-            (k.ty.text_small_medium, if disabled { c.text_weak } else { c.text_strong })
+            let label = k.standard_menu_label.unwrap_or(crate::MenuLabel { font: k.ty.text_small_medium, ink: c.text_strong });
+            (label.font, if disabled { c.text_weak } else { label.ink })
         } else {
             (k.ty.ui_compact, c.text_base)
         };
@@ -269,10 +272,9 @@ impl MenuItem {
         if let Some(s) = &self.shortcut {
             e = e.shortcut_hint(s.clone());
         }
-        match (&self.description, &self.badge) {
-            (Some(d), Some(b)) => e = e.description(format!("{d}, {b}")),
-            (Some(d), None) | (None, Some(d)) => e = e.description(d.clone()),
-            (None, None) => {}
+        let said: Vec<&str> = [&self.description, &self.badge, &self.detail].into_iter().flatten().map(String::as_str).collect();
+        if !said.is_empty() {
+            e = e.description(said.join(", "));
         }
         if let Some((_, open)) = &self.sub {
             e = e.expanded(*open);
@@ -292,12 +294,15 @@ impl MenuItem {
             e = e.focus_highlight(hover);
         }
         e = e.child(content);
-        if self.shortcut.is_some() || self.badge.is_some() || self.checked.is_some() || self.sub.is_some() {
+        if self.shortcut.is_some() || self.detail.is_some() || self.badge.is_some() || self.checked.is_some() || self.sub.is_some() {
             e = e.child(spacer().a11y_hidden());
         }
         if let Some(s) = self.shortcut {
             let st = TextStyle { line_height: 11.0, ..k.ty.small_medium };
             e = e.child(text(s).key("shortcut").font(st).color(c.text_faint).dir(Direction::Ltr).a11y_hidden());
+        }
+        if let Some(d) = self.detail {
+            e = e.child(text(d).key("detail").font(k.ty.text_xsmall).color(c.text_faint).opacity(0.75).a11y_hidden());
         }
         if let Some(b) = self.badge {
             e = e.child(

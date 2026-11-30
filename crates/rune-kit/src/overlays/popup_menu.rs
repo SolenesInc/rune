@@ -156,6 +156,7 @@ impl Menu {
                 MenuEntry::Item(i) => menu.item(*i),
                 MenuEntry::Separator => menu.separator(),
                 MenuEntry::Label(l) => menu.group_label(l),
+                MenuEntry::Note(n) => menu.note(n),
             };
         }
         menu

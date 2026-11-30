@@ -31,6 +31,7 @@ mod list_keyboard;
 mod menu_description;
 mod menu_look;
 mod menu_open;
+mod menu_quiet_text;
 mod menu_separator_inset;
 mod menu_standard_look;
 mod menu_submenu_keys;

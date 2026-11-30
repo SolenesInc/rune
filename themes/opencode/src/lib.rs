@@ -250,6 +250,7 @@ fn build(dark: bool) -> Kit {
         forced: None,
         metrics: rune_kit::Metrics::default(),
         standard_menu: None,
+        standard_menu_label: None,
     }
 }
 

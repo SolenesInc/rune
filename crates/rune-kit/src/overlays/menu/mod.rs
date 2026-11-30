@@ -110,6 +110,7 @@ pub enum MenuEntry {
     Item(Box<MenuItem>),
     Separator,
     Label(String),
+    Note(String),
 }
 
 impl MenuEntry {
@@ -471,6 +472,20 @@ impl Menu {
                     };
                     let x = self.separator_inset.unwrap_or(-pad);
                     el().key(key).h(1.0).mt(sep_above).mb(sep_below).ml(x).mr(x).fill(color).a11y_hidden()
+                }
+                MenuEntry::Note(n) => {
+                    let color = if standard { c.border_weak } else { c.border_muted };
+                    let across = if standard { k.standard_menu.map_or(8.0, |m| m.row_padding.0) } else { 12.0 };
+                    row()
+                        .key(format!("note{i}"))
+                        .mt(sep_above)
+                        .ml(-pad)
+                        .mr(-pad)
+                        .mb(-pad)
+                        .px(across + pad)
+                        .py(6.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], color)
+                        .child(text(n).font(k.ty.text_xsmall).color(c.text_muted))
                 }
                 MenuEntry::Label(l) => {
                     let e = row().key(format!("label{i}")).center_y();

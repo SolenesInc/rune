@@ -390,6 +390,8 @@ pub struct Kit {
     pub metrics: crate::Metrics,
     /// A standard menu's frame and rows; `None` keeps the built-in look.
     pub standard_menu: Option<crate::StandardMenu>,
+    /// The text of a standard menu's items. `None` draws `ty.text_small_medium` in `c.text_strong`.
+    pub standard_menu_label: Option<crate::MenuLabel>,
 }
 
 impl Kit {
