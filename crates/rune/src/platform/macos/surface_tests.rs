@@ -665,3 +665,29 @@ fn layer_occluded_skips_delegates_without_a_window() {
         let _: () = msg_send![&*parent, setDelegate: null];
     }
 }
+
+/// A surface released while its view stays (an overlay that gives its GPU back when hidden)
+/// leaves no layer behind in the view to hold its last drawable.
+#[test]
+fn a_released_surface_leaves_no_layer_in_its_view() {
+    use objc2::runtime::{AnyClass, AnyObject};
+    // SAFETY: new layers, used on this thread only.
+    let (view_layer, layer): (Retained<AnyObject>, Retained<AnyObject>) = unsafe {
+        (msg_send![AnyClass::get(c"CALayer").unwrap(), new], msg_send![AnyClass::get(c"CAMetalLayer").expect("QuartzCore"), new])
+    };
+    // SAFETY: `view_layer` and `layer` are live layers owned by this test.
+    unsafe { let _: () = msg_send![&*view_layer, addSublayer: &*layer]; }
+    let sublayers = || -> usize {
+        // SAFETY: reading the layer this test owns.
+        let list: Option<Retained<AnyObject>> = unsafe { msg_send![&*view_layer, sublayers] };
+        // SAFETY: `list` is a live NSArray.
+        list.map_or(0, |list| unsafe { msg_send![&*list, count] })
+    };
+    assert_eq!(sublayers(), 1);
+    let target = wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(Retained::as_ptr(&layer) as *mut std::ffi::c_void);
+    // SAFETY: the layer outlives the surface.
+    let surface = unsafe { crate::render::Gpu::instance().create_surface_unsafe(target) }.expect("a Metal layer surface");
+    detach_layer(&surface);
+    drop(surface);
+    assert_eq!(sublayers(), 0, "the view keeps a released surface's layer, and its last drawable");
+}

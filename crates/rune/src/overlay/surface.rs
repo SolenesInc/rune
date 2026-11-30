@@ -640,6 +640,8 @@ impl OverlayCore {
                 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
                 drop(wayland_backdrop);
                 drop(alpha);
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::detach_layer(&surface);
                 drop(surface);
                 #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
                 drop(handover);
