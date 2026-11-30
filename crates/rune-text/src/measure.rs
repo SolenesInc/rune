@@ -547,6 +547,14 @@ pub fn line_starts(text: &str, size: f32, weight: f32, width: f32) -> Vec<usize>
     })
 }
 
+/// The Parley layout of `text` (with `spans`) in `style`, wrapped at `max_width` points when
+/// given, in points, as [`measure`] lays it out. An editor that keeps its own document and draws
+/// each line with `rune::rich` moves its caret, hit-tests a press and boxes its selection with
+/// [`parley::editing::Selection`] on it. Laying out the same line again is a cache lookup.
+pub fn layout(text: &str, spans: &[Span], style: TextStyle, max_width: Option<f32>) -> std::rc::Rc<parley::Layout<crate::Ink>> {
+    with_text(|t| t.layout_rich(text, spans, style, 1.0, max_width))
+}
+
 /// Runs `f` on this thread's text system, built from the fonts the app was given.
 pub(super) fn with_text<R>(f: impl FnOnce(&mut TextSystem) -> R) -> R {
     // A view's measures use its window's text system, unless a `with_families` or `with_fonts`
