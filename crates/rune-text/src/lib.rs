@@ -253,7 +253,7 @@ pub use positioned::PositionedText;
 #[doc(hidden)]
 pub use raster::coretext_match;
 pub use raster::coretext_match::FontSmoothing;
-pub use raster::macos::smoothing::ApplePipeline;
+pub use raster::macos::smoothing::{ApplePipeline, SmoothingInk, smoothed_glyph};
 pub use raster::support::SmoothingSupport;
 #[doc(hidden)]
 pub use raster::support::note_dual_source;
