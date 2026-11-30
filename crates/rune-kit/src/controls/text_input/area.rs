@@ -15,6 +15,7 @@ enum AreaScrollBar {
 /// (or the kit's own type and padding, `Kit::metrics.text_area`).
 /// Wrap in [`crate::Field`] with `.width(None)` for a visible label and wrapped help text.
 pub struct TextArea {
+    pub(super) key: String,
     edit: TextEdit,
     label: Option<String>,
     description: Option<String>,
@@ -95,6 +96,7 @@ impl TextArea {
     }
     pub fn new(edit: &TextEdit) -> TextArea {
         TextArea {
+            key: "input".into(),
             edit: edit.clone(),
             label: None,
             description: None,
@@ -306,7 +308,7 @@ impl TextArea {
         let red = self.invalid && !disabled && (k.invalid_text || self.plain);
         let ink = if red { c.danger.fg } else { c.text_base };
         let hint = if red { c.danger.fg } else { c.text_faint };
-        let field = editor_input(k, &self.edit, style, ink, self.placeholder.clone(), hint).w_full();
+        let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint).w_full();
         let field = name_field(field, self.label.as_deref(), &self.placeholder, self.description.as_deref(), disabled)
             .invalid(self.invalid)
             .read_only(self.read_only);

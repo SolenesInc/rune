@@ -10,6 +10,7 @@ use super::{ActionButton, EditActs, action_button, editor_input, name_field, tra
 /// `on_change` or visible help text. Prefer [`crate::Field`] with [`crate::TextInput`] or
 /// [`crate::TextArea`] for new forms.
 pub struct TextField {
+    pub(super) key: String,
     label: String,
     description: Option<String>,
     edit: TextEdit,
@@ -28,6 +29,7 @@ pub struct TextField {
 impl TextField {
     pub fn new(label: impl Into<String>, edit: &TextEdit) -> TextField {
         TextField {
+            key: "input".into(),
             label: label.into(),
             description: None,
             edit: edit.clone(),
@@ -128,7 +130,7 @@ impl TextField {
         let c = &k.c;
         let disabled = self.state == State::Disabled;
         let body = TextStyle::new(14.0, 400.0).lh(21.0);
-        let field = editor_input(k, &self.edit, body, c.text_strong, self.placeholder.clone(), c.text_weak)
+        let field = editor_input(k, &self.key, &self.edit, body, c.text_strong, self.placeholder.clone(), c.text_weak)
             .grow(1.0)
             .shrink();
         let field = if self.multiline { field } else { field.single_line() };

@@ -66,6 +66,7 @@ pub(crate) fn field_shell(k: &Kit, e: El, plain: bool, state: State, invalid: bo
 /// Shared inner `text_input` setup for `TextInput`, `TextArea` and `TextField`.
 pub(crate) fn editor_input(
     k: &Kit,
+    key: &str,
     edit: &TextEdit,
     style: TextStyle,
     ink: Color,
@@ -73,7 +74,7 @@ pub(crate) fn editor_input(
     hint: Color,
 ) -> El {
     text_input(edit, style)
-        .key("input")
+        .key(key)
         .color(ink)
         .rich_style(kit_rich_style(k))
         .placeholder(placeholder, hint)
@@ -348,6 +349,7 @@ macro_rules! field_hook_forwarders {
 
 mod area;
 mod field;
+mod key;
 
 pub use area::TextArea;
 pub use field::TextField;
@@ -436,6 +438,7 @@ pub(crate) fn name_field(e: El, label: Option<&str>, placeholder: &str, descript
 /// are accessibility-only and are not drawn; still pass `.label(..)` on the inner `TextInput` to
 /// name the editor itself for assistive technology.
 pub struct TextInput {
+    key: String,
     edit: TextEdit,
     secure: bool,
     label: Option<String>,
@@ -516,6 +519,7 @@ impl TextInput {
     }
     pub fn new(edit: &TextEdit) -> TextInput {
         TextInput {
+            key: "input".into(),
             edit: edit.clone(),
             secure: false,
             label: None,
@@ -691,7 +695,7 @@ impl TextInput {
         let m = k.field_metrics();
         let base: f32 = if self.large { m.large_height } else { m.height };
         let height = self.height.map_or_else(|| base.max(style.line_px() + 12.0), |h| h.max(style.line_px()));
-        let field = editor_input(k, &self.edit, style, ink, self.placeholder.clone(), hint)
+        let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint)
             .single_line()
             .grow(1.0)
             .shrink()
