@@ -28,6 +28,8 @@ pub(crate) struct ViewDefaults {
     pub(crate) press_cursor: Option<crate::el::Cursor>,
     /// [`Cx::web_focus`].
     pub(crate) web_focus: bool,
+    /// [`Cx::controls_keep_focus`].
+    pub(crate) controls_keep_focus: bool,
     /// [`Cx::press_on_return`].
     pub(crate) press_on_return: bool,
     /// [`Cx::force_focus_rings`].
@@ -176,6 +178,7 @@ impl CxCore {
     pub(crate) fn press_cursor(&mut self, cursor: crate::el::Cursor) { self.defaults.press_cursor = Some(cursor); }
     pub(crate) fn force_focus_rings(&mut self) { self.defaults.force_focus_rings = true; }
     pub(crate) fn web_focus(&mut self) { self.defaults.web_focus = true; }
+    pub(crate) fn controls_keep_focus(&mut self) { self.defaults.controls_keep_focus = true; }
     pub(crate) fn press_on_return(&mut self) { self.defaults.press_on_return = true; }
     pub(crate) fn titlebar_height(&mut self, points: f32) { self.titlebar.height = Some(points.max(1.0)); }
     pub(crate) fn set_titlebar(&mut self, titlebar: crate::Titlebar) { self.titlebar.titlebar = Some(titlebar); }
@@ -607,6 +610,16 @@ impl<S> Cx<S> {
     /// rather than landing on its close button. Set it on every run of the view.
     #[inline(always)]
     pub fn web_focus(&mut self) { self.core.web_focus(); }
+    /// A press on a control (an `on_press` element whose role is button, link, tab, checkbox,
+    /// switch, radio, combobox, tree item or grid cell) leaves focus where it was, a field
+    /// focused or nothing focused, as a macOS window's push buttons and WebKit's buttons on
+    /// macOS do. A focusable control stays in the Tab order; only a press passes it by. A press
+    /// on plain content still blurs, a text field still takes focus, and a control that owns
+    /// its keys ([`El::on_key`](crate::El::on_key) or
+    /// [`El::on_physical_input`](crate::El::on_physical_input)) still takes focus. Set it on
+    /// every run of the view.
+    #[inline(always)]
+    pub fn controls_keep_focus(&mut self) { self.core.controls_keep_focus(); }
     /// Unmodified Return activates any focused focusable control with `on_press` (matching
     /// [`El::press_on_return`](crate::El::press_on_return) window-wide, including internal
     /// `rune-kit` buttons such as `Dialog` and `Popover` close buttons), without enabling

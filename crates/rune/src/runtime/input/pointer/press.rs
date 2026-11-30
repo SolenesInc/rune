@@ -34,8 +34,8 @@ impl RuntimeCore {
         // `tabIndex` scroller (a `ScrollView`) clicked where nothing inside takes focus; and a
         // press on a layer that hands focus below it (`El::press_focuses_below`) focuses the one
         // under the pointer.
-        // A control that keeps the field's focus on a press (`preserve_focus_on_press`) doesn't
-        // take focus on click, and a click on its unfocusable descendants doesn't focus an
+        // A control that keeps the field's focus on a press (`preserve_focus_on_press`, or any
+        // control under `Cx::controls_keep_focus`) doesn't take focus on click, and a click on its unfocusable descendants doesn't focus an
         // `on_key` or scroll ancestor either (explicitly focusable descendants still take focus).
         // A `keyboard_focus_only` control does not take focus on click either; for focus it falls
         // through like a press on plain content (focusing a qualifying ancestor or blurring).
@@ -46,8 +46,10 @@ impl RuntimeCore {
                 None => {}
             }
         }
-        let (preserve_focus, keeps) = (self.press_keeps_focus(ti), self.press_keeps_selection(ti));
+        let control_keeps = self.control_keeps_focus(n);
+        let (preserve_focus, keeps) = (self.press_keeps_focus(ti) || control_keeps, self.press_keeps_selection(ti));
         let takes_focus = !n.focus.keyboard_only
+            && !control_keeps
             && ((n.focus.enabled && !n.focus.preserve_on_press.focus) || (self.takes_focus(n) && !preserve_focus))
             && !focus::ancestor_disabled(&self.tree.nodes, ti);
         let keyed = (!takes_focus && !self.is_selectable(ti) && !preserve_focus).then(|| std::iter::successors(n.parent, |&p| self.tree.nodes[p].parent)
