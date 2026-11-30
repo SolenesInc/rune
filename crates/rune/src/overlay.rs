@@ -78,6 +78,9 @@ mod draw;
 #[path = "overlay/frame.rs"]
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "overlay/frame_log.rs"]
+mod frame_log;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "overlay/gpu_loss.rs"]
 mod gpu_loss;
 #[cfg(not(target_arch = "wasm32"))]

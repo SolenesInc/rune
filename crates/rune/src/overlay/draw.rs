@@ -34,6 +34,8 @@ struct OverlayFrame<'a> {
     presume: bool,
     now: Option<Instant>,
     more: bool,
+    /// When `draw_frame` started (`RUNE_OVERLAY_FRAME_LOG`).
+    started: Instant,
 }
 
 impl OverlayFrame<'_> {
@@ -608,7 +610,11 @@ impl FrameHost for OverlayFrame<'_> {
             return;
         }
         crate::haptics::flush_live(self.app.rt_mut(), !self.prewarm);
-        if !self.prewarm { self.core.meter.presented(); self.core.note_presented(submitted); }
+        if !self.prewarm {
+            self.core.meter.presented();
+            self.core.note_presented(submitted);
+            super::frame_log::drew(self.core.name, self.started);
+        }
         self.core.dirty = false;
 
         let Some(live) = self.core.surface.live_mut() else {
@@ -853,6 +859,7 @@ impl OverlayCore {
             presume: false,
             now: None,
             more: false,
+            started: crate::time::now(),
         };
         host_step::run(&mut frame);
         frame.more
