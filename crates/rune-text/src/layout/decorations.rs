@@ -113,10 +113,10 @@ impl TextSystem {
                     let fm = gr.run().font_metrics();
                     let cap = fm.cap_height.unwrap_or(gr.run().font_size() * 0.7);
                     let base = origin[1] + m.baseline;
-                    let (top, bot) = if s.mono {
-                        (base.round() - fm.ascent.round(), base.round() + fm.descent.round())
-                    } else {
-                        ((base - cap * 1.35).round(), (base + cap * 0.55).round())
+                    let (top, bot) = match s.bg_pad_y {
+                        Some(py) => ((base - fm.ascent - py * scale).round(), (base + fm.descent + py * scale).round()),
+                        None if s.mono => (base.round() - fm.ascent.round(), base.round() + fm.descent.round()),
+                        None => ((base - cap * 1.35).round(), (base + cap * 0.55).round()),
                     };
                     let (l, r) = ((x0 - pad).round(), (x0 + w + pad).round());
                     let rect = [l, top, r - l, bot - top];

@@ -19,6 +19,9 @@ pub struct Span {
     /// Rounded background behind the span's runs (inline code), padded by `bg_pad` points.
     pub bg: Option<Color>,
     pub bg_pad: f32,
+    /// The background's room above and below in points, as CSS vertical `padding` around the
+    /// font's ascent and descent; `None` keeps upstream's height.
+    pub bg_pad_y: Option<f32>,
     pub underline: Option<Color>,
     /// The family's italic face, or a synthetic oblique when it has none.
     pub italic: bool,
@@ -78,14 +81,21 @@ impl Span {
     }
 
     /// Non-range fields that affect shaping, line metrics, or decorations.
-    pub(crate) fn layout_attr_key(&self) -> (bool, Option<u32>, Option<u32>, bool, bool, Option<u32>, bool) {
-        (self.mono, self.weight.map(f32::to_bits), self.size.map(f32::to_bits), self.italic, self.bg.is_some(), self.bg.map(|_| self.bg_pad.to_bits()), self.underline.is_some())
+    pub(crate) fn layout_attr_key(&self) -> (bool, Option<u32>, Option<u32>, bool, bool, Option<u32>, Option<u32>, bool) {
+        (self.mono, self.weight.map(f32::to_bits), self.size.map(f32::to_bits), self.italic, self.bg.is_some(), self.bg.map(|_| self.bg_pad.to_bits()), self.bg.and(self.bg_pad_y).map(f32::to_bits), self.underline.is_some())
     }
 
     /// A rounded `color` background padded by `pad` points, as inline code draws.
     pub fn bg(mut self, color: Color, pad: f32) -> Span {
         self.bg = Some(color);
         self.bg_pad = pad;
+        self
+    }
+
+    /// Runs the background from the font's ascent to its descent with `pad` points more above
+    /// and below, as CSS draws an inline element's background with vertical `padding`.
+    pub fn bg_pad_y(mut self, pad: f32) -> Span {
+        self.bg_pad_y = Some(pad);
         self
     }
 
@@ -561,6 +571,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             if s.bg.is_some() {
                 m.bg = s.bg;
                 m.bg_pad = s.bg_pad;
+                m.bg_pad_y = s.bg_pad_y;
             }
             if s.underline.is_some() {
                 m.underline = s.underline;
@@ -576,6 +587,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
                 && last.color == m.color
                 && last.bg == m.bg
                 && last.bg_pad == m.bg_pad
+                && last.bg_pad_y == m.bg_pad_y
                 && last.underline == m.underline
                 && last.italic == m.italic
             {

@@ -26,6 +26,7 @@ fn span_struct_literal_remains_unchanged_and_compatible() {
         color: Some(LINK_BLUE),
         bg: None,
         bg_pad: 0.0,
+        bg_pad_y: None,
         underline: None,
         italic: true,
     };

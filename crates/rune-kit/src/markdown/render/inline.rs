@@ -94,6 +94,7 @@ impl Renderer {
                     if in_link.is_none() {
                         sp.color = s.inline_code_text;
                         sp = sp.bg(s.code_bg, s.inline_code_pad);
+                        sp.bg_pad_y = s.inline_code_pad_y;
                     }
                     code.push(sp);
                     continue;

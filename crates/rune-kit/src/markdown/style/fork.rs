@@ -75,6 +75,13 @@ impl MarkdownStyle {
         self.inline_code_size = (points.is_finite() && points > 0.0).then_some(points);
         self
     }
+    /// Room in points above and below inline code inside its chip, as CSS `code { padding }`
+    /// sets it: the chip then runs from the mono font's ascent to its descent and this much
+    /// further.
+    pub fn inline_code_pad_y(mut self, pad: f32) -> Self {
+        self.inline_code_pad_y = (pad.is_finite() && pad >= 0.0).then_some(pad);
+        self
+    }
     /// Table body cells' text colour (the body text colour by default), as a page that sets
     /// `td { color }` apart from `p`.
     pub fn table_text(mut self, c: Color) -> Self {
