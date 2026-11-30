@@ -326,3 +326,6 @@ impl<S: 'static> App<S> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "app/fork_tests.rs"]
+mod fork_tests;

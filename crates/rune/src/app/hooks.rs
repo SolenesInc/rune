@@ -189,8 +189,13 @@ impl<S: 'static> App<S> {
     /// session, or another window closing for the quit) can tell the app ending from its window
     /// closing alone. A Windows shutdown another app refuses clears it, and a later quit runs
     /// this again. What it asks of its `Tx` beyond state is moot once the loop ends. Native
-    /// windows only.
+    /// windows only. An app sets it once: a second call panics, since replacing the first hook
+    /// would silently lose what it saves at the quit.
     pub fn on_quit(mut self, f: fn(&mut S, &mut Tx)) -> Self {
+        assert!(
+            self.on_quit.is_none(),
+            "App::on_quit is already set, and a second call would drop the first hook: install one hook that does both"
+        );
         self.on_quit = Some(f);
         self
     }
