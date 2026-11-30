@@ -225,6 +225,8 @@ mod poll_after_handlers_tests;
 #[cfg(test)]
 mod timer_wake_tests;
 #[cfg(test)]
+mod clip_outset_tests;
+#[cfg(test)]
 mod grid_tests;
 #[cfg(test)]
 mod truncate_tests;
