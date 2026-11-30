@@ -1,0 +1,47 @@
+# SolenesInc/rune
+
+This fork carries the patches attn's native app needs on top of upstream
+[anomalyco/rune](https://github.com/anomalyco/rune). The `attn` branch is
+upstream's `dev` with these patches; upstream is merged into it weekly and it is
+never rebased. attn's `docs/internal/rune-fork.md` has the rules.
+
+A patch belongs here only when an app cannot do the job through Rune's public
+API or the raw window handle. Each line says what the patch changes, why the app
+cannot do it, and its test. Remove a line, and its patch, once upstream makes
+the patch unneeded.
+
+| Patch | Why the app cannot do it | Test |
+|---|---|---|
+| A press that reaches a just-shown overlay before its first frame lays out the view first, so the press and its drag reach the element under the pointer (`overlay/input.rs`, `overlay/lifetime.rs`) | The overlay's event order is inside Rune; the app sees no press at all | `overlay::fork_tests::a_press_before_the_first_frame_after_show_reaches_the_view` |
+| An overlay that gives its GPU back when hidden removes its CAMetalLayer from the view, which otherwise keeps the last drawable (macOS, `overlay/surface.rs`, `platform/macos/surface.rs`) | The surface and its layer are Rune's | `platform::macos::surface::tests::a_released_surface_leaves_no_layer_in_its_view` (macOS) |
+| `RUNE_OVERLAY_FRAME_LOG=FILE` writes one JSON line per presented overlay frame: name, time since the first, and `draw_frame` time in ms (`overlay/frame_log.rs`) | Overlays have no `on_frame_encoded`, and `RUNE_FRAME_LOG` covers windows only | `overlay::fork_tests::each_presented_frame_is_one_line_in_the_log` |
+
+Dropped when the fork moved to upstream `f3ab74c1`:
+
+- `RUNE_DESKTOP_FRAME_LOG` from `lens-fixes`: upstream's `--desktop --trace FILE`
+  writes each frame's `cpu_ms`.
+
+Dropped when the fork was rebuilt on upstream `13a562d91`:
+
+- The macOS app menu named from the bundle (`cf87afc7`): upstream's
+  `native_menu::default_macos::app_name` (`e7c7c2f2`) takes `CFBundleDisplayName`,
+  then `CFBundleName`, then the process name, and relabels winit's own About,
+  Hide and Quit items with it.
+- `Menu::label` naming an open rune-kit menu for accessibility (`fbc28a8a`):
+  upstream's `Menu::label` (`cd4ad9a70`). The fork's test passes against it.
+- A live-only key in a view without live values leaving a frame owed
+  (`84a4e19b`, `751df858`): upstream's live-only lane (`91474e38`). The fork's
+  test passes against it.
+- `El::pointer_buttons([Secondary])` taking the secondary button's press, drag and
+  release, and `Tx::pointer_held` (`c50eb72d`), with the window's right button
+  routed to it (`24172345`): upstream's secondary drags (`c93165143`), which the
+  window's `secondary_down` reaches, and `PointerEvent::pressing`. The fork's
+  tests pass against them with `p.pressing` for `tx.pointer_held()`, except that
+  upstream also opens the element's own `on_secondary_press` for a right click
+  within the click slop, where the fork opened none.
+- `App::headless_runtime` hearing the held modifiers (`f89fb147`): upstream's
+  `RuntimeConfig` installs `on_modifiers` (`364067252`). The fork's test passes
+  against it.
+
+The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
+patched areas' tests on macOS for each push to `attn`.
