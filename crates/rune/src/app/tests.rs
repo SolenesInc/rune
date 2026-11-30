@@ -86,6 +86,13 @@ fn init_closures_replace_the_spec_init_and_scenes_apply_on_top() {
 }
 
 #[test]
+fn an_app_says_whether_closing_its_window_keeps_its_state() {
+    assert!(!App::new(spec()).keeps_running());
+    assert!(App::new(spec()).keep_running().keeps_running());
+    assert!(App::new(spec()).windowless().keeps_running());
+}
+
+#[test]
 fn handle_requests_queue_before_the_loop_and_wake_it_after() {
     let app = App::new(spec()).windowless();
     assert!(!app.open && app.keep_running);

@@ -32,6 +32,12 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Whether closing the window keeps its state (`keep_running`, `windowless`), so a harness
+    /// that drives the app's runtime headless can close it as the native host would.
+    pub fn keeps_running(&self) -> bool {
+        self.keep_running
+    }
+
     /// Closing the window also releases the GPU device and renderer (and destroys the window
     /// everywhere), so an app idling without a window holds no UI GPU memory. Reopening
     /// recreates them, which costs a device creation.
