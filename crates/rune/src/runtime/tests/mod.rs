@@ -21,6 +21,7 @@ mod inline_box;
 mod input_clipboard;
 mod layout_hover;
 mod layout_reads;
+mod measure_before_paint;
 mod layout_rows;
 mod line_fills;
 mod loop_sleep;

@@ -12,6 +12,7 @@ pub(in crate::runtime) mod inline;
 pub(super) mod layout_diagnostics;
 pub(super) mod measure;
 pub(crate) mod memo_reuse;
+mod on_measure;
 pub(crate) mod path;
 pub(super) mod prune;
 #[cfg(test)]
@@ -72,6 +73,9 @@ pub(crate) struct CommitState {
     pub(in crate::runtime) layout_first: Option<crate::LayoutSeed>,
     /// (Rect, display scale bits) last sent to each element's `El::on_layout`.
     layout_fired: HashMap<NodeId, ([f32; 4], u32)>,
+    /// Rect last sent to each element's `El::on_measure`, by path: a commit's passes run it
+    /// before their nodes have the ids the scene gives them.
+    measure_fired: HashMap<String, [f32; 4]>,
     /// (Rect, display scale bits) last sent to each element's `El::on_screen_layout`.
     screen_fired: HashMap<NodeId, ([f32; 4], u32)>,
     /// (Drawn rect, laid-out rect, display scale bits) last sent to each element's `El::on_drawn_layout`.
@@ -122,6 +126,7 @@ impl CommitState {
             layout_seen: Default::default(),
             layout_first: None,
             layout_fired: HashMap::default(),
+            measure_fired: HashMap::default(),
             screen_fired: HashMap::default(),
             drawn_fired: HashMap::default(),
             visible_fired: HashMap::default(),
@@ -205,6 +210,7 @@ impl CommitState {
         let reads_cap = (self.layout_seen.reads.len().saturating_mul(2)).max(32);
         if self.layout_seen.reads.capacity() > reads_cap { self.layout_seen.reads.shrink_to(reads_cap); }
         shrink_map(&mut self.layout_fired, 32);
+        shrink_map(&mut self.measure_fired, 32);
         shrink_map(&mut self.screen_fired, 32);
         shrink_map(&mut self.drawn_fired, 32);
         shrink_map(&mut self.visible_fired, 32);
@@ -600,6 +606,7 @@ impl RuntimeCore {
         self.kbd.focus_before_commit = self.kbd.focus.owned();
         // Settle layout reads first so a field that mounts once a rect is known is in `nodes`.
         measured = self.settle_layout_reads(app, measured, tx);
+        measured = self.settle_measures(app, measured, tx);
         for _ in 0..4 {
             if !self.sync_requested_focus(app, &mut measured.nodes) { break; }
             self.discard_measured(measured);
