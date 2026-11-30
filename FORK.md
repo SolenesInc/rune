@@ -123,6 +123,14 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
 - Left: the `<details>`/`<summary>` source map of fork main's row 179 and its drawn-text
   test, which reads the fork's `Markdown::drawn`. attn's annotations in a `<summary>` wait on
   them.
+- `Tx::find_elements(keys, f)` (fork main's row 16): upstream's `Tx::read_elements`, which
+  hands the callback every element the last frame showed; an app finds its keys among those
+  not `exiting`, as attn's `screen.rs` does.
+- A read of the last frame asked for after a commit in the same frame answering once a frame
+  shows what that commit made (fork main's row 18): upstream answers `Tx::read_elements` and
+  `Tx::find_links` there already. The fork's
+  `a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_it_committed`
+  passes against it with `read_elements` for `find_elements` (`runtime/tests/pick_reads.rs`).
 
 The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
 patched areas' tests on macOS for each push to `attn`.
