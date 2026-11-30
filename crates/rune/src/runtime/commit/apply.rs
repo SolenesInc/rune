@@ -636,7 +636,7 @@ impl RuntimeCore {
                     e.slack = scroll_bottom::Slack::landed(self.viewport);
                     e.x = AxisScroll::default();
                 }
-                if tx.commit.lands() && sp.stick_bottom {
+                if e.follows_after(tx.commit.lands(), sp.stick_bottom) {
                     e.pin();
                 }
                 let instant_slack = n.instant_changes || nodes[i + 1..].iter()

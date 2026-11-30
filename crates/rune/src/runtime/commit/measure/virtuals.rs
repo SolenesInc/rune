@@ -28,7 +28,7 @@ impl Measurement<'_> {
             }
             let st = self.scrolls.get_mut(&scroll.id);
             let sticky = scroll_spec.stick_bottom;
-            let held = (settle && sticky) || st.as_ref().map_or(sticky, |s| s.pinned());
+            let held = st.as_ref().map_or(sticky, |s| s.follows_after(settle, sticky));
             let owned = self.scroll_requests.owns(&v.scroll_path);
             let offset = if let Some(st) = st {
                 if !held && !owned { st.shift_anchor(v.anchor_delta()); }
@@ -145,7 +145,7 @@ impl Measurement<'_> {
             ScrollCtx { path, sticky: false, bound: self.viewport.1, nested: false, no_anchor: true }
         });
         let old_scroll = self.path_ids.get(scroll_path).and_then(|id| self.scrolls.get(id));
-        let pinned = (tx.commit.lands() && sticky) || old_scroll.map_or(sticky, |s| s.pinned());
+        let pinned = old_scroll.map_or(sticky, |s| s.follows_after(tx.commit.lands(), sticky));
         let mut offset = old_scroll.map_or(0.0, |s| s.offset as f32);
         // A new viewport has no height yet: its bound from the tree, else the window's.
         let first = if scroll_bound.is_finite() { scroll_bound } else { self.viewport.1 };
