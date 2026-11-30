@@ -10,6 +10,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod fork;
 mod item;
 
 pub use item::MenuItem;
@@ -153,6 +154,7 @@ pub struct Menu {
     look: Look,
     /// Keys given to separators, by entry index; the rest are keyed `sep{index}`.
     sep_keys: Vec<(usize, String)>,
+    separator_inset: Option<f32>,
 }
 
 /// A menu's own padding, separator spacing, inner border and backdrop; `None` keeps the theme's.
@@ -192,6 +194,7 @@ impl Menu {
             secondary_repost: None,
             look: Look::default(),
             sep_keys: Vec::new(),
+            separator_inset: None,
         }
     }
     /// Accessible name for the open menu (`role="menu"`, ARIA `aria-label`), matching
@@ -466,7 +469,8 @@ impl Menu {
                         Some((_, key)) => key.clone(),
                         None => format!("sep{i}"),
                     };
-                    el().key(key).h(1.0).mt(sep_above).mb(sep_below).ml(-pad).mr(-pad).fill(color).a11y_hidden()
+                    let x = self.separator_inset.unwrap_or(-pad);
+                    el().key(key).h(1.0).mt(sep_above).mb(sep_below).ml(x).mr(x).fill(color).a11y_hidden()
                 }
                 MenuEntry::Label(l) => {
                     let e = row().key(format!("label{i}")).center_y();
