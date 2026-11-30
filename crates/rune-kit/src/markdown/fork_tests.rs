@@ -281,3 +281,21 @@ fn in_a_list_or_quote_held_to_a_prose_measure_lines_and_code_keep_the_measure_wh
     let (lines, pictures, tables, code) = ends(500.0);
     assert!(lines.iter().chain(&pictures).chain(&tables).chain(&code).all(|end| *end <= 500.0), "everything fits a narrow column");
 }
+
+#[test]
+fn an_app_draws_an_image_with_no_picture_in_its_own_words() {
+    fn framed(src: &String, _: &mut Cx<String>) -> El {
+        col().w_full().child(
+            Markdown::new(src.clone())
+                .images(|_| None)
+                .missing_image_frame(|_, image| text(format!("[missing image: {} at {}]", image.alt, image.src)))
+                .build(&Kit::neutral(true)),
+        )
+    }
+    let mut rt = Runtime::new("![A chart](chart.png)\n\n![](plain.png)\n".to_owned(), framed, (480.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "[missing image: A chart at chart.png]"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "[missing image:  at plain.png]"), "an image without alt text comes too: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "A chart"), "the default glyph and alt text are replaced: {texts:?}");
+}

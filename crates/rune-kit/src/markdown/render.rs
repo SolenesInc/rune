@@ -63,6 +63,8 @@ pub(super) struct Renderer {
     /// `Markdown::images` and `Markdown::on_image`.
     pub(super) images: Option<image::ImageWire>,
     pub(super) on_image: Option<image::ImagePress>,
+    /// `Markdown::missing_image_frame`.
+    pub(super) missing_image: Option<image::MissingFrame>,
     /// Where the blocks being drawn sit: list depth and a quote's text colour.
     pub(super) flow: Cell<Flow>,
 }
