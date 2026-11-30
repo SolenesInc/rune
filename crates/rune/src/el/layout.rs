@@ -6,6 +6,7 @@ use super::*;
 mod grow_from;
 mod max_w_frac;
 mod place;
+mod shrink_first;
 mod pointer;
 mod spacing;
 

@@ -60,6 +60,7 @@ mod selection_phase;
 mod selection_phase_virtual;
 mod settle_input;
 mod shimmer;
+mod shrink_first;
 mod span_box_overline;
 mod springs;
 mod stream_overflow;
