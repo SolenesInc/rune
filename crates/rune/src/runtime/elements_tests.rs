@@ -734,3 +734,22 @@ fn presented_pose_includes_active_stuck_shadows_at_current_fade() {
     let combo_pose = rt.presented_pose("combo").unwrap();
     assert_eq!(combo_pose.shadows(), &[BASE, DROP, HAIRLINE]);
 }
+
+#[test]
+fn element_info_reports_the_sharpest_level_of_the_picture_an_element_draws() {
+    let view = |p: &crate::Pixels, _: &mut Cx<crate::Pixels>| {
+        col().key("root").size(300.0, 200.0)
+            .child(el().key("shot").size(40.0, 20.0).pixels(p))
+            .child(el().key("plain").size(40.0, 20.0))
+    };
+    let pixels = crate::Pixels::new();
+    let mut rt = Runtime::new(pixels.clone(), view, (300.0, 200.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert_eq!(info(&rt.elements(), "shot").picture, None, "no picture until it holds one");
+
+    pixels.set(8, 4, vec![255; 8 * 4 * 4]);
+    rt.frame(1.0 / 60.0);
+    let els = rt.elements();
+    assert_eq!(info(&els, "shot").picture, Some((8, 4)));
+    assert_eq!(info(&els, "plain").picture, None);
+}
