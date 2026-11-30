@@ -269,6 +269,7 @@ impl RuntimeCore {
     pub(super) fn frame_step(&mut self, app: &mut dyn AppDriver, elapsed: f64, catch_up: f64, dt: f64) -> bool {
         // Each queued action runs with its own input's arrival time; nothing else has one.
         let _input = crate::input::time::scope(None);
+        let rested = self.rested();
         self.interaction_frame_begins();
         let mut live_woke = self.take_live_wake();
         // Another window may have switched the font families since this one's last frame.
@@ -326,7 +327,7 @@ impl RuntimeCore {
         self.fire_touch_hold(app);
         // Marks are paint's (`paint::content`), and this frame paints: a pause that ends or words
         // the checker brought back show without the view running again.
-        let (wake, _marked) = crate::spell::pause::tick(&mut self.edit.spell_watch, self.clock);
+        let (wake, marked) = crate::spell::pause::tick(&mut self.edit.spell_watch, self.clock);
         if let Some(at) = wake
             && let Some(delay) = Tx::wake_delay(at, self.clock)
         {
@@ -365,6 +366,7 @@ impl RuntimeCore {
         let ended: Vec<_> = self.pointer.drag_ends.borrow_mut().drain(..).collect();
         let queue = order_drag_ends(std::mem::take(&mut self.frame.queue), ended, &mut self.pointer.drags_open);
         let queue = self.hold_files(queue, ran || self.commit.dirty);
+        let acted = !queue.is_empty();
         // Something besides a checked live-only event wants this frame's commit, so a change
         // it makes isn't the live-only handler's.
         #[cfg(debug_assertions)]
@@ -524,6 +526,7 @@ impl RuntimeCore {
         self.edit.caret_follow_check = None;
         let follow = std::mem::take(&mut self.edit.caret_follow);
         let commits_before_scroll = self.commit.commits;
+        let scrolled = follow || tx.cold().is_some_and(|cold| cold.scrolls());
         self.finish_scroll_requests(app, &mut tx, follow);
         if self.edit.selectable.pending_move.is_seeking() {
             self.drive_pending_caret(app);
@@ -563,7 +566,9 @@ impl RuntimeCore {
         // What the commit or a `Tx::select_text` changed is heard next frame.
         let changes = self.selection_changes(app);
         self.frame.queue.extend(changes);
-        self.update_interaction(None);
+        let unchanged = rested && due == 0 && !due_touch && !due_help && !polled && !ran && !acted && !marked && catch_up <= 0.0
+            && !settling && !scrolled && self.commit.commits == commits0 && self.frame.queue.is_empty() && self.paints_as_before();
+        if !unchanged || self.paint.last.checked { self.update_interaction(None); }
         #[cfg(test)]
         if let Some(publish) = tests::MID_FRAME.with(|hook| hook.borrow_mut().take()) { publish(); }
         // Poll and input can publish after the initial wake read without committing. When no
@@ -575,13 +580,27 @@ impl RuntimeCore {
         if !self.tree.has_pixel_aspect && !self.text.async_fallbacks_ready() { live_woke |= self.take_live_wake(); }
         let live_pending = live_woke || self.live_pending();
         let live_animating = self.latch_live(live_pending);
+        let keeps_paint = unchanged && !live_pending && !live_animating;
         if let Some(trace) = tx.take_cold(|cold| &mut cold.trace) {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }
         }
         let dt = if self.fit_frame_holds() { 0.0 } else { dt };
         let instant_scroll = tx.commit.snaps() || self.settled;
-        let mut animating = self.step_motion(app, dt, instant_scroll) || live_animating;
+        let mut animating = if keeps_paint && !self.paint.last.checked {
+            self.step_clock(dt);
+            self.place_ime_anchor();
+            false
+        } else {
+            let kept = keeps_paint.then(|| {
+                self.place_ime_anchor();
+                (self.instances.clone(), self.ime_area)
+            });
+            if !keeps_paint { self.stats.paints += 1; }
+            let animating = self.step_motion(app, dt, instant_scroll) && self.time_scale > 0.0;
+            if let Some((kept, ime)) = kept { kept_paint::check(&kept, &self.instances, animating, (ime, self.ime_area)); }
+            animating
+        } || live_animating;
         if self.deliver_popup_menu_fallback_after_paint(app, &mut tx, Some(&mut end_of_frame)) {
             animating |= self.step_motion(app, 0.0, true);
         }

@@ -68,13 +68,19 @@ impl RuntimeCore {
         self.step_scroll_by(step as f32, true);
     }
 
-    pub(in crate::runtime) fn step_motion(&mut self, app: &dyn ViewDriver, dt: f64, instant_scroll: bool) -> bool {
+    /// Moves animation time on by `dt`; returns the step in animation time.
+    pub(in crate::runtime) fn step_clock(&mut self, dt: f64) -> f64 {
         self.motion.loops_stepped();
         let step = dt * self.time_scale as f64;
         self.motion.begin_slack_step(step as f32);
         self.frame.set_last_dt(step);
         self.t += step;
         self.scene.set_time(self.t);
+        step
+    }
+
+    pub(in crate::runtime) fn step_motion(&mut self, app: &dyn ViewDriver, dt: f64, instant_scroll: bool) -> bool {
+        let step = self.step_clock(dt);
         if self.scene.tracing() {
             for node in &self.tree.nodes {
                 self.scene.trace_name(node.id, node.trace_name);
@@ -177,6 +183,8 @@ impl RuntimeCore {
             self.marks.resize(self.instances.len(), 0);
         }
         self.motion.set_anim_sources(sources);
+        let inputs = self.paint_inputs(self.paint.last.built_state);
+        self.paint.last.follow(inputs, &self.instances);
         animating
     }
 

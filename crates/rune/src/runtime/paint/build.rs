@@ -72,6 +72,7 @@ impl RuntimeCore {
         let sel_ranges = self.selection_ranges();
         let mark_ranges = self.mark_ranges();
         self.ime_area = None;
+        self.paint.ime_anchor = None;
         self.edit.ime_option_as_alt = crate::OptionAsAlt::None;
         let now = self.t;
         let vp = [0.0, 0.0, self.viewport.0 * s, self.viewport.1 * s];
@@ -84,7 +85,9 @@ impl RuntimeCore {
 
         self.prepare_dissolve();
 
-        let paint_state_hash = self.prepare_cache_layers(&sel_ranges, &mark_ranges);
+        let paint_state_hash = self.paint_state_hash(&sel_ranges, &mark_ranges);
+        self.paint.last.built_state = paint_state_hash;
+        self.prepare_cache_layers();
 
         self.place_growth_rows();
         if self.tree.has_above { self.tree.prepare_key_index(self.commit.commit_gen(), 0); }
@@ -578,9 +581,11 @@ impl RuntimeCore {
             if let Some((_, area)) = input_caret {
                 if n.input.as_ref().is_some_and(|input| !input.edit.is_secure()) && !self.is_node_read_only(i) {
                     self.ime_area = Some(area);
+                    self.paint.ime_anchor = None;
                     self.edit.ime_option_as_alt = crate::OptionAsAlt::None;
                 }
             } else if n.ime_cursor && self.ime_area.is_none() && self.allowed(i) && !self.subtree_exiting(i) {
+                self.paint.ime_anchor = n.ime_at.clone().map(|at| (r, at));
                 let caret = n.ime_at.as_ref().map_or(r, |at| app_ime::within(r, at.get(), s));
                 self.ime_area = Some(app_ime::area(caret, s));
                 self.edit.ime_option_as_alt = n.ime_option_as_alt;

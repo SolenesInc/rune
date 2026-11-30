@@ -559,6 +559,8 @@ pub struct FrameStats {
     /// [`Runtime::check_live_only`](crate::Runtime::check_live_only)`(false)` was called (release
     /// builds never check), so a test counting commits turns the check off.
     pub commits: u64,
+    /// Frames that painted the window anew; a frame that keeps the last paint adds none.
+    pub paints: u64,
     pub layout_nodes: usize,
     pub glyphs: usize,
     pub shaped: u32,

@@ -80,6 +80,14 @@ pub(in crate::runtime) fn within(r: [f32; 4], at: [f32; 4], s: f32) -> [f32; 4] 
 }
 
 impl RuntimeCore {
+    /// Places the input method's area again at an `El::ime_cursor_at` caret's latest value, on
+    /// a frame that keeps the last paint.
+    pub(in crate::runtime) fn place_ime_anchor(&mut self) {
+        if let Some((r, at)) = &self.paint.ime_anchor {
+            self.ime_area = Some(area(within(*r, at.get(), self.env.scale), self.env.scale));
+        }
+    }
+
     /// Whether the app's own editor currently holds an open composition.
     pub(in crate::runtime) fn app_ime_composing(&self, app: &dyn AppDriver) -> bool {
         app.has_on_ime() && self.edit.app_ime_composing()

@@ -304,6 +304,12 @@ impl capture::PointerState {
             || self.tooltip_fading(clock, fade)
     }
 
+    /// A tooltip waits to open, which only a paint does, or fades in or out.
+    #[inline]
+    pub(super) fn tooltip_unsettled(&self, clock: f64, fade: [f64; 2]) -> bool {
+        matches!(self.help.state, Tip::Waiting { .. }) || self.tooltip_fading(clock, fade)
+    }
+
     /// Steps the tooltip's state. `help_wake_deadline` exposes `Tip::Waiting` directly to
     /// `wake_deadline`, so resetting, leaving or dismissing leaves no stale wake behind.
     fn step_help(&mut self, event: Event, delays: Delays, clock: f64, fade_out: bool) {
@@ -339,6 +345,11 @@ impl RuntimeCore {
     /// A tooltip waits for a frame at or after its delay to draw, or fades in or out.
     pub(in crate::runtime) fn tooltip_waiting(&self) -> bool {
         self.pointer.tooltip_waiting(self.clock, self.help_look().fade)
+    }
+
+    /// A tooltip waits to open, which only a paint does, or fades in or out.
+    pub(in crate::runtime) fn tooltip_unsettled(&self) -> bool {
+        self.pointer.tooltip_unsettled(self.clock, self.help_look().fade)
     }
 
     /// The open and skip delays for `node` (and `link`), honouring `El::help_delay` when set.

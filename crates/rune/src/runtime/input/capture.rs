@@ -441,6 +441,14 @@ impl PointerState {
         self.hover_hold.held()
     }
 
+    /// What hover and presses paint from without a commit: where the pointer is, the presses it
+    /// holds, and whether hover waits for its next move.
+    pub(in crate::runtime) fn hash_paint_inputs(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.pos.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(h);
+        (self.press.path(), self.press.inside(), self.secondary.path(), self.hover_paused).hash(h);
+    }
+
     const BTN_PRIMARY: u8 = 1 << 0;
     const BTN_SECONDARY: u8 = 1 << 1;
     const BTN_MIDDLE: u8 = 1 << 2;

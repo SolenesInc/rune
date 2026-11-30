@@ -23,6 +23,7 @@ mod id_pruning;
 mod ime_cursor_at;
 mod inline_box;
 mod input_clipboard;
+mod kept_paint;
 mod layout_hover;
 mod layout_reads;
 mod measure_before_paint;

@@ -271,6 +271,12 @@ impl ScrollState {
         self.scrolling() || self.glide().is_some() || self.mode.wheel().is_some() || self.x.carried()
     }
 
+    /// Momentum, a glide or a wheel's ease on either axis waits for its next step, such as a
+    /// fling that has not moved it yet.
+    pub(in crate::runtime) fn owes_motion(&self) -> bool {
+        self.coast() != 0.0 || self.glide().is_some() || self.mode.wheel().is_some() || self.x.coast() != 0.0 || self.x.carried()
+    }
+
     /// It follows its content's bottom.
     pub(in crate::runtime) fn pinned(&self) -> bool { self.mode.pinned() }
 

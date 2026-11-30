@@ -26,6 +26,11 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn check_live_only(&mut self, on: bool) { self.core_mut().check_live_only(on); }
 
+    /// Paints each frame that keeps the last paint anyway, and panics when the paint differs:
+    /// for an app's tests, so every frame they drive proves a kept paint right.
+    #[inline(always)]
+    pub fn check_kept_paint(&mut self) { self.core_mut().paint.last.checked = true; }
+
     /// The stale-view warnings debug builds have printed for
     /// [`Tx::live_only`](crate::Tx::live_only) handlers, each naming the element and property
     /// that differed, so a test can assert there are none. Always empty in release builds.

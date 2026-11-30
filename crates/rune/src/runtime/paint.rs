@@ -14,6 +14,7 @@ pub(super) mod helpers;
 mod highlight_group;
 pub(super) mod inh;
 pub(super) mod keep;
+pub(super) mod kept_paint;
 pub(super) mod pixel_snap;
 pub(super) mod quads;
 pub(super) mod raster_check;
