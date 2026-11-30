@@ -414,7 +414,11 @@ impl Select {
             None => (self.placeholder.clone(), if red { c.danger.fg } else { c.text_faint }),
         };
         let sm = k.select_metrics();
-        let chevron: &'static Icon = if self.open { k.glyph.chevron_up } else { k.glyph.chevron_down };
+        let chevron: &'static Icon = match k.glyph.select {
+            Some(indicator) => indicator,
+            None if self.open => k.glyph.chevron_up,
+            None => k.glyph.chevron_down,
+        };
         // Named for what it chooses, its value the chosen option; the text and chevron inside
         // show the same.
         let name = self.name.clone().unwrap_or_else(|| self.placeholder.clone());

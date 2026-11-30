@@ -35,6 +35,7 @@ the patch unneeded.
 | A standard menu draws its items' labels in `Kit::standard_menu_label` when set; `MenuItem::detail` ends a row with quiet text (the kit's extra-small type in `c.text_faint` at 75%) where `badge` draws a keycap; `Menu::note` adds a line of quiet text under the items, set off by a rule (`rune-kit/src/tokens/standard_menu.rs`, `rune-kit/src/tokens/kit.rs`, `rune-kit/src/overlays/menu/fork.rs`, `rune-kit/src/overlays/menu/item.rs`, `rune-kit/src/overlays/menu/mod.rs`, `rune-kit/src/overlays/popup_menu.rs`). attn's snooze menu lists its choices in a regular secondary face, each with the time it ends, and its keys in a footer, as the Tauri app's does | A menu item's label, badge and the menu's entries are built inside `MenuItem::build` and `Menu::build`; the app can style none of them | `crates/rune-kit/tests/integration/menu_quiet_text.rs` |
 | A `focus_highlight` row is a hover group lit by its highlight, so a child's `El::group_color` follows the row the keys or pointer reach; `MenuLabel::focused_ink` draws a standard menu's focused row's label in it, as a web menu's `:focus-visible` row turns its label primary (`runtime/paint/highlight_group.rs`, `runtime/paint/build.rs`, `runtime/paint/build/layers.rs`, `rune-kit/src/tokens/standard_menu.rs`, `rune-kit/src/overlays/menu/item.rs`) | Which row shows the highlight is decided by the runtime's focus, and the label is built inside `MenuItem::build`; the app can reach neither | `crates/rune-kit/tests/integration/menu_focused_ink.rs` |
 | `Kit::keycap` draws each key of a `Keybind`, so an app's keycaps look its own way there and in a `ShortcutRecorder`'s value (`rune-kit/src/containers/keybind.rs`, `rune-kit/src/tokens/kit.rs`) | `ShortcutRecorder` builds its `Keybind` inside the kit; the app cannot reach the caps it draws | `crates/rune-kit/tests/integration/keybind_keycap.rs` |
+| `Glyphs::select` sets a select's indicator, open or closed, and `glyphs::CHEVRON_UP_DOWN` is a macOS pop-up button's (`rune-kit/src/overlays/select.rs`, `rune-kit/src/tokens/glyphs.rs`, `rune-kit/src/tokens/kit.rs`). attn's selects draw their indicator as its Tauri app's macOS pop-up buttons do | The select's chevron is drawn inside the kit | `crates/rune-kit/tests/integration/select_indicator.rs`, `crates/rune-kit/tests/integration/glyphs.rs` |
 
 Dropped when the fork moved to upstream `f3ab74c1`:
 
@@ -67,6 +68,9 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   Upstream keeps Windows and Linux OS code in those files (92 reads at the base),
   so a file list cannot tell them from a behaviour branch; `platform_override.rs`
   checks the branches a run acts on.
+- Left: the rest of the row that brought `Glyphs::select` (fork main's row 99):
+  `TextArea::resizable` with `TextEdit::dragged_height`, `TextArea::min_height` and
+  `Select::height`. attn calls none of them.
 
 The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
 patched areas' tests on macOS for each push to `attn`.
