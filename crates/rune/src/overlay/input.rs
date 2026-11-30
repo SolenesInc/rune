@@ -281,6 +281,10 @@ impl OverlayCore {
             pointer_inject::OwnershipEvent::Up { source: pointer_inject::InputSource::Native, button: crate::PointerButton::Primary }
         };
         if self.pointer_owner.step(ev).is_empty() { return; }
+        // Shown, the window takes the pointer before the frame that first lays its view out. A
+        // press in between would hit the tree of the last show, or none at all, and its drag
+        // would go nowhere: lay the view out first.
+        if pressed && self.show_commits.take() == Some(app.rt().stats.commits) { self.commit_at(app, crate::time::now()); }
         self.dispatch_button(
             app,
             pointer_inject::InputSource::Native,
@@ -290,6 +294,9 @@ impl OverlayCore {
             crate::window::map_mods(self.mods),
         );
     }
+
+    /// Just shown: a press that comes before the view's next commit commits it first.
+    pub(super) fn shown_for_input(&mut self, rt: &RuntimeCore) { self.show_commits = Some(rt.stats.commits); }
 
     /// winit reported the pointer at (x, y).
     pub(super) fn cursor_moved(&mut self, app: &mut dyn OverlayApp, x: f32, y: f32) {

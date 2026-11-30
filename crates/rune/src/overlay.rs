@@ -821,6 +821,9 @@ pub(in crate::overlay) struct OverlayCore {
     backoff: crate::window::Backoff,
     /// When a hidden retained overlay commits the changes it hasn't yet.
     hidden_pace: crate::window::HiddenPace,
+    /// The runtime's view commits when the overlay last showed, until its next press: a
+    /// press before any commit since lays the view out first (`left_button`).
+    show_commits: Option<u64>,
     #[cfg(target_os = "macos")]
     frame_wake: Option<Waker>,
     /// Windows: asks the loop for the frame whose swap chain has room (`WakeEvent::FrameSlot`).
@@ -970,6 +973,7 @@ impl OverlayCore {
             prime: crate::window::Prime::Steady,
             backoff: Default::default(),
             hidden_pace: Default::default(),
+            show_commits: None,
             #[cfg(target_os = "macos")]
             frame_wake: None,
             #[cfg(target_os = "windows")]
@@ -1489,6 +1493,10 @@ mod reveal_tests;
 #[cfg(test)]
 #[path = "overlay/wake_tests.rs"]
 mod wake_tests;
+
+#[cfg(test)]
+#[path = "overlay/fork_tests.rs"]
+mod fork_tests;
 
 /// A Windows overlay's alpha (255 opaque) at `now`, fading out linearly over `length` until `end`.
 #[cfg(any(target_os = "windows", test))]

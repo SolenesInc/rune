@@ -159,6 +159,7 @@ impl OverlayCore {
             if !self.presence.occluded() { self.ensure_pacing(); }
         }
         if !self.retained() { self.dirty = true; }
+        self.shown_for_input(app.rt());
         self.idle &= !(app.rt().animating || app.compositor_animating());
     }
 
