@@ -156,6 +156,8 @@ pub struct Menu {
     /// Keys given to separators, by entry index; the rest are keyed `sep{index}`.
     sep_keys: Vec<(usize, String)>,
     separator_inset: Option<f32>,
+    /// The key of the element it opens beside in place of a trigger it wraps ([`Menu::anchor`]).
+    anchor: Option<String>,
 }
 
 /// A menu's own padding, separator spacing, inner border and backdrop; `None` keeps the theme's.
@@ -196,6 +198,7 @@ impl Menu {
             look: Look::default(),
             sep_keys: Vec::new(),
             separator_inset: None,
+            anchor: None,
         }
     }
     /// Accessible name for the open menu (`role="menu"`, ARIA `aria-label`), matching
@@ -501,21 +504,25 @@ impl Menu {
     }
 
     pub fn build(mut self, k: &Kit, layer: &mut Vec<El>) -> El {
-        let anchor_key = trigger_key(&self.key);
         // A dropdown's trigger reads as open or closed; a context menu's is just where it opened.
         let open = self.open;
         let pointer = self.context || self.at.is_some();
         let menu_key = format!("{}-menu", self.key);
-        let trigger = anchor_trigger(
-            anchor_key.clone(),
-            self.trigger.take().map(|t| {
-                if pointer {
-                    t
-                } else {
-                    t.expanded(open).has_popup(rune::HasPopup::Menu).controls(menu_key)
-                }
-            }),
-        );
+        let wraps_trigger = self.anchor.is_none();
+        let (anchor_key, trigger) = match self.anchor.take() {
+            Some(anchor) => (anchor, el()),
+            None => {
+                let anchor_key = trigger_key(&self.key);
+                let trigger = self.trigger.take().map(|t| {
+                    if pointer {
+                        t
+                    } else {
+                        t.expanded(open).has_popup(rune::HasPopup::Menu).controls(menu_key)
+                    }
+                });
+                (anchor_key.clone(), anchor_trigger(anchor_key, trigger))
+            }
+        };
         if !self.open {
             return trigger;
         }
@@ -546,9 +553,13 @@ impl Menu {
             };
             (scrim, modal)
         });
-        let return_to = self.focus_return.take().unwrap_or(anchor_key);
+        let return_to = self.focus_return.take().or(wraps_trigger.then_some(anchor_key));
         let wheel_outside = self.modal_wheel_outside;
-        let surface = self.surface(k, &tree, &mut subs).focus_return(return_to);
+        let surface = self.surface(k, &tree, &mut subs);
+        let surface = match return_to {
+            Some(key) => surface.focus_return(key),
+            None => surface,
+        };
         push_anchored_modal(k, layer, dismiss, surface, &key, placement, gutter, wheel_outside);
         layer.extend(subs);
         trigger

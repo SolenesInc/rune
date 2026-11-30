@@ -9,6 +9,14 @@ impl Menu {
         self.separator_inset = Some(inset);
         self
     }
+    /// Opens beside the element keyed `key`, which the view shows elsewhere (a list row's
+    /// button, a row reached by keys), in place of a trigger this menu wraps, and
+    /// [`Menu::build`] returns an empty element. As the menu closes, focus goes back to where
+    /// it was before the menu opened, not to that element.
+    pub fn anchor(mut self, key: impl Into<String>) -> Self {
+        self.anchor = Some(key.into());
+        self
+    }
     /// A line of quiet text under the items, set off by a rule: the keys that drive the menu.
     pub fn note(mut self, n: impl Into<String>) -> Self {
         self.entries.push(MenuEntry::Note(n.into()));
