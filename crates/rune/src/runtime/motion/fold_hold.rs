@@ -110,6 +110,7 @@ impl RuntimeCore {
                 path: below.path.clone(),
                 viewport: viewport.clone(),
                 was,
+                on_screen: None,
                 virtual_row: None,
                 hold: None,
                 fallbacks: Vec::new(),

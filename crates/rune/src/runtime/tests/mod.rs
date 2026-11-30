@@ -22,6 +22,7 @@ mod group_opacity;
 mod hold_layout;
 mod icon_stroke_scale;
 mod id_pruning;
+mod keep_on_screen;
 mod ime_cursor_at;
 mod inline_box;
 mod input_clipboard;

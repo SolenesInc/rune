@@ -29,7 +29,11 @@ pub(in crate::runtime) struct KeepCandidate {
 pub(in crate::runtime) struct Keep {
     pub path: String,
     pub viewport: String,
+    /// Where the element's top showed, from its viewport's top, when the keep began.
     pub was: f32,
+    /// Where the viewport's top showed on the screen then, for a keep that holds the element on
+    /// the screen; a scroll anchor or a fold's row holds it in its viewport instead.
+    pub on_screen: Option<f32>,
     /// When the element lives inside a virtual row: `(virtual_list_path, row_key, y_in_row)`.
     pub virtual_row: Option<(String, String, f32)>,
     /// The element, or the header it's in, was stuck to the top: it stays there for the commit.
@@ -245,7 +249,7 @@ impl RuntimeCore {
         }
     }
 
-    pub(super) fn build_keep(&self, i: usize, s: usize, fallbacks: Vec<KeepCandidate>) -> Keep {
+    pub(super) fn build_keep(&self, i: usize, s: usize, on_screen: bool, fallbacks: Vec<KeepCandidate>) -> Keep {
         let hold = self.scroll.stuck_header(&self.tree.nodes, self.tree.has_sticky, i, s).map(|h| Hold {
             path: self.tree.nodes[h].path.clone(),
             inset: keep_y(&self.paint.drawn, &self.paint.drawn_scale, h, s),
@@ -254,6 +258,7 @@ impl RuntimeCore {
             path: self.tree.nodes[i].path.clone(),
             viewport: self.tree.nodes[s].path.clone(),
             was: keep_y(&self.paint.drawn, &self.paint.drawn_scale, i, s),
+            on_screen: on_screen.then(|| self.paint.drawn[s][1]),
             virtual_row: self.keep_virtual_row(i, s),
             hold,
             fallbacks,
@@ -293,7 +298,7 @@ impl RuntimeCore {
         for key in keys {
             let Some(i) = self.live_named(None, &key) else { continue };
             let Some(s) = self.viewport_of(i) else { continue };
-            let keep = self.build_keep(i, s, Vec::new());
+            let keep = self.build_keep(i, s, true, Vec::new());
             self.scroll.requests.step(requests::Event::Arrive(requests::Request::Capture(keep)));
         }
     }
@@ -453,7 +458,7 @@ impl RuntimeCore {
             let Some(s) = self.viewport_of(i).filter(|&s| self.tree.nodes[s].path == k.viewport) else { continue };
             let scale = self.paint.drawn_scale[s];
             if scale <= 1e-4 { continue; }
-            let delta = (self.paint.drawn[i][1] - self.paint.drawn[s][1]) / scale - k.was;
+            let delta = (self.paint.drawn[i][1] - self.paint.drawn[s][1]) / scale - k.held_at(self.paint.drawn[s][1], scale);
             if delta.abs() < 1.0 / 64.0 { continue; }
             let stick = self.tree.nodes[s].scroll.is_some_and(|s| s.stick_bottom);
             let Some(st) = self.scroll.scrolls.get_mut(&self.tree.nodes[s].id) else { continue };
@@ -586,3 +591,16 @@ impl RuntimeCore {
 #[cfg(test)]
 #[path = "sticky_tests.rs"]
 mod tests;
+
+impl Keep {
+    /// Where the element's top holds, from its viewport's top, while that top shows at `top`
+    /// on the screen at `scale`. On the screen, it holds where it showed, or at `top` when the
+    /// viewport now starts below that.
+    fn held_at(&self, top: f32, scale: f32) -> f32 {
+        match self.on_screen {
+            Some(viewport_was) if self.was >= 0.0 => (self.was + (viewport_was - top) / scale).max(0.0),
+            Some(viewport_was) => self.was + (viewport_was - top) / scale,
+            None => self.was,
+        }
+    }
+}

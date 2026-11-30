@@ -1,7 +1,8 @@
 //! `El::scroll_anchor`: a viewport keeps the row at the top of its view where it is when a
 //! commit changes the content above it, as CSS `overflow-anchor: auto` does. Each commit
-//! holds that row with the same `Keep` a `Tx::keep_on_screen` makes, so it follows growth and
-//! layout springs too; a commit that changes nothing above the row moves nothing.
+//! holds that row with the `Keep` a `Tx::keep_on_screen` makes, so it follows growth and
+//! layout springs too, but in its viewport: a viewport whose own top moves takes the row with
+//! it. A commit that changes nothing above the row moves nothing.
 use super::*;
 
 impl requests::ScrollTables {
@@ -45,7 +46,7 @@ impl RuntimeCore {
             let candidates = self.anchor_candidates(s);
             let Some((&first, rest)) = candidates.split_first() else { continue };
             let fallbacks = rest.iter().map(|&i| self.build_keep_candidate(i, s)).collect();
-            keeps.push(self.build_keep(first, s, fallbacks));
+            keeps.push(self.build_keep(first, s, false, fallbacks));
         }
         for keep in keeps {
             self.scroll.requests.step(requests::Event::Arrive(requests::Request::Capture(keep)));
