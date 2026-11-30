@@ -330,7 +330,7 @@ fn inherit_hover_within_slow(
 
 #[inline(always)]
 fn needs_node_cold(c: &crate::el::ElCold, meta: &ColdMeta) -> bool {
-    let base = meta.trace_namespace.is_some() || meta.pixel_aspect.is_some() || meta.aspect_fit.is_some()
+    let base = meta.trace_namespace.is_some() || meta.pixel_aspect.is_some() || meta.aspect_fit.is_some() || meta.row_or_column.is_some()
         || c.label.is_some() || c.help.is_some() || c.transition.is_some()
         || !c.live.is_empty() || c.scroll.is_some() || c.matched.is_some()
         || c.wheel_scrolls.is_some()
@@ -354,7 +354,7 @@ fn node_cold_meta_only(meta: ColdMeta) -> NodeCold {
         run_layout: None, tabular_layout: None, live_text_seen: None, live_placeholder: None, looping: None, loop_times: None, frame_motion: None, opacity_motion: None, lead: None,
         transition: None, transition_motion: None, enter_in_instant: false, matched: None, matched_motion: None, above: None, above_boundary: None, resolved_anchor: None, scroll: None, scroll_axes: crate::el::ScrollAxes::Y,
         scroll_edges: crate::el::ScrollEdges::default(), room_taken: meta.room_taken, wheel_scrolls: None, sticky: None, growth: None, glide: None,
-        a11y: crate::el::A11y::EMPTY, pixel_aspect: meta.pixel_aspect, aspect_fit: meta.aspect_fit,
+        a11y: crate::el::A11y::EMPTY, pixel_aspect: meta.pixel_aspect, aspect_fit: meta.aspect_fit, row_or_column: meta.row_or_column,
         material: None, help: None, help_icons: Vec::new(), help_cut: false, help_side: None, help_delay: None, help_open: false, data: Vec::new(),
         #[cfg(debug_assertions)]
         scroll_source: None,
@@ -506,6 +506,7 @@ struct ColdMeta {
     mirror: bool,
     pixel_aspect: Option<f32>,
     aspect_fit: Option<Box<(f32, CompactStyle)>>,
+    row_or_column: Option<Box<CompactStyle>>,
     room_taken: [bool; 2],
 }
 
@@ -534,7 +535,7 @@ macro_rules! node_cold_from {
             wheel_scrolls: take_field!($mode, $c.wheel_scrolls),
             sticky: take_field!($mode, $c.sticky), growth: take_field!($mode, $c.growth),
             glide: $c.glide, a11y: take_field!($mode, $c.a11y),
-            pixel_aspect: $m.pixel_aspect, aspect_fit: $m.aspect_fit, material: $c.material,
+            pixel_aspect: $m.pixel_aspect, aspect_fit: $m.aspect_fit, row_or_column: $m.row_or_column, material: $c.material,
             help: take_field!($mode, $c.help), help_icons: take_field!($mode, $c.help_icons), help_cut: $c.help_cut, help_side, help_delay: $c.help_delay, help_open: $c.help_open,
             data: take_field!($mode, $c.data),
             #[cfg(debug_assertions)]
@@ -821,6 +822,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
     let vis_flags = el_r.vis_flags;
     let static_scale = el_r.scale;
     let time_scale = el_r.cold.time_scale;
+    let row_or_column = el_r.cold.row_or_column;
     let option_as_alt = el_r.cold.option_as_alt;
     let window_drag = el_r.window_drag_mode();
     let virtual_list = el_r.cold.virtual_estimate.is_some();
@@ -838,6 +840,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
         0
     };
     let (key, mut handlers, mut text, vis, cold, style, children) = el.finish(s);
+    let row_or_column = row_or_column.then(|| Box::new(style.as_ref().clone()));
     if selection_off { crate::el::apply_selection_off(&mut text, &mut handlers); }
     let extra_children = if let Some(bind) = on_path {
         let mut patch = crate::el::PathBind::default();
@@ -851,10 +854,10 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
         let st = style.as_ref();
         !matches!(st.position(), Position::Absolute | Position::Fixed) && st.display() != Display::None
     };
-    let cold = if E::cold_is_empty(&cold) && trace_namespace.is_none() && pixel_aspect.is_none() && aspect_fit.is_none() {
+    let cold = if E::cold_is_empty(&cold) && trace_namespace.is_none() && pixel_aspect.is_none() && aspect_fit.is_none() && row_or_column.is_none() {
         crate::cold::Cold::default()
     } else {
-        E::pack_cold(cold, ColdMeta { trace_namespace, mirror, pixel_aspect, aspect_fit, room_taken })
+        E::pack_cold(cold, ColdMeta { trace_namespace, mirror, pixel_aspect, aspect_fit, row_or_column, room_taken })
     };
     t.nodes.push(Node {
         id, path, key, role, parent, taffy: SlotId(0), text, text_layout: None, elided: None,

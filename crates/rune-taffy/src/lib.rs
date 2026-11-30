@@ -17,6 +17,7 @@ mod cache;
 mod fit_content_tests;
 #[cfg(test)]
 mod grid_tests;
+mod max_content;
 pub mod prelude;
 mod stack;
 mod store;

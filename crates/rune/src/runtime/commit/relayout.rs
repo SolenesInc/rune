@@ -310,7 +310,7 @@ impl Measurement<'_> {
             width: if self.content_sizing.fits_width() { AvailableSpace::MaxContent } else { AvailableSpace::Definite(self.viewport.0) },
             height: if self.content_sizing.fits_height() { AvailableSpace::MaxContent } else { AvailableSpace::Definite(self.viewport.1) },
         };
-        {
+        let natural_rows = {
             let _layout_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Layout);
             compute_layout(&mut taffy, root_id, room, &nodes, text, scale);
             if self.content_sizing.fits_width()
@@ -325,10 +325,15 @@ impl Measurement<'_> {
                 let wrapped_room = Size { width: AvailableSpace::Definite(max_w), ..room };
                 compute_layout(&mut taffy, root_id, wrapped_room, &nodes, text, scale);
             }
+            let (fits, flagged) = row_or_column::refitted(&nodes);
+            let natural_rows = row_or_column::natural_rows(&mut taffy, &nodes, text, scale, flagged);
+            if !natural_rows.is_empty() {
+                row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
+            }
             // `aspect_fit` elements laid out filling their room; fix each at the largest box
             // at its ratio inside it and lay out again, so siblings and alignment follow.
             let mut refit = false;
-            for n in &nodes {
+            for n in fits.into_iter().map(|i| &nodes[i]) {
                 if let Some(fit) = &n.aspect_fit {
                     let style = fitted(fit.0, &fit.1, taffy.box_layout(n.taffy).size());
                     taffy.set_style_and_mark_ancestors(
@@ -339,8 +344,9 @@ impl Measurement<'_> {
                     refit = true;
                 }
             }
-            if refit { compute_layout(&mut taffy, root_id, room, &nodes, text, scale); }
-        }
+            if refit { row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows); }
+            natural_rows
+        };
         self.stats.layout_nodes = nodes.len();
         #[cfg(debug_assertions)]
         layout_diagnostics::collapsed_scrolls(&taffy, &nodes);
@@ -349,12 +355,12 @@ impl Measurement<'_> {
         // Room one axis takes can make the other overflow, which takes its own: twice at most.
         for _ in 0..2 {
             if !self.take_scroll_room(&mut taffy, &mut nodes) { break; }
-            compute_layout(&mut taffy, root_id, room, &nodes, text, scale);
+            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
             self.place(&taffy, &mut nodes);
         }
         let mut above_fit_styles = Vec::new();
         if self.fit_anchored(&mut taffy, &nodes, &mut above_fit_styles) {
-            compute_layout(&mut taffy, root_id, room, &nodes, text, scale);
+            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
             self.place(&taffy, &mut nodes);
         }
         let mut span_idx = 0usize;

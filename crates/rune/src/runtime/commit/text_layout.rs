@@ -444,7 +444,16 @@ pub(in crate::runtime) fn edited(was: &str, now: &str) -> bool {
 /// so Taffy's layout code is instantiated once, not once per `Runtime<S>`.
 pub(in crate::runtime) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<AvailableSpace>, nodes: &[Node], text: &mut TextSystem, scale: f32) {
     text.forget_diff();
-    taffy.compute_layout(root, room, |inputs, ctx, style| {
+    taffy.compute_layout(root, room, measure_leaf(nodes, text, scale));
+}
+
+/// How layout measures a leaf: a text at its shaped size, a picture from its ratio, else empty.
+pub(super) fn measure_leaf<'a>(
+    nodes: &'a [Node],
+    text: &'a mut TextSystem,
+    scale: f32,
+) -> impl FnMut(taffy::LayoutInput, Option<usize>, &CompactStyle) -> taffy::LayoutOutput + 'a {
+    move |inputs, ctx, style| {
         rune_taffy::compute_leaf_layout(inputs, style, |known, avail| {
             let Some(i) = ctx else { return Size::ZERO };
             let Some(spec) = nodes[i].text.as_ref() else {
@@ -533,7 +542,7 @@ pub(in crate::runtime) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId,
                 } / scale),
             }
         })
-    });
+    }
 }
 
 /// A measured picture's size (`flatten::Picture::Measured`): the side it's given, and the other

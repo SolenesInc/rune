@@ -117,6 +117,8 @@ pub(crate) struct ElCold {
     pub(crate) material: Option<(crate::SystemMaterial, crate::MaterialParams)>,
     /// `El::aspect_fit`'s width over height; 0 when unset.
     pub(crate) aspect_fit: f32,
+    /// `El::row_or_column`.
+    pub(crate) row_or_column: bool,
     /// Outside disc: logical ascent, descent and line height; resolved with this commit's scale.
     pub(crate) list_disc: Option<[f32; 3]>,
     /// `El::level` and `El::expanded`.
@@ -187,6 +189,7 @@ impl Empty for ElCold {
         help_open: false,
         material: None,
         aspect_fit: 0.0,
+        row_or_column: false,
         list_disc: None,
         a11y: A11y::EMPTY,
         data: Vec::new(),
