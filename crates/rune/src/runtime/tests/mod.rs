@@ -33,6 +33,7 @@ mod loop_sleep;
 mod matched_in_place;
 mod matched_scroll;
 mod matched_zoom;
+mod modal_autofocus;
 mod modal_press_through;
 mod multi_caret;
 mod no_motion;

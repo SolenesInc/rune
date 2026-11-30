@@ -236,11 +236,15 @@ impl RuntimeCore {
         cb_dirty
     }
 
-    /// What the top modal focuses: its `El::autofocus` control, else under `Cx::web_focus` its
-    /// first text field and otherwise its first Tab stop, else the modal itself, as a web dialog
-    /// focuses its content (Kobalte's `onOpenAutoFocus` in OpenCode's `Dialog`).
+    /// What the top modal focuses: itself when it is marked `El::autofocus`, else its
+    /// `El::autofocus` control, else under `Cx::web_focus` its first text field and otherwise
+    /// its first Tab stop, else the modal itself, as a web dialog focuses its content (Kobalte's
+    /// `onOpenAutoFocus` in OpenCode's `Dialog`).
     fn modal_initial_focus(&self) -> Option<String> {
         let i = self.active_modal()?;
+        if self.tree.nodes[i].focus.autofocus {
+            return Some(self.tree.nodes[i].path.clone());
+        }
         let inside = |j: usize| j != i && self.modal_member(j);
         let autofocus = (0..self.tree.nodes.len()).find(|&j| inside(j) && self.tree.nodes[j].focus.autofocus && self.can_focus(j));
         let first = if self.commit.defaults.web_focus {
