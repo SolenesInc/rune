@@ -200,6 +200,9 @@ accesskit_consumer = "0.39.2"
 # A GPU-free device whose surfaces refuse every configuration, for `window::configure`'s test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wgpu = { version = "~30.0.1", default-features = false, features = ["noop"] }
+# The compositor a window's Wayland decorations draw for in `tests/wayland_decorations.rs`.
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }
 
 [[example]]
 name = "metal_dispatch"
