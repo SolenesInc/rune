@@ -12,6 +12,8 @@ mod avif;
 mod cache;
 mod decode;
 #[cfg(test)]
+mod across_tests;
+#[cfg(test)]
 mod decode_tests;
 mod freedesktop;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -112,8 +114,16 @@ pub(crate) struct Decoded {
     pub motion: Option<Box<animated::Motion>>,
     /// Intrinsic logical dimensions in CSS pixels when distinct from mip 0 (SVG documents).
     pub intrinsic: Option<[f32; 2]>,
+    /// The source raster's own size when its levels larger than mip 0 were dropped, as
+    /// [`ImageCache::load_across`] drops them.
+    pub source: Option<[u32; 2]>,
 }
 impl Decoded {
+    /// The image's own size in pixels, whatever levels it keeps.
+    pub(crate) fn size(&self) -> Option<[u32; 2]> {
+        self.source.or_else(|| self.mips.first().map(|m| [m.width, m.height]))
+    }
+
     pub(crate) fn decoded_bytes(&self) -> usize {
         let first: usize = self.mips.iter().map(|m| m.pixels.len()).sum();
         first.saturating_add(self.motion.as_deref().map_or(0, animated::Motion::decoded_bytes))

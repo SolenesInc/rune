@@ -111,6 +111,7 @@ pub(super) async fn land_in_slices(
     fetched: Fetched,
     px: u32,
     max_raster_px: Option<u32>,
+    fill: super::mips::Fill,
     keep_going: impl Fn() -> bool,
 ) -> Option<Result<Decoded, ImageError>> {
     /// About a few milliseconds of mip work on a phone.
@@ -138,7 +139,7 @@ pub(super) async fn land_in_slices(
     if !keep_going() {
         return None;
     }
-    let mut steps = match super::mips::MipSteps::new(w, h, &bytes) {
+    let mut steps = match super::mips::MipSteps::new(w, h, &bytes, fill) {
         Ok(steps) => steps,
         Err(e) => return Some(Err(named(e))),
     };
@@ -166,7 +167,7 @@ pub(super) async fn mip_chain_in_slices(
     if !keep_going() {
         return None;
     }
-    let mut steps = match super::mips::MipSteps::new(width, height, bytes) {
+    let mut steps = match super::mips::MipSteps::new(width, height, bytes, super::mips::Fill::ALL) {
         Ok(steps) => steps,
         Err(e) => return Some(Err(e)),
     };

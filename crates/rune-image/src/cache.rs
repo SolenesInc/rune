@@ -10,6 +10,8 @@ use std::sync::mpsc;
 use crate::decode::{INLINE_RGBA_PIXELS, Job, JobTarget, decode_later};
 #[cfg(target_arch = "wasm32")]
 use crate::decode::{browser_decodes, decode_encoded_in_browser, wanted};
+#[cfg(target_arch = "wasm32")]
+use crate::mips::Fill;
 use crate::decode::{hash_limits, icon_pixels, scaled_pixels};
 use crate::image::{Image, Input};
 use crate::pixels::Pixels;
@@ -160,6 +162,22 @@ impl ImageCache {
     pub fn load_mime(&self, bytes: impl Into<Arc<[u8]>>, mime: &str, size_pt: f32, scale: f32) -> Image {
         let essence = mime.split(';').next().unwrap_or("").trim();
         if essence.eq_ignore_ascii_case("image/svg+xml") { self.svg(bytes, size_pt, scale) } else { self.load(bytes) }
+    }
+
+    /// Encoded bytes, as [`ImageCache::load`] takes, for an image that draws at most `width_pt`
+    /// points wide at `scale` and as tall as its aspect ratio makes it, as a document's images
+    /// draw: a raster keeps only the mips at least that many pixels across, so a 5K screenshot
+    /// in a 760 point column at 2× holds its 2560 pixel level down. An SVG rasterizes as `load`
+    /// rasterizes it. [`Image::size`] is still the image's own. Handles are shared by content,
+    /// width and scale.
+    pub fn load_across(&self, bytes: impl Into<Arc<[u8]>>, width_pt: f32, scale: f32) -> Image {
+        let bytes = bytes.into();
+        let px = scaled_pixels(width_pt, scale);
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-encoded-across\0");
+        hash.update(&px.to_le_bytes());
+        hash.update(&bytes);
+        self.request(*hash.finalize().as_bytes(), Input::EncodedAcross(bytes, px))
     }
 
     /// An image file, read and decoded on the worker. `.svg` and `.svgz` files (or SVG content)
@@ -334,7 +352,7 @@ impl ImageCache {
                         let fetched = from_url::fetch(&url).await;
                         if !alive() { return; }
                         match fetched {
-                            Ok(fetched) => match from_url::land_in_slices(&url, fetched, px, None, alive).await {
+                            Ok(fetched) => match from_url::land_in_slices(&url, fetched, px, None, Fill::ALL, alive).await {
                                 Some(res) => res,
                                 None => return,
                             },
@@ -345,7 +363,7 @@ impl ImageCache {
                         let decoded = decode_encoded_in_browser(&bytes, ImageLimits::new()).await;
                         if !alive() { return; }
                         match decoded {
-                            Ok(fetched) => match from_url::land_in_slices("image", fetched, 0, None, alive).await {
+                            Ok(fetched) => match from_url::land_in_slices("image", fetched, 0, None, Fill::ALL, alive).await {
                                 Some(res) => res,
                                 None => return,
                             },
@@ -356,7 +374,18 @@ impl ImageCache {
                         let decoded = decode_encoded_in_browser(&bytes, limits).await;
                         if !alive() { return; }
                         match decoded {
-                            Ok(fetched) => match from_url::land_in_slices("image", fetched, 0, None, alive).await {
+                            Ok(fetched) => match from_url::land_in_slices("image", fetched, 0, None, Fill::ALL, alive).await {
+                                Some(res) => res,
+                                None => return,
+                            },
+                            Err(e) => Err(e),
+                        }.map_err(DecodeFailure::from)
+                    }
+                    Input::EncodedAcross(bytes, px) if browser_decodes(&bytes) => {
+                        let decoded = decode_encoded_in_browser(&bytes, ImageLimits::new()).await;
+                        if !alive() { return; }
+                        match decoded {
+                            Ok(fetched) => match from_url::land_in_slices("image", fetched, 0, None, Fill::across(px), alive).await {
                                 Some(res) => res,
                                 None => return,
                             },
@@ -367,7 +396,7 @@ impl ImageCache {
                         let decoded = decode_encoded_in_browser(&bytes, ImageLimits::new()).await;
                         if !alive() { return; }
                         match decoded {
-                            Ok(fetched) => match from_url::land_in_slices("image", fetched, max_px, Some(max_px), alive).await {
+                            Ok(fetched) => match from_url::land_in_slices("image", fetched, max_px, Some(max_px), Fill::ALL, alive).await {
                                 Some(res) => res,
                                 None => return,
                             },
@@ -378,7 +407,7 @@ impl ImageCache {
                         let decoded = decode_encoded_in_browser(&bytes, limits).await;
                         if !alive() { return; }
                         match decoded {
-                            Ok(fetched) => match from_url::land_in_slices("image", fetched, max_px, Some(max_px), alive).await {
+                            Ok(fetched) => match from_url::land_in_slices("image", fetched, max_px, Some(max_px), Fill::ALL, alive).await {
                                 Some(res) => res,
                                 None => return,
                             },

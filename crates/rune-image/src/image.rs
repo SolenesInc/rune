@@ -7,13 +7,13 @@ use std::sync::mpsc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app_icon;
-use crate::decode::{decode_scaled_with_limits_alive, decode_with_limits_alive};
+use crate::decode::{decode_filling_alive, decode_scaled_with_limits_alive, decode_with_limits_alive};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::decode::{has_svg_extension, is_svg, read_regular_file_checked};
 use crate::freedesktop;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::from_url;
-use crate::mips::{mip_chain, mip_chain_with_intrinsic};
+use crate::mips::{Fill, mip_chain, mip_chain_with_intrinsic};
 use crate::pixels::Pixels;
 use crate::svg::svg_rgba_with_size;
 use crate::{DecodeFailure, Decoded, ImageError, ImageId, ImageLimits, State};
@@ -39,8 +39,7 @@ impl Image {
     pub fn pixels(&self) -> &Pixels { &self.1 }
     pub fn id(&self) -> ImageId { self.0.id }
     pub fn size(&self) -> Option<[u32; 2]> {
-        let mip = self.decoded()?.ok()?.mips.first()?;
-        Some([mip.width, mip.height])
+        self.decoded()?.ok()?.size()
     }
     /// Intrinsic logical dimensions in CSS pixels `[width, height]`, independent of the decoded
     /// raster resolution.
@@ -68,7 +67,7 @@ impl Image {
     /// ```
     pub fn intrinsic_size(&self) -> Option<[f32; 2]> {
         let d = self.decoded()?.ok()?;
-        d.intrinsic.or_else(|| d.mips.first().map(|m| [m.width as f32, m.height as f32]))
+        d.intrinsic.or_else(|| d.size().map(|[w, h]| [w as f32, h as f32]))
     }
     /// CPU bytes this decoded image retains: its decoded mip pixel buffers plus any kept
     /// animation frames.
@@ -140,8 +139,8 @@ impl Image {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let decoded = self.0.decoded.wait();
-        let mip = &decoded.as_ref().map_err(|f| &f.error)?.mips[0];
-        Ok([mip.width, mip.height])
+        let decoded = decoded.as_ref().map_err(|f| &f.error)?;
+        Ok(decoded.size().unwrap_or([decoded.mips[0].width, decoded.mips[0].height]))
     }
     pub(crate) fn decoded(&self) -> Option<Result<&Decoded, &ImageError>> {
         self.0.decoded.get().map(|r| r.as_ref().map(Arc::as_ref).map_err(|f| &f.error))
@@ -167,6 +166,8 @@ pub(crate) enum Input {
     EncodedLimited(Arc<[u8]>, ImageLimits),
     EncodedScaled(Arc<[u8]>, u32),
     EncodedScaledLimited(Arc<[u8]>, u32, ImageLimits),
+    /// Bytes, and the pixels across a raster's smallest kept mip must cover.
+    EncodedAcross(Arc<[u8]>, u32),
     Rgba(u32, u32, Arc<[u8]>),
     Icon(
         #[cfg_attr(target_arch = "wasm32", allow(dead_code))] std::path::PathBuf,
@@ -200,6 +201,7 @@ impl Input {
             Input::EncodedLimited(bytes, limits) => decode_with_limits_alive(bytes, limits, alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::EncodedScaled(bytes, max_px) => decode_scaled_with_limits_alive(bytes, max_px, ImageLimits::new(), alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::EncodedScaledLimited(bytes, max_px, limits) => decode_scaled_with_limits_alive(bytes, max_px, limits, alive).map(|r| r.map_err(DecodeFailure::from)),
+            Input::EncodedAcross(bytes, px) => decode_filling_alive(bytes, Fill::across(px), alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::Rgba(w, h, bytes) => Some(mip_chain(w, h, &bytes).map_err(DecodeFailure::from)),
             Input::Svg(bytes, px) => {
                 let (w, h, intrinsic, rgba) = match svg_rgba_with_size(&bytes, px) {

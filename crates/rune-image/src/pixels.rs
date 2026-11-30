@@ -412,6 +412,18 @@ impl Pixels {
         (frame.width, frame.height)
     }
 
+    /// The size of the largest level it holds, which bounds how sharp it draws: the image's own
+    /// size, unless an `ImageCache` was asked for it smaller (as
+    /// [`ImageCache::load_across`](crate::ImageCache::load_across) asks). `None` while it holds
+    /// nothing.
+    pub fn sharpest(&self) -> Option<(u32, u32)> {
+        let frame = self.inner.frame.lock().unwrap_or_else(|e| e.into_inner());
+        match &frame.data {
+            FrameData::Mips(decoded) => decoded.mips.first().map(|m| (m.width, m.height)),
+            _ => (frame.width > 0 && frame.height > 0).then_some((frame.width, frame.height)),
+        }
+    }
+
     #[doc(hidden)]
     pub fn signature(&self) -> (u64, u64) {
         let frame = self.inner.frame.lock().unwrap_or_else(|e| e.into_inner());

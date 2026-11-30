@@ -404,6 +404,7 @@ pub(super) fn decode_with_limits(
                 mips: first,
                 motion: Some(Box::new(Motion::Stream(stream))),
                 intrinsic: None,
+                source: None,
             }));
         }
     }
@@ -443,6 +444,7 @@ pub(super) fn decode_with_limits(
                     mips: first,
                     motion: Some(Box::new(Motion::Stream(stream))),
                     intrinsic: None,
+                    source: None,
                 }));
             }
             return AnimatedDecode::Done(still(chains));
@@ -469,6 +471,7 @@ pub(super) fn decode_with_limits(
         mips: first,
         motion: Some(Box::new(Motion::eager(chains.collect(), ends, plays))),
         intrinsic: None,
+        source: None,
     }))
 }
 
@@ -476,7 +479,7 @@ pub(super) fn decode_with_limits(
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
 fn still(chains: Vec<Vec<Mip>>) -> Result<Decoded, ImageError> {
     let first = chains.into_iter().next().ok_or_else(|| ImageError("animation has no frames".into()))?;
-    Ok(Decoded { mips: first, motion: None, intrinsic: None })
+    Ok(Decoded { mips: first, motion: None, intrinsic: None, source: None })
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]

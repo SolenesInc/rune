@@ -13,7 +13,7 @@ use crate::icc;
 use crate::image::{Image, Input};
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
 use crate::mips;
-use crate::mips::{maybe_downsample_rgba, mip_chain, mip_chain_with_intrinsic};
+use crate::mips::{Fill, maybe_downsample_rgba, mip_chain_filling, mip_chain_with_intrinsic};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pixels;
 use crate::svg::svg_rgba_with_size_and_limits;
@@ -214,7 +214,13 @@ pub(crate) fn decode_with_limits_alive(
     limits: ImageLimits,
     alive: &dyn Fn() -> bool,
 ) -> Option<Result<Decoded, ImageError>> {
-    decode_alive(bytes, None, limits, alive)
+    decode_alive(bytes, None, Fill::ALL, limits, alive)
+}
+
+/// `bytes` decoded as [`decode_with_limits_alive`] decodes them, a raster keeping only the mips
+/// that cover `fill`. An animation keeps every frame whole.
+pub(crate) fn decode_filling_alive(bytes: Arc<[u8]>, fill: Fill, alive: &dyn Fn() -> bool) -> Option<Result<Decoded, ImageError>> {
+    decode_alive(bytes, None, fill, ImageLimits::new(), alive)
 }
 
 pub(crate) fn decode_scaled_with_limits_alive(
@@ -223,12 +229,13 @@ pub(crate) fn decode_scaled_with_limits_alive(
     limits: ImageLimits,
     alive: &dyn Fn() -> bool,
 ) -> Option<Result<Decoded, ImageError>> {
-    decode_alive(bytes, Some(max_px), limits, alive)
+    decode_alive(bytes, Some(max_px), Fill::ALL, limits, alive)
 }
 
 fn decode_alive(
     bytes: Arc<[u8]>,
     max_px: Option<u32>,
+    fill: Fill,
     limits: ImageLimits,
     alive: &dyn Fn() -> bool,
 ) -> Option<Result<Decoded, ImageError>> {
@@ -253,7 +260,7 @@ fn decode_alive(
                 Err(e) => return Some(Err(e)),
             }
         } else {
-            return Some(mip_chain(w, h, &rgba));
+            return Some(mip_chain_filling(w, h, &rgba, fill));
         }
     } else {
         let bytes: Arc<[u8]> = if bytes.starts_with(b"icns") {
@@ -278,7 +285,7 @@ fn decode_alive(
         }
     };
     if !alive() { return None; }
-    Some(mip_chain(w, h, &rgba))
+    Some(mip_chain_filling(w, h, &rgba, fill))
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
