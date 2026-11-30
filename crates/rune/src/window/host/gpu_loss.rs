@@ -266,7 +266,7 @@ impl Host {
                     chrome::window_menu(&w.window, crate::runtime::WindowMenu::Keyboard, None);
                 }
             }
-            None => {}
+            Some(crate::runtime::Unhandled::Compose(_)) | None => {}
         }
     }
 

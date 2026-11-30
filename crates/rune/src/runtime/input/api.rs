@@ -279,6 +279,15 @@ impl<S: 'static> Runtime<S> {
     pub fn repeat_key(&mut self, ev: KeyEvent) { self.core_mut().repeat_key(ev); }
     #[inline(always)]
     pub fn ime(&mut self, ev: Ime) { self.core_mut().ime(ev); }
+    /// A dead key that opened a composition while the input method was on, as an Option dead key
+    /// does on macOS (⌥E opens "´"): `key` and `mods` the press, `base` the character the key
+    /// types alone and `preedit` the composition it opened. Handlers hear the press as
+    /// `Key::Dead` first, and the composition goes on only when none takes it, as a window does.
+    #[inline(always)]
+    pub fn dead_key(&mut self, key: crate::PhysicalKeyCode, mods: crate::Mods, base: Option<char>, preedit: Ime) {
+        let (core, mut app) = self.split_mut();
+        core.dead_key(&mut app, key, mods, base, preedit);
+    }
     #[inline(always)]
     pub fn finish_composition(&mut self) { self.core_mut().finish_composition(); }
     #[inline(always)]

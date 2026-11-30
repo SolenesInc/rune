@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Cx, El, Env, PhysicalInput, PhysicalKeyCode, Runtime, TextEdit, TextStyle, text_input};
+use crate::{Cx, El, Env, Ime, PhysicalInput, PhysicalKeyCode, Runtime, TextEdit, TextStyle, text_input};
 
 #[derive(Default)]
 struct Field { edit: TextEdit, opened: bool }
@@ -693,4 +693,56 @@ fn consumed_mods_follow_what_the_platform_spent_on_the_text() {
     assert_eq!(consumed_from(true, m(false, true, true, false), None, Some("b")), none);
     // Elsewhere Ctrl+Alt is a chord: Alt is spent only by differing text, Shift not under Ctrl.
     assert_eq!(consumed_from(false, m(true, true, true, false), Some("Ω"), Some("ω")), Mods { alt: true, ..none });
+}
+
+fn focused_field(bound: bool) -> Runtime<Field> {
+    let mut rt = Runtime::new(Field::default(), field, (200.0, 40.0), Env::new(true, 1.0));
+    if bound {
+        rt.on_key = Some(|s, ev, tx| {
+            s.opened |= crate::Chord::parse("alt+e").unwrap().matches_tx(ev, tx);
+            s.opened
+        });
+    }
+    rt.frame(0.0);
+    let (x, y) = rt.find("reply").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let _synced_by_the_window = std::mem::take(&mut rt.core_mut().edit.ime_reset);
+    rt
+}
+
+fn option() -> crate::Mods { crate::Mods { alt: true, ..crate::Mods::default() } }
+
+#[test]
+fn an_option_dead_key_runs_the_shortcut_on_its_key_and_types_nothing() {
+    let mut rt = focused_field(true);
+    let accent = KeyEvent { key: Key::Dead('´'), mods: option() };
+    rt.physical_then(PhysicalInput::Key { key: PhysicalKeyCode::KeyE, mods: accent.mods, pressed: true, repeat: false, text: None, consumed_mods: Default::default() },
+        Some(accent), Some('e'), None);
+    rt.frame(0.0);
+    assert!(rt.state.opened, "⌥E's dead key ran the alt+e binding");
+    assert!(rt.state.edit.text.is_empty(), "the accent did not type into the field");
+}
+
+#[test]
+fn a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_the_accent() {
+    let mut rt = focused_field(true);
+    rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), Ime::Preedit("´".into(), Some((0, 2)), Vec::new()));
+    rt.frame(0.0);
+    assert!(rt.state.opened, "the binding heard the press the input method composed");
+    assert!(rt.state.edit.preedit().is_none() && rt.state.edit.text.is_empty(), "the field shows no accent");
+    assert!(rt.core().edit.ime_reset, "the input method drops its accent too");
+}
+
+#[test]
+fn a_dead_key_no_handler_takes_composes_its_accent_into_the_next_character() {
+    let mut rt = focused_field(false);
+    rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), Ime::Preedit("´".into(), Some((0, 2)), Vec::new()));
+    rt.frame(0.0);
+    assert_eq!(rt.state.edit.preedit().map(|(s, _)| s), Some("´"), "the field shows the accent composing");
+    assert!(!rt.core().edit.ime_reset);
+    rt.ime(Ime::Commit("é".into()));
+    rt.frame(0.0);
+    assert_eq!(rt.state.edit.text, "é");
 }

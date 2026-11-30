@@ -130,6 +130,7 @@ fn key_label(ev: &KeyEvent) -> (String, bool) {
             return (format!("{}{label}", key_table::modifier_glyphs(mods)), false);
         }
         Key::Function(n) => format!("F{n}"),
+        Key::Dead(c) => key_table::title_case(&c.to_string()),
         // Its own flag is already in `mods`.
         Key::Modifier { modifier: crate::Modifier::Fn, .. } => "fn".into(),
         Key::Modifier { .. } => return (key_table::modifier_glyphs(m), false),

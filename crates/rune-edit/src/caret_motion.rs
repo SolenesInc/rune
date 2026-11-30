@@ -367,7 +367,7 @@ pub fn home_end_is_doc(m: super::Mods, macos: bool, line_home_end: bool) -> bool
 #[doc(hidden)]
 pub fn classify_caret_key(ev: &super::KeyEvent, macos: bool, line_home_end: bool) -> Option<(CaretMove, bool)> {
     use super::Key;
-    if matches!(ev.key, Key::Modifier { .. } | Key::Media(_)) {
+    if matches!(ev.key, Key::Modifier { .. } | Key::Media(_) | Key::Dead(_)) {
         return None;
     }
     let m = ev.mods;

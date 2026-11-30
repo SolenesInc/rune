@@ -837,7 +837,13 @@ impl Host {
             }
             WindowEvent::Ime(ime) => {
                 let is_commit = matches!(ime, winit::event::Ime::Commit(_));
-                host_events::ime(app.rt_mut(), &l.window, &mut self.ime, ime);
+                match (&ime, crate::platform::ime::dead_key_press()) {
+                    (winit::event::Ime::Preedit(s, cur), Some((key, mods, base))) => {
+                        let preedit = crate::Ime::Preedit(s.clone(), *cur, Vec::new());
+                        app.with_driver(&mut |rt, driver| rt.dead_key(driver, key, mods, base, preedit.clone()));
+                    }
+                    _ => host_events::ime(app.rt_mut(), &l.window, &mut self.ime, ime),
+                }
                 if !(is_commit && self.dispatch_immediate_keyboard(event_loop)) {
                     self.reset_frame_hold();
                     if let Some(l) = &self.win { l.request_redraw(); }
