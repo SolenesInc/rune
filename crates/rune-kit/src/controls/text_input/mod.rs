@@ -351,6 +351,7 @@ macro_rules! field_hook_forwarders {
 mod area;
 mod area_look;
 mod disabled_ink;
+mod fade_overflow;
 mod field;
 mod key;
 
@@ -461,6 +462,7 @@ pub struct TextInput {
     read_only: bool,
     auto_complete: Option<rune::AutoComplete>,
     active: Option<String>,
+    fade_overflow: bool,
     disabled_ink: Option<rune::Color>,
     state: State,
     edits: EditActs,
@@ -543,6 +545,7 @@ impl TextInput {
             read_only: false,
             auto_complete: None,
             active: None,
+            fade_overflow: false,
             disabled_ink: None,
             state: State::Rest,
             edits: EditActs::default(),
@@ -709,6 +712,7 @@ impl TextInput {
             .grow(1.0)
             .shrink()
             .min_w(0.0);
+        let field = if self.fade_overflow { field.truncate_fade() } else { field };
         let mut field = name_field(field, self.label.as_deref(), &self.placeholder, self.description.as_deref(), disabled)
             .invalid(self.invalid)
             .read_only(self.read_only);

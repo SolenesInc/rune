@@ -15,6 +15,7 @@ mod diff_scroll_bar;
 mod disabled;
 mod disabled_ink;
 mod elevation_compat;
+mod field_fade_overflow;
 mod field_menu;
 mod focus_ring;
 mod form_help_wrap;
