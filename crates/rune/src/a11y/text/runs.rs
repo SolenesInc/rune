@@ -670,6 +670,65 @@ pub(super) fn layout_end_byte(layout: TextFlow<'_>, content: &str) -> Option<usi
     (total <= content.len()).then_some(total)
 }
 
+/// The most characters one text run holds: AccessKit indexes a run's characters by `u8`.
+const RUN_CHARS_MAX: usize = u8::MAX as usize;
+
+/// Text an element draws itself (`El::a11y_text`) as runs without geometry: one per line it
+/// draws, cut after each newline and at each of `wraps`, and a line past [`RUN_CHARS_MAX`]
+/// characters as several runs that carry on one another. A word starts at each letter or digit
+/// after anything else.
+pub(super) fn drawn_lines(text: &str, wraps: &[usize]) -> Vec<Line> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out = Vec::new();
+    let mut wraps = wraps.iter().copied().peekable();
+    let (mut start, mut at) = (0, 0);
+    let (mut lengths, mut word_starts) = (Vec::new(), Vec::new());
+    let mut in_word = false;
+    for g in text.graphemes(true) {
+        while wraps.next_if(|&w| w < at).is_some() {}
+        if wraps.next_if(|&w| w == at).is_some() && !lengths.is_empty() {
+            push_drawn_line(start..at, std::mem::take(&mut lengths), std::mem::take(&mut word_starts), &mut out);
+            start = at;
+        }
+        let word = g.chars().next().is_some_and(char::is_alphanumeric);
+        if word && !in_word { word_starts.push(lengths.len()); }
+        in_word = word;
+        lengths.push(g.len().min(255) as u8);
+        at += g.len();
+        if g.ends_with('\n') {
+            push_drawn_line(start..at, std::mem::take(&mut lengths), std::mem::take(&mut word_starts), &mut out);
+            start = at;
+        }
+    }
+    push_drawn_line(start..at, lengths, word_starts, &mut out);
+    out
+}
+
+/// One drawn line as runs of at most [`RUN_CHARS_MAX`] characters; `word_starts` index its
+/// characters.
+fn push_drawn_line(range: std::ops::Range<usize>, lengths: Vec<u8>, word_starts: Vec<usize>, out: &mut Vec<Line>) {
+    let (mut first, mut start) = (0, range.start);
+    loop {
+        let end = (first + RUN_CHARS_MAX).min(lengths.len());
+        let bytes: usize = lengths[first..end].iter().map(|&b| usize::from(b)).sum();
+        let run_end = if end == lengths.len() { range.end } else { start + bytes };
+        out.push(Line {
+            range: start..run_end,
+            text: None,
+            raw_offsets: None,
+            rect: [0.0; 4],
+            lengths: lengths[first..end].to_vec(),
+            positions: Vec::new(),
+            widths: Vec::new(),
+            word_starts: word_starts.iter().filter(|&&w| first <= w && w < end).map(|&w| (w - first) as u8).collect(),
+            rtl: false,
+            continues_line: first > 0,
+        });
+        if end == lengths.len() { return; }
+        (first, start) = (end, run_end);
+    }
+}
+
 /// The line and character index of drawn byte `byte`.
 pub(super) fn position(lines: &[Line], byte: usize) -> Option<(usize, usize)> {
     let last = lines.len().checked_sub(1)?;

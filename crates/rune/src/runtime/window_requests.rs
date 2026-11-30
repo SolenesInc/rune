@@ -145,6 +145,8 @@ pub(crate) struct HostState {
     pub(crate) haptics: crate::haptics::Haptics,
     /// The accessibility tree, while an assistive client listens (`a11y/tree.rs`).
     pub(in crate::runtime) a11y: Option<Box<crate::a11y::tree::A11yTree>>,
+    /// The elements' own texts as last read from the app's state (`El::a11y_text_from`).
+    pub(crate) a11y_own: std::cell::RefCell<crate::a11y::OwnTexts>,
     /// The band of a taller document the window draws (`App::web_document`).
     pub(in crate::runtime) page: Option<web_page::Page>,
     pub(in crate::runtime) wm_state: crate::WindowManagerState,
@@ -248,6 +250,7 @@ impl HostState {
             next_file_dialog: 0,
             announcement: Default::default(),
             haptics: Default::default(),
+            a11y_own: Default::default(),
             a11y: None,
             page: None,
             wm_state: crate::WindowManagerState::default(),

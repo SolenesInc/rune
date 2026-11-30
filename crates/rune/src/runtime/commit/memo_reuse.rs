@@ -378,6 +378,7 @@ fn same_handlers(
         gestures,
         on_drag,
         drag_out,
+        own_text,
         drag_threshold,
         touch_at_once,
         touch_drag_axis,
@@ -445,6 +446,7 @@ fn same_handlers(
         && same_gestures(&a.gestures, gestures)
         && opt_rc_eq(&a.on_drag, on_drag)
         && opt_rc_eq(&a.drag_out, drag_out)
+        && opt_rc_eq(&a.own_text, own_text)
         && a.drag_threshold == *drag_threshold
         && a.touch_at_once == *touch_at_once
         && a.touch_drag_axis == *touch_drag_axis

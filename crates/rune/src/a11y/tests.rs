@@ -1005,3 +1005,126 @@ fn an_element_that_holds_keys_is_the_focus_while_nothing_has_keyboard_focus() {
     rt.frame(0.0);
     assert_eq!(focus(&mut rt), None, "the window itself, once nothing holds keys");
 }
+
+#[test]
+fn an_editor_that_draws_its_own_text_is_a_text_area_with_lines_and_a_caret() {
+    struct Doc { text: String, caret: usize }
+    let mut rt = Runtime::new(Doc { text: "# Plan\nship it\n".into(), caret: 2 }, |s: &Doc, _: &mut Cx<Doc>| {
+        col().child(col().key("editor").role("textbox").label("Note").focusable(true).a11y_text(s.text.as_str(), s.caret, s.caret, Vec::new())
+            .child(text(s.text.lines().next().unwrap_or("")).key("row")))
+    }, (400.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let editor = |rt: &Runtime<Doc>| {
+        let tree = rt.accessibility_tree();
+        let (_, n) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("editor")).expect("the editor is in the tree").clone();
+        let runs: Vec<(accesskit::NodeId, String, usize, Vec<u8>)> = n.children().iter().filter_map(|c| tree.nodes.iter().find(|(id, _)| id == c))
+            .filter(|(_, r)| r.role() == Role::TextRun)
+            .map(|(id, r)| (*id, r.value().unwrap_or("").to_owned(), r.character_lengths().len(), r.word_starts().to_vec())).collect();
+        (n, runs)
+    };
+    let (node, runs) = editor(&rt);
+    assert_eq!(node.role(), Role::MultilineTextInput);
+    assert_eq!(node.label(), Some("Note"));
+    assert_eq!(node.value(), Some("# Plan\nship it\n"));
+    assert_eq!(runs.iter().map(|r| (r.1.as_str(), r.2)).collect::<Vec<_>>(), [("# Plan\n", 7), ("ship it\n", 8), ("", 0)]);
+    assert_eq!(runs[1].3, [0, 5], "words start at each letter after a non-letter");
+    let at = |sel: &accesskit::TextSelection| (sel.focus.node, sel.focus.character_index);
+    assert_eq!(at(node.text_selection().expect("a caret")), (runs[0].0, 2));
+
+    rt.update(|s, _| s.caret = 12);
+    rt.frame(0.0);
+    let (node, runs) = editor(&rt);
+    assert_eq!(at(node.text_selection().unwrap()), (runs[1].0, 5), "the caret moved to the second line");
+
+    rt.update(|s, _| { s.text.push('x'); s.caret = s.text.len(); });
+    rt.frame(0.0);
+    let (node, runs) = editor(&rt);
+    assert_eq!(node.value(), Some("# Plan\nship it\nx"), "typing reaches the value");
+    assert_eq!(at(node.text_selection().unwrap()), (runs[2].0, 1));
+}
+
+/// The line and the word around the caret of the element keyed `key`, as a screen reader's
+/// adapter reads them from the tree.
+fn line_and_word_at_caret<S: 'static>(rt: &Runtime<S>, key: &str) -> (String, String) {
+    let tree = accesskit_consumer::Tree::new(rt.accessibility_tree(), true);
+    let state = tree.state();
+    fn keyed<'a>(n: accesskit_consumer::NodeRef<'a>, key: &str) -> Option<accesskit_consumer::NodeRef<'a>> {
+        if n.author_id() == Some(key) { return Some(n); }
+        n.children().find_map(|c| keyed(c, key))
+    }
+    let node = keyed(state.root(), key).expect("keyed node");
+    let caret = node.text_selection_focus().expect("a caret");
+    let line = node.line_range_from_index(caret.to_line_index()).expect("the caret's line").text();
+    let mut word = node.document_range();
+    word.set_end(caret.forward_to_word_end());
+    word.set_start(caret.backward_to_word_start());
+    (line, word.text().trim_end().to_owned())
+}
+
+#[test]
+fn an_editor_that_draws_its_own_text_reads_each_wrapped_line_as_a_line() {
+    struct Doc { caret: usize }
+    let mut rt = Runtime::new(Doc { caret: 2 }, |s: &Doc, _: &mut Cx<Doc>| {
+        col().child(col().key("editor").role("textbox").label("Note").focusable(true).a11y_text("alpha beta gamma\ndelta", s.caret, s.caret, vec![6, 11]))
+    }, (400.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(line_and_word_at_caret(&rt, "editor").0, "alpha ");
+    rt.update(|s, _| s.caret = 8);
+    rt.frame(0.0);
+    assert_eq!(line_and_word_at_caret(&rt, "editor"), ("beta ".to_owned(), "beta".to_owned()), "the caret's drawn line, not its paragraph");
+    rt.update(|s, _| s.caret = 11);
+    rt.frame(0.0);
+    assert_eq!(line_and_word_at_caret(&rt, "editor").0, "gamma\n", "a caret at a wrap stands at the start of the line after it");
+}
+
+#[test]
+fn a_word_past_a_line_s_255th_character_is_read_as_that_word() {
+    let words: Vec<String> = (0..100).map(|k| format!("w{k:03}")).collect();
+    let line = words.join(" ");
+    let caret = line.find("w070").unwrap() + 2;
+    assert!(caret > 255);
+
+    struct Doc { text: String, caret: usize }
+    let mut rt = Runtime::new(Doc { text: line.clone(), caret }, |s: &Doc, _: &mut Cx<Doc>| {
+        col().child(col().key("editor").role("textbox").label("Note").focusable(true).a11y_text(s.text.as_str(), s.caret, s.caret, Vec::new()))
+    }, (400.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(line_and_word_at_caret(&rt, "editor"), (line, "w070".to_owned()));
+}
+
+#[test]
+fn a_terminal_reads_its_screen_only_while_the_tree_is_read_and_again_when_it_says_it_changed() {
+    struct Term { screen: String, reads: std::cell::Cell<u32> }
+    let mut rt = Runtime::new(Term { screen: "$ ".into(), reads: Default::default() }, |_: &Term, _: &mut Cx<Term>| {
+        col().child(crate::el().key("term").role("terminal").label("Shell").holds_keys(true).size(200.0, 100.0)
+            .a11y_text_from(|s: &Term| {
+                s.reads.set(s.reads.get() + 1);
+                Some(crate::DrawnText { text: s.screen.clone(), anchor: s.screen.len(), focus: s.screen.len(), wraps: Vec::new() })
+            }))
+    }, (400.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.reads.get(), 0, "no client, no screen text");
+
+    rt.a11y_activate("Window");
+    let full = rt.a11y_update().expect("first update after activation");
+    let term = full.nodes.iter().find(|(_, n)| n.author_id() == Some("term")).map(|(_, n)| n.clone()).expect("the terminal is in the tree");
+    assert_eq!(term.role(), Role::Terminal);
+    assert_eq!(term.value(), Some("$ "));
+    assert_eq!(full.nodes.iter().find(|(id, _)| *id == full.focus).and_then(|(_, n)| n.author_id()), Some("term"), "the terminal holds the keys");
+
+    let commits = rt.stats.commits;
+    rt.state.screen.push_str("echo hello\nhello\n$ ");
+    rt.a11y_text_changed();
+    rt.frame(1.0);
+    assert_eq!(rt.stats.commits, commits, "output does not run the view");
+    let update = rt.a11y_update().expect("the screen changed");
+    let term = update.nodes.iter().find(|(_, n)| n.author_id() == Some("term")).map(|(_, n)| n.clone()).expect("the terminal is sent again");
+    assert_eq!(term.value(), Some("$ echo hello\nhello\n$ "));
+    let lines: Vec<&str> = update.nodes.iter().filter(|(_, n)| n.role() == Role::TextRun).filter_map(|(_, n)| n.value()).collect();
+    assert_eq!(lines, ["$ echo hello\n", "hello\n", "$ "]);
+
+    let reads = rt.state.reads.get();
+    rt.frame(2.0);
+    assert!(rt.a11y_update().is_none(), "nothing changed");
+    assert_eq!(rt.state.reads.get(), reads, "an idle frame reads no screen text");
+}

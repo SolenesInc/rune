@@ -41,6 +41,7 @@ mod tests;
 mod tests_support;
 mod text;
 pub(crate) mod tree;
+pub(crate) use text::OwnTexts;
 #[cfg(test)]
 mod tree_tests;
 
@@ -173,12 +174,9 @@ impl AccessibilityLink {
     /// host's turn does. `name` names the root when the runtime has no window title.
     #[inline(always)]
     pub fn service<S: 'static>(&mut self, rt: &mut Runtime<S>, name: &str) -> Option<TreeUpdate> {
-        self.service_core(rt.core_mut(), name)
-    }
-
-    fn service_core(&mut self, rt: &mut crate::runtime::RuntimeCore, name: &str) -> Option<TreeUpdate> {
-        self.receive(rt, name);
-        self.update(rt)
+        self.receive(rt.core_mut(), name);
+        if rt.core().a11y_listening() { rt.a11y_read_own_texts(); }
+        self.update(rt.core_mut())
     }
 
     /// The runtime's tree belonged to an earlier adapter: drop it before this link reads or
@@ -303,15 +301,6 @@ impl Adapter {
     pub(crate) fn bounds(&mut self, outer: [f64; 4], inner: [f64; 4]) {
         #[cfg(all(feature = "accessibility", target_os = "linux"))]
         self.inner.bounds(outer, inner);
-    }
-
-    /// Runs what the adapter heard on `rt`, then sends the tree's changes. Returns whether
-    /// actions were queued, which need a frame. `name` names the root when the runtime has no
-    /// window title.
-    pub(crate) fn service_core(&mut self, rt: &mut crate::runtime::RuntimeCore, name: &str) -> bool {
-        let queued = self.receive_core(rt, name);
-        self.sync_core(rt);
-        queued
     }
 
     /// Runs what the adapter heard on `rt`: activation, deactivation and actions. True when

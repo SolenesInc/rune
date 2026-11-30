@@ -3,7 +3,7 @@
 use crate::cold::Empty;
 use crate::el::{
     A11yActionFn, AnyPressFn, AtBottomFn, Cursor, DragEndFn, DragFn, DragOutFn, DropSpec, LanguagesFn, LayoutFn,
-    LayoutTxFn, ModalSpec, PasteFn, PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, SelectionChangeFn, SelectionCopy,
+    LayoutTxFn, ModalSpec, OwnTextFn, PasteFn, PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, SelectionChangeFn, SelectionCopy,
     VisibleRowsFn, WindowFocusFn,
 };
 
@@ -59,6 +59,8 @@ pub(crate) struct Handlers {
     pub gestures: Option<Box<crate::input::canvas_input::CanvasInput>>,
     pub on_drag: Option<DragFn>,
     pub drag_out: Option<DragOutFn>,
+    /// `El::a11y_text` and `El::a11y_text_from`: the text the element draws itself.
+    pub own_text: Option<OwnTextFn>,
     pub drag_threshold: Option<f32>,
     /// `El::touch_drags_at_once`.
     pub touch_at_once: bool,
@@ -194,6 +196,7 @@ impl Empty for Handlers {
         gestures: None,
         on_drag: None,
         drag_out: None,
+        own_text: None,
         drag_threshold: None,
         touch_at_once: false,
         touch_drag_axis: None,

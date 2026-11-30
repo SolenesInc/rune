@@ -27,16 +27,39 @@ impl<S: 'static> Runtime<S> {
 
     #[cfg(test)]
     #[inline(always)]
-    pub(crate) fn a11y_update(&mut self) -> Option<accesskit::TreeUpdate> { self.core_mut().a11y_update() }
+    pub(crate) fn a11y_update(&mut self) -> Option<accesskit::TreeUpdate> {
+        self.a11y_read_own_texts();
+        self.core_mut().a11y_update()
+    }
 
     #[inline(always)]
-    pub fn accessibility_tree(&self) -> accesskit::TreeUpdate { self.core().accessibility_tree() }
+    pub fn accessibility_tree(&self) -> accesskit::TreeUpdate {
+        self.a11y_read_own_texts();
+        self.core().accessibility_tree()
+    }
 
     #[inline(always)]
-    pub fn accessibility_json(&self) -> serde_json::Value { self.core().accessibility_json() }
+    pub fn accessibility_json(&self) -> serde_json::Value {
+        self.a11y_read_own_texts();
+        self.core().accessibility_json()
+    }
 
     #[inline(always)]
-    pub fn a11y_json(&self) -> String { self.core().a11y_json() }
+    pub fn a11y_json(&self) -> String {
+        self.a11y_read_own_texts();
+        self.core().a11y_json()
+    }
+
+    /// Text an [`crate::El::a11y_text_from`] reads changed without the view running again, as a
+    /// terminal's screen does: the next accessibility update reads it again.
+    #[inline(always)]
+    pub fn a11y_text_changed(&mut self) { self.core_mut().a11y_text_changed(); }
+
+    /// Reads the elements' own texts (`El::a11y_text_from`) from the state, for the tree.
+    pub(crate) fn a11y_read_own_texts(&self) {
+        let (core, app) = self.split();
+        core.a11y_read_own_texts(app.states_ref());
+    }
 
     #[cfg(test)]
     #[inline(always)]

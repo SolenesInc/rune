@@ -69,6 +69,21 @@ pub enum Orientation {
     Vertical,
 }
 
+/// Text an element draws itself ([`El::a11y_text`], [`El::a11y_text_from`]), as an app's own
+/// editor or a terminal does, for assistive technology to read line by line and follow the caret.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DrawnText {
+    /// What it says.
+    pub text: String,
+    /// Where the selection starts, a byte offset into `text`.
+    pub anchor: usize,
+    /// Where the selection ends, a byte offset into `text`: equal to `anchor` for a caret.
+    pub focus: usize,
+    /// The byte offsets where a drawn line wraps without a newline, ascending, so a line is the
+    /// line the reader sees.
+    pub wraps: Vec<usize>,
+}
+
 impl Orientation {
     pub(crate) fn as_aria(self) -> &'static str {
         match self {
@@ -433,6 +448,31 @@ impl El {
     /// report their text and range controls their number without it.
     pub fn a11y_value(mut self, text: impl Into<String>) -> Self {
         self.cold_mut().a11y.more().value = Some(text.into());
+        self
+    }
+    /// Text this element draws itself, as an app's own editor does, for assistive technology to
+    /// read line by line and follow the caret: `anchor` and `focus` are byte offsets into
+    /// `text`, equal for a caret, and `wraps` the ascending byte offsets where a drawn line
+    /// wraps without a newline. A `"textbox"` with it is an editable text area, which a screen
+    /// reader reads the line or word the caret moves to in, and echoes typing into.
+    pub fn a11y_text(self, text: impl Into<String>, anchor: usize, focus: usize, wraps: Vec<usize>) -> Self {
+        let drawn = DrawnText { text: text.into(), anchor, focus, wraps };
+        self.own_text(std::rc::Rc::new(move |_| Some(drawn.clone())))
+    }
+    /// [`Self::a11y_text`] read from the state only while assistive technology reads the tree,
+    /// for text that changes without the view running again, as a terminal's screen does:
+    /// whatever changes it calls [`crate::Runtime::a11y_text_changed`].
+    ///
+    /// ```
+    /// # use rune::{DrawnText, el::el};
+    /// # struct App { screen: String }
+    /// el().role("terminal").a11y_text_from(|s: &App| Some(DrawnText { text: s.screen.clone(), anchor: 0, focus: 0, wraps: Vec::new() }));
+    /// ```
+    pub fn a11y_text_from<S: 'static>(self, f: impl Fn(&S) -> Option<DrawnText> + 'static) -> Self {
+        self.own_text(std::rc::Rc::new(move |s| f(s.cast::<S>().expect("handler registered for a different state type than the app's"))))
+    }
+    fn own_text(mut self, f: crate::el::OwnTextFn) -> Self {
+        self.handlers.own_text = Some(f);
         self
     }
     /// A slider's or progress bar's number, between `min` and `max` (ARIA `aria-valuenow`,

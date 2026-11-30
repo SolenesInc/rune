@@ -3836,6 +3836,7 @@ version = "0.0.1"
 dependencies = [
  "accesskit",
  "accesskit_android",
+ "accesskit_consumer",
  "accesskit_macos",
  "accesskit_unix",
  "accesskit_windows",

@@ -109,13 +109,17 @@ impl OverlayCore {
 
     /// Answers what assistive clients asked of the overlay and sends its tree's changes. An
     /// action draws the frame that runs it.
-    fn a11y_turn(&mut self, rt: &mut RuntimeCore) -> bool {
+    fn a11y_turn(&mut self, app: &mut dyn OverlayApp) -> bool {
         #[cfg(target_os = "windows")]
         let adapter = self.surface.live_mut().and_then(|l| l.a11y.as_mut()).or_else(|| self.cpu.as_mut().and_then(|c| c.a11y.as_mut()));
         #[cfg(not(target_os = "windows"))]
         let adapter = self.surface.live_mut().and_then(|l| l.a11y.as_mut());
         let Some(adapter) = adapter else { return false };
-        let queued = adapter.service_core(rt, self.name);
+        let queued = adapter.receive_core(app.rt_mut(), self.name);
+        if app.rt().a11y_listening() {
+            app.with_driver(&mut |rt, driver| rt.a11y_read_own_texts(driver.states_ref()));
+        }
+        adapter.sync_core(app.rt_mut());
         if queued {
             self.dirty = true;
             self.idle = false;
@@ -658,7 +662,7 @@ impl AnyHost for OverlayHost {
             let more = core.draw(app, Some(_event_loop));
             core.poll_activation_tokens(crate::time::now());
             core.poll_after_hidden(app);
-            return core.a11y_turn(app.rt_mut()) || more;
+            return core.a11y_turn(app) || more;
         }
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if let Some(live) = core.surface.live() && let Some(x11) = &core.x11 && let Some((point, desktop)) = x11.take_pointer(live.scale) {
@@ -699,7 +703,7 @@ impl AnyHost for OverlayHost {
         }
         core.poll_activation_tokens(crate::time::now());
         core.apply_cursor(app.rt());
-        core.a11y_turn(app.rt_mut()) || more
+        core.a11y_turn(app) || more
     }
 
     fn has_live_wayland_layer(&self) -> bool {

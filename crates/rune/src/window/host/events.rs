@@ -391,6 +391,9 @@ impl Host {
     /// Sends the tree's changes at the end of the turn, after its frames.
     pub(in crate::window) fn a11y_turn(&mut self) {
         let Some(adapter) = self.win.as_mut().and_then(|w| w.a11y.as_mut()) else { return };
+        if self.app.rt().a11y_listening() {
+            self.app.with_driver(&mut |rt, app| rt.a11y_read_own_texts(app.states_ref()));
+        }
         adapter.sync_core(self.app.rt_mut());
     }
 

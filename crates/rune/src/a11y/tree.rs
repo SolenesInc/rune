@@ -54,6 +54,7 @@ struct Stamp {
     name: u64,
     tooltip: u64,
     announced: u32,
+    own_texts: u64,
 }
 
 /// An activated tree: what the platform adapter holds, to diff the next update against.
@@ -574,6 +575,7 @@ impl RuntimeCore {
             name: self.host.window_title.current().map_or(0, hash_str),
             tooltip: self.help_tooltip().map_or(0, |(t, r)| mix(hash_str(t), r[0].to_bits() as u64 ^ (r[1].to_bits() as u64) << 32)),
             announced: self.host.announcement.said(),
+            own_texts: self.host.a11y_own.borrow().reads,
         }
     }
 

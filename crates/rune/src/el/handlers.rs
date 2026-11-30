@@ -416,6 +416,7 @@ pub(crate) type PointerMotionFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 2],
 pub(crate) type AnyPressFn = Rc<dyn Fn(crate::states::States<'_>, crate::PointerButton, PointerEvent, &mut Tx)>;
 pub(crate) type DragFn = Rc<dyn Fn(crate::states::States<'_>, &mut Drag, &mut Tx)>;
 pub(crate) type DragOutFn = Rc<dyn Fn(crate::states::StatesRef<'_>) -> Option<crate::DragItem>>;
+pub(crate) type OwnTextFn = Rc<dyn Fn(crate::states::StatesRef<'_>) -> Option<crate::DrawnText>>;
 pub(crate) type DragEndFn = Rc<dyn Fn(crate::states::States<'_>, crate::DragOutcome, &mut Tx)>;
 
 impl El {

@@ -22,6 +22,8 @@ pub(crate) struct RoleCtx {
     pub has_text: bool,
     /// It shows a picture or video (`El::pixels`, `El::video`).
     pub image: bool,
+    /// It draws its own text (`El::a11y_text`, `El::a11y_text_from`).
+    pub drawn_text: bool,
 }
 
 /// How a Rune role string resolves to an AccessKit `Role` given the element's context.
@@ -255,6 +257,7 @@ pub(crate) fn map(role: &str, cx: &RoleCtx) -> Option<Role> {
         AkRole::Button => Some(if cx.default_button { Role::DefaultButton } else { Role::Button }),
         AkRole::Icon => (cx.labelled || cx.keyed).then_some(Role::Image),
         AkRole::Separator => cx.pressable.then_some(Role::Splitter),
+        AkRole::TextBoxWrapper if cx.drawn_text => Some(Role::MultilineTextInput),
         AkRole::TextBoxWrapper => cx.keyed.then_some(Role::Group),
         AkRole::Omit => None,
         AkRole::Group => group(cx),
@@ -501,7 +504,7 @@ mod tests {
 
     fn cx() -> RoleCtx {
         RoleCtx { pressable: false, focusable: false, input: false, multiline: false, secure: false, scrolls: false, modal: false,
-            default_button: false, labelled: false, keyed: false, has_text: false, image: false }
+            default_button: false, labelled: false, keyed: false, has_text: false, image: false, drawn_text: false }
     }
 
     #[test]
@@ -529,6 +532,8 @@ mod tests {
         assert_eq!(map("textbox", &RoleCtx { secure: true, ..field }), Some(Role::PasswordInput));
         assert_eq!(map("combobox", &RoleCtx { secure: true, ..field }), Some(Role::PasswordInput));
         assert_eq!(map("spinbutton", &RoleCtx { secure: true, ..field }), Some(Role::PasswordInput));
+        assert_eq!(map("textbox", &RoleCtx { keyed: true, ..cx() }), Some(Role::Group));
+        assert_eq!(map("textbox", &RoleCtx { keyed: true, drawn_text: true, ..cx() }), Some(Role::MultilineTextInput));
         assert_eq!(focus_role(Role::EditableComboBox), "combobox");
         assert_eq!(focus_role(Role::SpinButton), "spinbutton");
     }

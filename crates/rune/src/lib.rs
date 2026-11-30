@@ -125,6 +125,7 @@ pub use el::CursorImage;
 pub use el::Cycle;
 pub use el::Direction;
 pub use el::Drag;
+pub use el::DrawnText;
 pub use el::DropDescription;
 pub use el::DropDescriptionKind;
 pub use el::DropFeedback;

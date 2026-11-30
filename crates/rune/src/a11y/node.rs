@@ -54,6 +54,7 @@ impl RuntimeCore {
             keyed: n.key.is_some(),
             has_text: text.is_some_and(|t| !super::text::spoken_text(t).trim().is_empty() || t.redacted),
             image: n.vis.pixels.is_some() || n.vis.surface.is_some(),
+            drawn_text: handlers.is_some_and(|h| h.own_text.is_some()),
         };
         // A control the keyboard reaches (or that declares custom accessibility actions) is always
         // in the tree, whatever its role says; an explicit `role("group")` with a role description
@@ -118,6 +119,7 @@ impl RuntimeCore {
             m.controls.as_deref().and_then(|k| self.a11y_related_target(i, k)).map(|j| self.tree.nodes[j].id.0).hash(&mut h);
             m.owns.as_deref().and_then(|k| self.a11y_related_target(i, k)).map(|j| self.tree.nodes[j].id.0).hash(&mut h);
         }
+        self.a11y_own_text(i).as_deref().hash(&mut h);
         n.text_cut(self.env.scale).hash(&mut h);
         let secure = n.is_secure();
         let long_field = self.a11y_uses_long_field(i);
@@ -372,6 +374,7 @@ impl RuntimeCore {
             }
         }
         if let Some(v) = more.and_then(|m| m.value.as_deref()) { node.set_value(v); }
+        if let Some(d) = self.a11y_own_text(i) { node.set_value(d.text.as_str()); }
         if let Some(r) = more.and_then(|m| m.range) {
             node.set_numeric_value(r.value);
             node.set_min_numeric_value(r.min);

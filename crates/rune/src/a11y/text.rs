@@ -11,11 +11,13 @@ use crate::el::{Extract, TextSpec};
 use crate::runtime::{RuntimeCore, caret_index, text_origin};
 use crate::text::TextFlow;
 
+mod drawn;
 mod long_field;
 mod runs;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use drawn::OwnTexts;
 pub(super) use runs::{Line, byte_at, lines};
 
 /// Whether `spec` carries any replaced inline image with an accessible label (`InlineImage::label`).
@@ -54,6 +56,7 @@ impl RuntimeCore {
     /// Node `i`'s text as AccessKit sees it: the lines of a field or selectable text, and the
     /// links and named inline icons of any text, pushed after it as its children.
     pub(super) fn a11y_text_nodes(&self, i: usize, w: &Walk, out: &mut Vec<(AkId, AkNode)>) {
+        if let Some(drawn) = self.a11y_own_text(i) { return self.a11y_drawn_runs(i, &drawn, out); }
         let n = &self.tree.nodes[i];
         if n.is_secure() || n.role == "list-marker" { return; }
         if let Some(g) = n.vis.grid.as_deref() {
@@ -110,7 +113,7 @@ impl RuntimeCore {
             }) else { continue };
             let role = crate::a11y::roles::map(l.role, &crate::a11y::roles::RoleCtx {
                 pressable: true, focusable: true, input: false, multiline: false, secure: false, scrolls: false, modal: false,
-                default_button: false, labelled: true, keyed: true, has_text: true, image: false,
+                default_button: false, labelled: true, keyed: true, has_text: true, image: false, drawn_text: false,
             }).unwrap_or(Role::Link);
             let mut link = AkNode::new(role);
             let words = spoken_slice(spec, l.start, l.end);
