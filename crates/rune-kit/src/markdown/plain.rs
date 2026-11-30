@@ -168,6 +168,19 @@ fn plain_iter(
                         let (c, l) = (*cols, *lists);
                         stack.push(PlainFrame::Blocks { blocks: inner, maps: inner_maps, idx: 0, cols: c, lists: l, lead: here });
                     }
+                    (Block::Details { summary, body, .. }, map_opt) => {
+                        let text = unpadded(&summary.text);
+                        out.push(match here {
+                            Some((marker, before)) => Piece { breaks: [before, 1], text: marker + &text },
+                            None => Piece { breaks: [2, 2], text },
+                        });
+                        let body_maps = match map_opt {
+                            Some(BlockMap::Details { body, .. }) => body.as_slice(),
+                            _ => &[][..],
+                        };
+                        let (c, l) = (*cols, *lists);
+                        stack.push(PlainFrame::Blocks { blocks: body, maps: body_maps, idx: 0, cols: c, lists: l, lead: None });
+                    }
                     (Block::List { start, items }, map_opt) => {
                         let item_maps = match map_opt {
                             Some(BlockMap::List(im)) => im.as_slice(),

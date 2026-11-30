@@ -19,7 +19,7 @@ fn centered(b: &Block) -> bool {
 /// at the top level, it then starts where the measure starts and runs to the column's end, its
 /// lines held to the measure and its pictures and tables running past it.
 fn holds(b: &Block) -> bool {
-    matches!(b, Block::List { .. } | Block::Quote(_) | Block::Alert(..))
+    matches!(b, Block::List { .. } | Block::Quote(_) | Block::Alert(..) | Block::Details { .. })
 }
 
 /// Whether `b`, inside a block that [`holds`] others, runs past the measure to the column's end.

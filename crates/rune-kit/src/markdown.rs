@@ -176,6 +176,9 @@ pub enum Block {
     /// `img { display: block }` sets one: a paragraph around it splits into the text before
     /// and after it. An image inside a link or emphasis stays its alt text in the line.
     Image { src: String, alt: String, title: String },
+    /// A `<details>` block: the text of its `<summary>`, whether its tag says `open`, and the
+    /// Markdown between its `<details>` and `</details>`. See [`Markdown::details`].
+    Details { summary: Inline, open: bool, body: Vec<Block> },
 }
 
 impl Block {
@@ -247,6 +250,12 @@ pub(super) struct CodeWire {
     pub(super) frame: Option<CodeFrameFn>,
     pub(super) wrap: Option<CodeWrapFn>,
     pub(super) wrap_default: bool,
+}
+/// Whether each `<details>` block is open, and what pressing its summary does.
+#[derive(Clone)]
+struct DetailsWire {
+    open: Rc<dyn Fn(usize, bool) -> bool>,
+    press: Rc<dyn Fn(El, usize, bool) -> El>,
 }
 type QuoteWire = Rc<dyn Fn(El, &QuoteFrame<'_>) -> El>;
 type FrontMatterWire = Rc<dyn Fn(El, &str) -> El>;
@@ -372,6 +381,7 @@ pub struct Markdown {
     code_wrap: Option<CodeWrapFn>,
     quote_frame: Option<QuoteWire>,
     front_matter_frame: Option<FrontMatterWire>,
+    details: Option<DetailsWire>,
     link_favicon: Option<link_icon::FaviconWire>,
     emoji: Option<emoji::EmojiWire>,
     images: Option<image::ImageWire>,
@@ -392,7 +402,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -483,6 +493,26 @@ impl Markdown {
             let f = f.clone();
             e.on_press_tx(move |s: &mut S, tx| f(s, &key, item, checked, tx))
         }));
+        self
+    }
+    /// Lets people open and close `<details>` blocks, whose open state the app keeps.
+    /// `open(at, open_tag)` says whether the block whose `<details>` tag starts at source byte
+    /// `at` shows its body (`open_tag`: whether the tag says `open`); a press on its summary
+    /// calls `toggle(state, at, open, tx)` with the state it asks for. Without this call, every
+    /// `<details>` block shows its body and its summary does nothing.
+    pub fn details<S: 'static>(
+        mut self,
+        open: impl Fn(usize, bool) -> bool + 'static,
+        toggle: impl Fn(&mut S, usize, bool, &mut Tx) + 'static,
+    ) -> Self {
+        let toggle = Rc::new(toggle);
+        self.details = Some(DetailsWire {
+            open: Rc::new(open),
+            press: Rc::new(move |e: El, at: usize, open: bool| {
+                let toggle = toggle.clone();
+                e.on_press_tx(move |s: &mut S, tx| toggle(s, at, open, tx))
+            }),
+        });
         self
     }
     /// Keeps GFM task list checkboxes read-only (unfocusable and unpressable), even when an
@@ -750,6 +780,7 @@ impl Markdown {
             && self.code_wrap.is_none()
             && self.quote_frame.is_none()
             && self.front_matter_frame.is_none()
+            && self.details.is_none()
             && self.link_favicon.is_none()
             && self.emoji.is_none()
             && self.images.is_none()
@@ -822,7 +853,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, flow: Cell::default() };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)

@@ -64,7 +64,7 @@ impl Dirs {
                     Block::Table(t) => {
                         map.insert(std::ptr::from_ref(b) as usize, table_dir(t));
                     }
-                    Block::Quote(inner) | Block::Alert(_, inner) => {
+                    Block::Quote(inner) | Block::Alert(_, inner) | Block::Details { body: inner, .. } => {
                         stack.push(DirWork::FinishQuote(b, inner));
                         stack.push(DirWork::Enter(inner));
                     }
@@ -79,7 +79,11 @@ impl Dirs {
                     }
                 },
                 DirWork::FinishQuote(b, inner) => {
-                    let d = inner.iter().find_map(|c| map.get(&(std::ptr::from_ref(c) as usize)).copied().flatten());
+                    let summary = match b {
+                        Block::Details { summary, .. } => inline_dir(summary),
+                        _ => None,
+                    };
+                    let d = summary.or_else(|| inner.iter().find_map(|c| map.get(&(std::ptr::from_ref(c) as usize)).copied().flatten()));
                     map.insert(std::ptr::from_ref(b) as usize, d);
                 }
                 DirWork::FinishList(b, items) => {

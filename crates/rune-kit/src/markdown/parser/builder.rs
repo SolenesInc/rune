@@ -62,6 +62,9 @@ pub(super) enum Container {
     List(Option<u64>, Vec<Vec<Block>>, Vec<Vec<BlockMap>>),
     Item(usize),
     Table(Table, Vec<Inline>, Vec<SpanMap>, Vec<Vec<SpanMap>>, Vec<SpanMap>),
+    /// A `<details>` block: its summary and the summary's map, whether it says `open`, and the
+    /// source byte its tag starts at.
+    Details(Inline, SpanMap, bool, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +95,10 @@ pub(super) struct Builder {
     pub(super) root_start: usize,
     pub(super) cuts: Vec<Cut>,
     pub(super) autolink: bool,
+    /// The HTML block being read: its text, the source byte it starts at, and its map.
+    pub(super) html: Option<(String, usize, SpanMap)>,
+    /// `<details>` blocks opened past the nesting bounds, which read as their parent's body.
+    pub(super) merged_details: usize,
     /// Prose text reads with typographic punctuation and emoji shortcodes ([`Markdown::smart_punctuation`]).
     pub(super) smart: bool,
     pub(super) image_starts: Vec<usize>,
@@ -120,6 +127,8 @@ impl Builder {
             root_start: 0,
             cuts: Vec::new(),
             autolink: how.autolink,
+            html: None,
+            merged_details: 0,
             smart: how.smart,
             image_starts: Vec::new(),
             image_ranges: Vec::new(),
@@ -167,6 +176,7 @@ impl Builder {
                     Container::List(..) => 1,
                     Container::Item(_) => 2,
                     Container::Table(..) => 2,
+                    Container::Details(..) => 2,
                     Container::Root => 0,
                 })
                 .sum();
@@ -320,6 +330,35 @@ impl Builder {
         self.inline.as_ref().is_some_and(|(_, _, open, _)| open.iter().any(|o| o.style == Style::Link))
     }
 
+    /// Opens a `<details>` block whose tag starts at source byte `at`.
+    pub(super) fn open_details(&mut self, open: bool, at: usize) {
+        self.flush_inline();
+        if self.depth() + 2 <= MAX_ELEMENT_DEPTH && self.layout_fits(2) {
+            self.stack.push((Container::Details(Inline::default(), SpanMap::default(), open, at), Vec::new(), Vec::new()));
+        } else {
+            self.merged_details += 1;
+        }
+    }
+
+    /// Sets the innermost open `<details>` block's summary and the summary's map.
+    pub(super) fn summarize(&mut self, summary: String, map: SpanMap) {
+        if self.merged_details == 0
+            && let Some((Container::Details(inl, summary_map, ..), _, _)) = self.stack.last_mut()
+        {
+            inl.text = summary;
+            *summary_map = map;
+        }
+    }
+
+    /// Closes the innermost container if it is a `<details>` block.
+    pub(super) fn close_details(&mut self) {
+        if self.merged_details > 0 {
+            self.merged_details -= 1;
+        } else if let Some((Container::Details(..), _, _)) = self.stack.last() {
+            self.pop_container();
+        }
+    }
+
     /// Closes the innermost container into its parent.
     pub(super) fn pop_container(&mut self) {
         self.flush_inline();
@@ -334,6 +373,7 @@ impl Builder {
             Container::List(start, items, item_maps) => self.push(Block::List { start, items }, BlockMap::List(item_maps)),
             Container::Quote(None) => self.push(Block::Quote(blocks), BlockMap::Quote(maps)),
             Container::Quote(Some(alert)) => self.push(Block::Alert(alert, blocks), BlockMap::Quote(maps)),
+            Container::Details(summary, summary_map, open, at) => self.push(Block::Details { summary, open, body: blocks }, BlockMap::Details { at, summary: summary_map, body: maps }),
             Container::Table(mut t, cells, head, mut rows, cell_maps) => {
                 if !cells.is_empty() {
                     t.rows.push(cells);

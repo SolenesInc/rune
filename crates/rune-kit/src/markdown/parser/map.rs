@@ -62,6 +62,9 @@ pub(in crate::markdown) enum BlockMap {
     List(Vec<Vec<BlockMap>>),
     Quote(Vec<BlockMap>),
     Table { head: Vec<SpanMap>, rows: Vec<Vec<SpanMap>> },
+    /// A `<details>` block: the source byte its `<details>` tag starts at, its summary's map,
+    /// and its body's maps.
+    Details { at: usize, summary: SpanMap, body: Vec<BlockMap> },
     #[default]
     None,
 }
@@ -82,6 +85,13 @@ impl BlockMap {
             }
             BlockMap::Quote(inner) => {
                 for b in inner {
+                    *b = std::mem::take(b).shift_src(offset);
+                }
+            }
+            BlockMap::Details { at, summary, body } => {
+                *at += offset;
+                summary.shift_src(offset);
+                for b in body {
                     *b = std::mem::take(b).shift_src(offset);
                 }
             }

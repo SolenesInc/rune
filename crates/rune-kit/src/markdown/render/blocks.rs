@@ -30,6 +30,12 @@ enum RenderFrame<'a> {
         saved_flow: Flow,
         first_task: usize,
     },
+    Details {
+        summary: &'a Inline,
+        summary_map: Option<&'a SpanMap>,
+        open: bool,
+        at: Option<usize>,
+    },
     List {
         list_block: &'a Block,
         start: Option<u64>,
@@ -56,6 +62,34 @@ impl Renderer {
             None => Flow { ink: q.text.or(outer.ink), inset: outer.inset + q.width + q.pad, italic: outer.italic || q.italic, measure: outer.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..outer },
             Some(_) => Flow { inset: outer.inset + 3.0 + q.pad, measure: outer.measure.map(|m| (m - 3.0 - q.pad).max(0.0)), ..outer },
         }
+    }
+
+    /// A `<details>` block: its summary, which opens and closes it through [`Markdown::details`],
+    /// over its `body` while it is open.
+    fn details_block(&self, summary: &Inline, summary_map: Option<&SpanMap>, open: bool, at: Option<usize>, body: El) -> El {
+        let s = &self.s;
+        let wire = self.details.as_ref().zip(at);
+        let shown = wire.as_ref().is_none_or(|(d, at)| (d.open)(*at, open));
+        let marker = row()
+            .w(16.0)
+            .items_center()
+            .a11y_hidden()
+            .child(icon(if shown { &crate::glyphs::TRIANGLE_DOWN } else { &crate::glyphs::TRIANGLE_RIGHT }, 16.0).key("marker").color(s.muted));
+        let mut head = row()
+            .key("summary")
+            .role("button")
+            .label(unpadded(&summary.text))
+            .expanded(shown)
+            .w_full()
+            .child(marker)
+            .child(self.para(summary, summary_map, s.body, s.text).grow(1.0).shrink());
+        if let Some(measure) = self.flow.get().measure {
+            head = head.max_w(measure);
+        }
+        if let Some((d, at)) = wire {
+            head = (d.press)(head.cursor(Cursor::Pointer), at, !shown);
+        }
+        col().role("group").w_full().child(head).children(shown.then(|| body.mt(8.0)))
     }
 
     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone
@@ -117,6 +151,32 @@ impl Renderer {
                             pre: pb.map(|p| &*p.inner),
                             maps: inner_maps,
                             names: rendered_keys(inner.len(), &[]),
+                            top_level: false,
+                            in_item: false,
+                            open_tail: false,
+                            allow_memo: false,
+                            idx: 0,
+                            prev_mb: 0.0,
+                            after_heading: false,
+                            last_dir: None,
+                            col: col().w_full(),
+                            pending: None,
+                        },
+                    ],
+                    dirs,
+                    quote_plain_cache,
+                )
+            }
+            Block::Details { summary, open, body } => {
+                let (at, summary_map, body_maps) = details_maps(map);
+                self.run_frames(
+                    vec![
+                        RenderFrame::Details { summary, summary_map, open: *open, at },
+                        RenderFrame::Blocks {
+                            blocks: body,
+                            pre: pb.map(|p| &*p.inner),
+                            maps: body_maps,
+                            names: rendered_keys(body.len(), &[]),
                             top_level: false,
                             in_item: false,
                             open_tail: false,
@@ -264,6 +324,14 @@ impl Renderer {
                                 descended = true;
                                 break;
                             }
+                            Block::Details { summary, open, body } => {
+                                *pending = Some((key, top, prose, cap_prose, own, place));
+                                let (at, summary_map, body_maps) = details_maps(map);
+                                stack.push(RenderFrame::Details { summary, summary_map, open: *open, at });
+                                stack.push(RenderFrame::Blocks { blocks: body, pre: pb.map(|p| &*p.inner), maps: body_maps, names: rendered_keys(body.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
+                                descended = true;
+                                break;
+                            }
                             Block::List { start, items } => {
                                 *pending = Some((key, top, prose, cap_prose, own, place));
                                 let item_maps = match map { BlockMap::List(m) => m.as_slice(), _ => &[][..] };
@@ -322,6 +390,11 @@ impl Renderer {
                         }
                         None => quote,
                     });
+                }
+                RenderFrame::Details { .. } => {
+                    let Some(RenderFrame::Details { summary, summary_map, open, at }) = stack.pop() else { unreachable!() };
+                    let body = ret.take().unwrap();
+                    ret = Some(self.details_block(summary, summary_map, open, at, body));
                 }
                 RenderFrame::List { start, items, pre_items, item_maps, saved_flow, indent, space, open_tail, allow_memo, idx, col: list_col, pending_item, .. } => {
                     let n = items.len();
@@ -620,8 +693,17 @@ impl Renderer {
             }
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
             Block::Rule => el().w_full().h(s.line).fill(s.rule),
-            Block::List { .. } | Block::Quote(_) | Block::Alert(..) => unreachable!(),
+            Block::List { .. } | Block::Quote(_) | Block::Alert(..) | Block::Details { .. } => unreachable!(),
         }
+    }
+}
+
+/// A `<details>` block's map: the source byte its tag starts at, its summary's map and its
+/// body's maps.
+fn details_maps(map: &BlockMap) -> (Option<usize>, Option<&SpanMap>, &[BlockMap]) {
+    match map {
+        BlockMap::Details { at, summary, body } => (Some(*at), Some(summary), body.as_slice()),
+        _ => (None, None, &[][..]),
     }
 }
 

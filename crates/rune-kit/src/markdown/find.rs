@@ -214,6 +214,10 @@ fn each_text<'a>(
                 }
             }
             (Block::Quote(inner) | Block::Alert(_, inner), BlockMap::Quote(inner_maps)) => each_text(inner, sources, next_source, inner_maps, f),
+            (Block::Details { summary, body, .. }, BlockMap::Details { summary: summary_map, body: body_maps, .. }) => {
+                f(&summary.text, summary_map);
+                each_text(body, sources, next_source, body_maps, f);
+            }
             (Block::Code(_) | Block::Mermaid(_), _) => {
                 *next_source += 1;
             }

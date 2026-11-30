@@ -4,6 +4,7 @@
 use super::*;
 
 mod builder;
+mod html;
 mod map;
 #[cfg(feature = "math")]
 mod math;
@@ -252,6 +253,10 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                     };
                     b.code = Some((String::new(), fence, SpanMap::default()));
                 }
+                Tag::HtmlBlock => {
+                    b.flush_inline();
+                    b.html = Some((String::new(), range.start, SpanMap::default()));
+                }
                 Tag::MetadataBlock(MetadataBlockKind::YamlStyle) => {
                     b.flush_inline();
                     b.code = Some((String::new(), Fence::FrontMatter, SpanMap::default()));
@@ -357,6 +362,11 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell => b.flush_inline(),
+                TagEnd::HtmlBlock => {
+                    if let Some((html, at, map)) = b.html.take() {
+                        html::block(&mut b, &html, at, &map);
+                    }
+                }
                 TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => {
                     if let Some((text, fence, map)) = b.code.take() {
                         b.push_code(text, fence, map, false);
@@ -510,6 +520,14 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                     b.tasks[*idx] = Some((TaskState::from_checked(checked), range.start));
                 }
             }
+            Event::Html(html) => {
+                if let Some((text, _, map)) = &mut b.html {
+                    if range.len() == html.len() {
+                        map.push(range.clone(), text.len()..text.len() + html.len());
+                    }
+                    text.push_str(&html);
+                }
+            }
             Event::Rule => {
                 b.flush_inline();
                 b.push(Block::Rule, BlockMap::None);
@@ -523,6 +541,9 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
     b.flush_inline();
     if let Some((text, fence, map)) = b.code.take() {
         b.push_code(text, fence, map, true);
+    }
+    if let Some((html, at, map)) = b.html.take() {
+        html::block(&mut b, &html, at, &map);
     }
     // Unwind containers left open by a partial stream.
     while b.stack.len() > 1 {
