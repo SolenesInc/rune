@@ -18,6 +18,7 @@ pub(super) mod prune;
 mod prune_tests;
 pub(super) mod relayout;
 pub(super) mod remount;
+pub(super) mod scroll_room;
 pub(super) mod text_layout;
 pub(super) mod watch;
 pub(super) mod why;

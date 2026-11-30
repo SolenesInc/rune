@@ -29,6 +29,7 @@ use crate::Kit;
 mod bar;
 mod press;
 mod reach;
+mod room;
 mod style;
 mod visibility;
 
@@ -261,6 +262,7 @@ fn build_track(bar: &Rc<Bar>, style: ScrollBarStyle, track_key: &'static str, ta
 }
 
 fn attach(style: ScrollBarStyle, key: &str, outer: El, viewport: El) -> El {
+    let viewport = room::keep_room(viewport, &[style]);
     let overlay = show_overlay(style.track.show);
     let jumps = rune::system_scroller_jumps();
     let key = key.to_owned();
@@ -293,6 +295,7 @@ fn attach(style: ScrollBarStyle, key: &str, outer: El, viewport: El) -> El {
 }
 
 fn attach_xy(vertical: ScrollBarStyle, horizontal: ScrollBarStyle, key: &str, outer: El, viewport: El) -> El {
+    let viewport = room::keep_room(viewport, &[vertical, horizontal]);
     let v_overlay = show_overlay(vertical.track.show);
     let h_overlay = show_overlay(horizontal.track.show);
     let jumps = rune::system_scroller_jumps();

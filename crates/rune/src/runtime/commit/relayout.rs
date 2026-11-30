@@ -346,6 +346,12 @@ impl Measurement<'_> {
         layout_diagnostics::collapsed_scrolls(&taffy, &nodes);
 
         self.place(&taffy, &mut nodes);
+        // Room one axis takes can make the other overflow, which takes its own: twice at most.
+        for _ in 0..2 {
+            if !self.take_scroll_room(&mut taffy, &mut nodes) { break; }
+            compute_layout(&mut taffy, root_id, room, &nodes, text, scale);
+            self.place(&taffy, &mut nodes);
+        }
         let mut above_fit_styles = Vec::new();
         if self.fit_anchored(&mut taffy, &nodes, &mut above_fit_styles) {
             compute_layout(&mut taffy, root_id, room, &nodes, text, scale);

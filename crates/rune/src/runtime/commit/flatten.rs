@@ -353,7 +353,7 @@ fn node_cold_meta_only(meta: ColdMeta) -> NodeCold {
         trace_name: None, trace_namespace: meta.trace_namespace, ride_bottom: None, label: None, live: Vec::new(),
         run_layout: None, tabular_layout: None, live_text_seen: None, live_placeholder: None, looping: None, loop_times: None, frame_motion: None, opacity_motion: None, lead: None,
         transition: None, transition_motion: None, enter_in_instant: false, matched: None, matched_motion: None, above: None, above_boundary: None, resolved_anchor: None, scroll: None, scroll_axes: crate::el::ScrollAxes::Y,
-        scroll_edges: crate::el::ScrollEdges::default(), wheel_scrolls: None, sticky: None, growth: None, glide: None,
+        scroll_edges: crate::el::ScrollEdges::default(), room_taken: meta.room_taken, wheel_scrolls: None, sticky: None, growth: None, glide: None,
         a11y: crate::el::A11y::EMPTY, pixel_aspect: meta.pixel_aspect, aspect_fit: meta.aspect_fit,
         material: None, help: None, help_icons: Vec::new(), help_cut: false, help_side: None, help_delay: None, help_open: false, data: Vec::new(),
         #[cfg(debug_assertions)]
@@ -506,6 +506,7 @@ struct ColdMeta {
     mirror: bool,
     pixel_aspect: Option<f32>,
     aspect_fit: Option<Box<(f32, CompactStyle)>>,
+    room_taken: [bool; 2],
 }
 
 macro_rules! take_field {
@@ -529,7 +530,7 @@ macro_rules! node_cold_from {
             transition: take_field!($mode, $c.transition), transition_motion: take_field!($mode, $c.transition_motion),
             enter_in_instant: $c.enter_in_instant,
             matched, matched_motion: take_field!($mode, $c.matched_motion), above, above_boundary: take_field!($mode, $c.above_boundary), resolved_anchor: None,
-            scroll: $c.scroll, scroll_axes: $c.scroll_axes, scroll_edges: $c.scroll_edges,
+            scroll: $c.scroll, scroll_axes: $c.scroll_axes, scroll_edges: $c.scroll_edges, room_taken: $m.room_taken,
             wheel_scrolls: take_field!($mode, $c.wheel_scrolls),
             sticky: take_field!($mode, $c.sticky), growth: take_field!($mode, $c.growth),
             glide: $c.glide, a11y: take_field!($mode, $c.a11y),
@@ -773,6 +774,9 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
         device::border(style, vis, scale);
     }
     if let Some(metrics) = el.as_el().cold.list_disc { device::disc(el.style_mut(&mut s), metrics, scale); }
+    let room = el.as_el().cold.scroll_edges.room;
+    let room_taken = scroll_room::room_taken_before(t.memo_ctx, id, room);
+    if room_taken != [false; 2] { scroll_room::pad_room(el.style_mut(&mut s), room, room_taken, 1.0); }
     if mirror { crate::el::mirror_visual(el.vis_mut(&mut s)); }
     let hover_within = inherit_hover_within(el.vis(&s), el.as_el().cold.above.as_ref(), parent, t.nodes);
     let pixel_aspect = el.vis(&s).pixels.as_ref()
@@ -850,7 +854,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
     let cold = if E::cold_is_empty(&cold) && trace_namespace.is_none() && pixel_aspect.is_none() && aspect_fit.is_none() {
         crate::cold::Cold::default()
     } else {
-        E::pack_cold(cold, ColdMeta { trace_namespace, mirror, pixel_aspect, aspect_fit })
+        E::pack_cold(cold, ColdMeta { trace_namespace, mirror, pixel_aspect, aspect_fit, room_taken })
     };
     t.nodes.push(Node {
         id, path, key, role, parent, taffy: SlotId(0), text, text_layout: None, elided: None,

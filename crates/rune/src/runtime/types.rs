@@ -61,6 +61,10 @@ pub(crate) struct NodeCold {
     pub(crate) scroll: Option<ScrollSpec>,
     pub(super) scroll_axes: crate::el::ScrollAxes,
     pub(super) scroll_edges: crate::el::ScrollEdges,
+    /// Whether the viewport keeps its `El::scroll_room` at its end edge, for a vertical
+    /// overflow, and at its bottom, for a sideways one: the last layout's decision, which the
+    /// next commit's style starts from.
+    pub(super) room_taken: [bool; 2],
     /// `El::wheel_scrolls`: the viewport a wheel over this node scrolls, in place of what it
     /// starts on.
     pub(super) wheel_scrolls: Option<Box<str>>,
@@ -116,7 +120,8 @@ impl crate::cold::Empty for NodeCold {
         above: None, above_boundary: None, resolved_anchor: None,
         scroll: None,
         scroll_axes: crate::el::ScrollAxes::Y,
-        scroll_edges: crate::el::ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, no_anchor: false },
+        scroll_edges: crate::el::ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, no_anchor: false, room: 0.0 },
+        room_taken: [false; 2],
         wheel_scrolls: None,
         sticky: None,
         growth: None,

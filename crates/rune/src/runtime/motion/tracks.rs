@@ -748,7 +748,8 @@ impl RuntimeCore {
             let n = &self.tree.nodes[c];
             f64::from(n.target[1] - view[1]) + self.stack_extent(c).unwrap_or(f64::from(n.target[3] - n.target[1]))
         }).reduce(f64::max).unwrap_or(0.0);
-        content_h - f64::from(view[3] - view[1])
+        let [_, bottom] = crate::runtime::commit::scroll_room::room_sides(self.tree.nodes[i].scroll_edges.room, self.tree.nodes[i].room_taken);
+        content_h - f64::from(view[3] - view[1] - bottom)
     }
 
     pub(in crate::runtime) fn step_scroll(&mut self, dt: f32) -> bool { self.step_scroll_by(dt, false) }

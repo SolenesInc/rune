@@ -88,6 +88,9 @@ pub(super) struct Track {
     pub(super) gutter: bool,
     /// Along the viewport's bottom edge, for a viewport that scrolls sideways.
     pub(super) x: bool,
+    /// The viewport keeps the strip clear while its content overflows and the bar isn't an
+    /// overlay ([`rune::El::scroll_room`]), and the bar draws there.
+    pub(super) room: bool,
     /// ScrollView and MenuScroll install a pointer handler on the thumb, not the track.
     pub(super) thumb_only: bool,
     /// The pointer anywhere over the area shows an overlay bar, not only near its edge; only
@@ -120,6 +123,7 @@ pub(super) const KIT_TRACK: Track = Track {
     show: ShowMode::System,
     gutter: false,
     x: false,
+    room: false,
     thumb_only: false,
     area_reveals: false,
     targeted: false,
@@ -145,6 +149,7 @@ pub(super) const SCROLL_VIEW_TRACK: Track = Track {
     show: ShowMode::Overlay,
     gutter: false,
     x: false,
+    room: false,
     thumb_only: true,
     area_reveals: true,
     targeted: false,
@@ -172,6 +177,7 @@ pub(super) const NATIVE_TRACK: Track = Track {
     show: ShowMode::Overlay,
     gutter: true,
     x: false,
+    room: false,
     thumb_only: false,
     area_reveals: true,
     targeted: false,

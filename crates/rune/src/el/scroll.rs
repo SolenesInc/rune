@@ -140,6 +140,17 @@ impl El {
         self.cold_mut().scroll_edges.margin = pts.max(0.0);
         self
     }
+    /// On a scroll viewport, while its content overflows along an axis it scrolls, keep `pts`
+    /// clear at the edge across from it, as a browser's classic scroll bar takes its width from
+    /// an `overflow: auto` box: the end edge (the right, or the left right to left) while it
+    /// overflows down, the bottom while it overflows sideways. The content lays out in the rest,
+    /// so a vertical viewport's rows wrap short of the strip, and scrolling to an end shows the
+    /// content's end clear of the other axis's strip. While the content fits, the room goes back
+    /// to it. A scroll bar draws in the room (`rune-kit`'s `ScrollBarStyle::room`).
+    pub fn scroll_room(mut self, pts: f32) -> Self {
+        self.cold_mut().scroll_edges.room = pts.clamp(0.0, 65504.0);
+        self
+    }
     /// On a vertical scroll viewport, keep the row at the top of the view where it is when a
     /// commit changes the content above it (rows inserted, removed, grown or reflowed by a new
     /// width), as CSS `overflow-anchor: auto` does in a browser. The anchor is the first
@@ -410,6 +421,8 @@ pub(crate) struct ScrollEdges {
     /// Excludes this element and its subtree from anchor selection, or disables automatic scroll
     /// anchoring on a scroll viewport or virtual list (`El::no_scroll_anchor`).
     pub(crate) no_anchor: bool,
+    /// Points kept clear across from each axis the content overflows on (`El::scroll_room`).
+    pub(crate) room: f32,
 }
 
 /// The axes a scroll viewport moves on: `El::scroll` (vertical), `El::scroll_x`, `El::scroll_xy`.

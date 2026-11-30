@@ -55,6 +55,7 @@ mod reorder;
 mod rolling_text;
 mod rolling_text_retry;
 mod scroll_bar_fade;
+mod scroll_bar_room;
 mod segmented;
 mod select_indicator;
 mod select_keyboard;
