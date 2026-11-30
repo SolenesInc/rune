@@ -137,7 +137,7 @@ fn soft_breaks_in_every_inline_context_match_hard_breaks_and_default_stays_commo
                 let style = MarkdownStyle::neutral(true);
                 let r = Renderer {
                     s: style, highlights: Vec::new(), reveal: -1.0, streaming: false,
-                    on_link: None, on_link_secondary: None, on_link_hover: None, link_menu: true,
+                    on_link: None, on_highlight: None, on_link_secondary: None, on_link_hover: None, link_menu: true,
                     link_look: None, link_help: None, link_ring: None, code_link: None,
                     on_task: None, tasks_read_only: false, selectable: false, scroll_wide: false,
                     wrap_anywhere: false, hard_breaks: true, tentative: None,

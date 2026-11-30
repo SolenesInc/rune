@@ -326,6 +326,7 @@ pub(super) fn with_renderer<R>(r: &Renderer, f: impl FnOnce() -> R) -> R {
 fn compute_base(r: &Renderer) -> (u64, u64) {
     let Renderer {
         s, highlights, reveal, streaming, tasks_read_only, selectable, scroll_wide, wrap_anywhere, hard_breaks, on_link, on_link_secondary, on_link_hover, link_menu,
+        on_highlight: _,
         link_look: _, link_help: _, link_ring: _, link_favicon: _, emoji: _, code_link: _,
         highlighter: _, sources: _, next_source: _, next_diff: _, tasks: _, next_task: _, on_task: _,
         #[cfg(feature = "mermaid")]
@@ -428,6 +429,12 @@ impl Renderer {
             || (!self.on_link.as_ref().is_some_and(|w| w.1.is_none())
                 && !self.on_link_secondary.as_ref().is_some_and(|w| w.1.is_none())
                 && !self.on_link_hover.as_ref().is_some_and(|w| w.1.is_none()))
+    }
+
+    /// Whether highlights are buttons ([`Markdown::on_highlight`]), whose presses a memoised text
+    /// would keep from the build it was made in.
+    fn presses_highlights(&self) -> bool {
+        self.on_highlight.is_some() && !self.highlights.is_empty()
     }
 
     fn can_memo_flags(&self, flags: u16) -> bool {
@@ -543,7 +550,7 @@ impl Renderer {
         &self, b: &Block, pre: Option<&PreBlock>, map: &BlockMap, key: &str, top: f32,
         dir: Option<rune::Direction>, cap_prose: bool, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
     ) -> Option<(u64, u64)> {
-        if matches!(b, Block::FrontMatter(_)) && self.front_matter_frame.is_some() { return None; }
+        if self.presses_highlights() || (matches!(b, Block::FrontMatter(_)) && self.front_matter_frame.is_some()) { return None; }
         let srcs = self.sources.get(src_at..src_at + src_n)?;
         if srcs.iter().any(|s| s.open) { return None; }
         let tasks = self.tasks.get(task_at..task_at + task_n)?;
@@ -577,6 +584,7 @@ impl Renderer {
         &self, item: &[Block], pre: Option<&PreItem>, imap: &[BlockMap],
         (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
     ) -> Option<(u64, u64)> {
+        if self.presses_highlights() { return None; }
         let srcs = self.sources.get(src_at..src_at + src_n)?;
         if srcs.iter().any(|s| s.open) { return None; }
         let tasks = self.tasks.get(task_at..task_at + task_n)?;
@@ -615,7 +623,7 @@ impl Renderer {
     }
 
     pub(super) fn settled_code_card_digest(&self, code: &str, source: Option<&Source>, map: Option<&SpanMap>, wrapped: bool) -> Option<(u64, u64)> {
-        if !self.highlighter.is_builtin() || source.is_some_and(|s| s.open) { return None; }
+        if self.presses_highlights() || !self.highlighter.is_builtin() || source.is_some_and(|s| s.open) { return None; }
         let mut h = PairHasher::new();
         (3u8, self.base_hash(), wrapped, code).hash(&mut h);
         match source {
@@ -627,7 +635,7 @@ impl Renderer {
     }
 
     pub(super) fn settled_diff_card_digest(&self, src: &str, open: bool, map: Option<&SpanMap>) -> Option<(u64, u64)> {
-        if open { return None; }
+        if open || self.presses_highlights() { return None; }
         let mut h = PairHasher::new();
         (6u8, self.base_hash(), src).hash(&mut h);
         if !self.highlights.is_empty() && let Some(m) = map { hash_span_map(m, &mut h); }
@@ -647,6 +655,7 @@ impl Renderer {
         table_dir: Option<rune::Direction>, natural: &[f32], min: &[f32], widths: Option<&[f32]>,
         font: TextStyle, color: Color, pad: [f32; 2], cell_role: &'static str, key: &str, extra: u64,
     ) -> Option<(u64, u64)> {
+        if self.presses_highlights() { return None; }
         let mut h = PairHasher::new();
         (4u8, self.base_hash(), cell_role, key, extra, font, color, pad.map(f32::to_bits), table_dir).hash(&mut h);
         match pre.filter(|p| self.emoji.is_none() && (self.code_link.is_none() || p.flags & HAS_INLINE_CODE == 0)) {

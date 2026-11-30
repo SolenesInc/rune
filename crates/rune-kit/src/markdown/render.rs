@@ -18,6 +18,8 @@ pub(super) struct Renderer {
     pub(super) reveal: f32,
     pub(super) streaming: bool,
     pub(super) on_link: Option<LinkWire>,
+    /// `Markdown::on_highlight`.
+    pub(super) on_highlight: Option<LinkWire>,
     pub(super) on_link_secondary: Option<LinkWire>,
     pub(super) on_link_hover: Option<LinkWire>,
     pub(super) link_menu: bool,

@@ -12,6 +12,34 @@ fn fn_tag<F: 'static>(_: &F) -> Option<std::any::TypeId> {
     (std::mem::size_of::<F>() == 0).then(std::any::TypeId::of::<F>)
 }
 
+/// The link id a pressable highlight carries, ahead of its key: no destination starts with NUL.
+pub(super) const HIGHLIGHT_PRESS: &str = "\0highlight:";
+
+type Press<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+
+/// What a press on a link and on a highlight run, kept together so a text holding both can
+/// hand its one link handler each press.
+pub(super) struct Presses<S> {
+    link: Option<(Press<S>, Option<std::any::TypeId>)>,
+    highlight: Option<Press<S>>,
+}
+
+impl<S> Clone for Presses<S> {
+    fn clone(&self) -> Self {
+        Presses { link: self.link.clone(), highlight: self.highlight.clone() }
+    }
+}
+
+impl<S: 'static> Presses<S> {
+    fn press(&self, s: &mut S, id: &str, tx: &mut Tx) {
+        match (id.strip_prefix(HIGHLIGHT_PRESS), &self.highlight, &self.link) {
+            (Some(key), Some(f), _) => f(s, key, tx),
+            (None, _, Some((f, _))) => f(s, id, tx),
+            _ => {}
+        }
+    }
+}
+
 impl Markdown {
     /// Called with a link's destination when it is clicked, or pressed with Enter or Space
     /// while focused. With a handler, links show a hand and a solid underline under the
@@ -26,15 +54,38 @@ impl Markdown {
     /// handler (the later call wins).
     pub fn on_link_tx<S: 'static>(mut self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self {
         let tag = fn_tag(&f);
-        let f = Rc::new(f);
-        self.on_link = Some((
-            Rc::new(move |e: El| {
-                let f = f.clone();
-                e.on_link(move |s: &mut S, url, tx| f(s, url, tx))
-            }),
-            tag,
-        ));
+        self.presses::<S>().link = Some((Rc::new(f), tag));
+        self.wire_presses::<S>();
         self
+    }
+    /// Called with a highlight's key ([`Highlight::key`], else [`Markdown::highlight_key`])
+    /// when it is clicked, or pressed with Enter or Space while focused: each highlight
+    /// ([`Self::highlights`]) becomes a button over its glyphs, a Tab stop with a hand under the
+    /// pointer, beside the links inside it. For notes on a passage that open where it is marked.
+    pub fn on_highlight<S: 'static>(mut self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self {
+        self.presses::<S>().highlight = Some(Rc::new(f));
+        self.wire_presses::<S>();
+        self
+    }
+
+    fn presses<S: 'static>(&mut self) -> &mut Presses<S> {
+        if !self.presses.as_ref().is_some_and(|p| p.is::<Presses<S>>()) {
+            self.presses = Some(Box::new(Presses::<S> { link: None, highlight: None }));
+        }
+        self.presses.as_mut().and_then(|p| p.downcast_mut()).expect("presses of this state")
+    }
+
+    fn wire_presses<S: 'static>(&mut self) {
+        let presses = self.presses::<S>().clone();
+        let wire = |presses: Presses<S>| -> Rc<dyn Fn(El) -> El> {
+            Rc::new(move |e: El| {
+                let presses = presses.clone();
+                e.on_link(move |s: &mut S, id, tx| presses.press(s, id, tx))
+            })
+        };
+        let link_tag = presses.link.as_ref().and_then(|(_, tag)| *tag).filter(|_| presses.highlight.is_none());
+        self.on_link = presses.link.is_some().then(|| (wire(presses.clone()), link_tag));
+        self.on_highlight = presses.highlight.is_some().then(|| (wire(presses), None));
     }
     /// Whether right-clicking (or pressing the context-menu key on) a Markdown link with a real
     /// address (`http:`, `https:`, `mailto:`) opens Rune's default Open Link / Copy Link

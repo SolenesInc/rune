@@ -576,3 +576,56 @@ code text
         assert_eq!(Markdown::enclosing_details(src, hits[0][0].start), expected, "{query}");
     }
 }
+
+#[derive(Default)]
+struct Pressed { heard: Vec<String> }
+
+const PRESSED: &str = "Mark this [link](https://x.dev) passage.\n\n```\nlet mark = 1;\n```\n";
+
+fn pressed_view(_: &Pressed, _: &mut Cx<Pressed>) -> El {
+    let this = PRESSED.find("this").unwrap()..PRESSED.find(" passage").unwrap() + 8;
+    let mark = PRESSED.find("mark =").unwrap()..PRESSED.find("mark =").unwrap() + 4;
+    col().w_full().child(Markdown::new(PRESSED).selectable(true)
+        .highlights([(this, Highlight::new().key("n1")), (mark, Highlight::new().key("n2"))])
+        .on_link(|s: &mut Pressed, url| s.heard.push(url.to_owned()))
+        .on_highlight(|s: &mut Pressed, key, _| s.heard.push(key.to_owned()))
+        .build(&Kit::neutral(true)))
+}
+
+/// Centres of the glyphs drawn inside the element whose path ends `end`, in reading order.
+fn glyphs_in(rt: &Runtime<Pressed>, end: &str) -> Vec<(f32, f32)> {
+    let e = rt.elements().into_iter().find(|e| e.path.ends_with(end)).unwrap_or_else(|| panic!("{end}"));
+    let mut out: Vec<(f32, f32)> = rt.instances.iter()
+        .filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+        .map(|i| (i.rect[0] + i.rect[2] / 2.0, i.rect[1] + i.rect[3] / 2.0))
+        .filter(|&(x, y)| x >= e.rect[0] && x <= e.rect[0] + e.rect[2] && y >= e.rect[1] && y <= e.rect[1] + e.rect[3])
+        .collect();
+    out.sort_by(|a, b| ((a.1 / 10.0).round(), a.0).partial_cmp(&((b.1 / 10.0).round(), b.0)).unwrap());
+    out
+}
+
+fn click(rt: &mut Runtime<Pressed>, (x, y): (f32, f32)) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(2.0 / 60.0);
+}
+
+#[test]
+fn a_highlight_is_a_button_over_its_glyphs_beside_the_links_inside_it() {
+    let mut rt = Runtime::new(Pressed::default(), pressed_view, (480.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let para = glyphs_in(&rt, "b0");
+    // "Mark" is glyphs 0..4, "this" 4..8, "link" 8..12, "passage." 12..20.
+    click(&mut rt, para[1]);
+    assert!(rt.state.heard.is_empty(), "outside the mark nothing is pressed");
+    click(&mut rt, para[5]);
+    click(&mut rt, para[9]);
+    click(&mut rt, para[14]);
+    let code = glyphs_in(&rt, "b1");
+    // "let" is glyphs 0..3, "mark" 3..7.
+    click(&mut rt, code[4]);
+    assert_eq!(rt.state.heard, ["n1", "https://x.dev", "n1", "n2"], "the link inside the mark opens as a link");
+    assert!(names(&rt, "button").iter().any(|n| n == "this "), "a mark is a button named by its words: {:?}", names(&rt, "button"));
+}

@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 
 use super::super::*;
+use super::inline::press_link;
 use super::{Renderer, hash_of};
 
 type AsciiMetrics = Option<([f32; 95], f32, bool)>;
@@ -257,14 +258,36 @@ const PLAIN_TEXT: [&str; 4] = ["text", "txt", "plain", "plaintext"];
 /// tabs in a monospace `style` to four-column stops itself; in any other family it draws a tab
 /// as one space, so each tab is padded with uncopied spaces to the next stop: lines line up and a
 /// copy still gets the tab.
-fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, strikes: Vec<Range<usize>>, style: TextStyle) -> El {
-    let struck = |el: El, shift: &dyn Fn(u32) -> u32| el.strikes(strikes.iter().map(|r| (shift(r.start as u32) as usize, shift(r.end as u32) as usize, None)));
+fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, strikes: Vec<Range<usize>>, presses: Vec<(Range<usize>, String)>, style: TextStyle) -> El {
+    let (shown, tabs) = tabs_padded(code, style);
+    let shift = |b: u32| shift_past(&tabs, b as usize) as u32;
+    let marked = |el: El| {
+        let el = el.strikes(strikes.iter().map(|r| (shift(r.start as u32) as usize, shift(r.end as u32) as usize, None)));
+        presses.iter().fold(el, |el, (r, id)| el.link(press_link(shift(r.start as u32) as usize..shift(r.end as u32) as usize, id)))
+    };
+    if tabs.is_empty() {
+        return marked(rich(shown, spans).text_highlights(highlights));
+    }
+    for sp in &mut spans {
+        (sp.start, sp.end) = (shift(sp.start), shift(sp.end));
+    }
+    for hl in &mut highlights {
+        let r = hl.range();
+        *hl = hl.clone().with_range(shift(r.start as u32) as usize..shift(r.end as u32) as usize);
+    }
+    let shown = marked(rich(shown, spans).text_highlights(highlights));
+    tabs.iter().fold(shown, |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))
+}
+
+/// (source byte, shown byte, pad, padding so far including this tab's) for each padded tab.
+type Tabs = Vec<(usize, usize, usize, usize)>;
+
+fn tabs_padded(code: &str, style: TextStyle) -> (String, Tabs) {
+    let mut tabs: Tabs = Vec::new();
     if !code.contains('\t') || matches!(style.family, Family::Mono | Family::SystemMono) {
-        return struck(rich(code.to_owned(), spans).text_highlights(highlights), &|b| b);
+        return (code.to_owned(), tabs);
     }
     let mut shown = String::with_capacity(code.len() + code.len() / 8);
-    // (source byte, shown byte, pad, padding so far including this tab's)
-    let mut tabs: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut col = 0;
     for (i, c) in code.char_indices() {
         if c == '\t' {
@@ -279,19 +302,14 @@ fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, 
         col = if c == '\n' { 0 } else { col + 1 };
         shown.push(c);
     }
-    let shift = |b: u32| match tabs.partition_point(|t| (t.0 as u32) < b) {
+    (shown, tabs)
+}
+
+fn shift_past(tabs: &Tabs, b: usize) -> usize {
+    match tabs.partition_point(|t| t.0 < b) {
         0 => b,
-        n => b + tabs[n - 1].3 as u32,
-    };
-    for sp in &mut spans {
-        (sp.start, sp.end) = (shift(sp.start), shift(sp.end));
+        n => b + tabs[n - 1].3,
     }
-    for hl in &mut highlights {
-        let r = hl.range();
-        *hl = hl.clone().with_range(shift(r.start as u32) as usize..shift(r.end as u32) as usize);
-    }
-    let shown = struck(rich(shown, spans).text_highlights(highlights), &shift);
-    tabs.iter().fold(shown, |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))
 }
 
 impl Renderer {
@@ -308,7 +326,9 @@ impl Renderer {
 
     pub(in crate::markdown) fn code(&self, code: &str, source: Option<&Source>, map: Option<&SpanMap>, wrapped: bool) -> El {
         let s = &self.s;
-        let highlights = self.text_highlights_for(code, map);
+        let marks = self.marks_for(code, map);
+        let (highlights, presses) = (self.text_highlights(&marks), self.presses(&marks, &[]));
+        let any = !presses.is_empty();
         let shell = s.shell.filter(|_| source.and_then(|src| src.lang.as_deref()).is_some_and(|l| SHELLS.iter().any(|sh| l.eq_ignore_ascii_case(sh))));
         let plain = source.and_then(|src| src.lang.as_deref()).is_none_or(|l| PLAIN_TEXT.iter().any(|p| l.eq_ignore_ascii_case(p)));
         let (fill, border, ink) = match shell {
@@ -317,7 +337,7 @@ impl Renderer {
             None => (s.code_block_fill, s.code_block_border, s.code_text.unwrap_or(s.text)),
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
-        let body = tabbed(code, spans, highlights, self.strikes_for(code, map), s.code_block).font(s.code_block).color(ink).by_line();
+        let body = self.wire_presses(tabbed(code, spans, highlights, self.strikes_for(code, map), presses, s.code_block).font(s.code_block).color(ink).by_line(), any);
         // Under `scroll_wide`, unwrapped code sits inside `scroll_x()` with unconstrained width
         // (`max_width = None`), so `wrap_anywhere().wrap_greedy()` has zero effect while unwrapped
         // and keeps `shape_key`/`style_key` identical across wrap toggles so already-shaped lines
@@ -374,22 +394,22 @@ impl Renderer {
     /// One row per line, so added and removed lines are tinted edge to edge.
     pub(in crate::markdown) fn diff(&self, src: &str, map: Option<&SpanMap>) -> El {
         let s = &self.s;
-        let all_hl = self.text_highlights_for(src, map);
+        let all_marks = self.marks_for(src, map);
         let all_strikes = self.strikes_for(src, map);
         let mut c = col().role("code").dir(rune::Direction::Ltr).w_full().py(s.code_block_pad[1]).radius(s.code_block_radius).fill(s.code_block_fill).border(s.line, s.code_block_border).border_layout();
         let mut line_start = 0usize;
         let last = src.split('\n').count() - 1;
         for (n, line) in src.split('\n').enumerate() {
             let line_end = line_start + line.len();
-            let line_hl: Vec<TextHighlight> = all_hl
+            let marks: Vec<(Range<usize>, usize)> = all_marks
                 .iter()
-                .filter_map(|h| {
-                    let r = h.range();
-                    let a = r.start.max(line_start);
-                    let b = r.end.min(line_end);
-                    (a < b).then(|| h.clone().with_range((a - line_start)..(b - line_start)))
+                .filter_map(|(r, idx)| {
+                    let (a, b) = (r.start.max(line_start), r.end.min(line_end));
+                    (a < b).then(|| ((a - line_start)..(b - line_start), *idx))
                 })
                 .collect();
+            let (line_hl, presses) = (self.text_highlights(&marks), self.presses(&marks, &[]));
+            let any = !presses.is_empty();
             let line_strikes: Vec<Range<usize>> = all_strikes
                 .iter()
                 .filter_map(|r| {
@@ -407,7 +427,7 @@ impl Renderer {
                 _ => (None, s.text),
             };
             let shown = if line.is_empty() { " " } else { line };
-            let mut line_text = tabbed(shown, Vec::new(), line_hl, line_strikes, s.code_block).font(s.code_block).color(color).wrap();
+            let mut line_text = self.wire_presses(tabbed(shown, Vec::new(), line_hl, line_strikes, presses, s.code_block).font(s.code_block).color(color).wrap(), any);
             if self.wrap_anywhere {
                 line_text = line_text.wrap_anywhere();
             }
@@ -474,7 +494,7 @@ impl Renderer {
             .label(label.clone())
             .w_full()
             .child(self.with_reveal(text(label)).font(s.code_block).color(s.muted).w_full().a11y_hidden());
-        let all_hl = self.text_highlights_for(&inl.text, Some(map));
+        let all_hl = self.text_highlights(&self.marks_for(&inl.text, Some(map)));
         let ink = flow.ink.unwrap_or(s.text);
         let mut card = col()
             .key("deep-tail")
@@ -523,7 +543,7 @@ impl Renderer {
                 })
                 .collect();
             let is_last = end >= full.len();
-            let mut chunk_text = tabbed(slice, Vec::new(), chunk_hl, Vec::new(), s.code_block).font(s.code_block).color(ink).wrap();
+            let mut chunk_text = tabbed(slice, Vec::new(), chunk_hl, Vec::new(), Vec::new(), s.code_block).font(s.code_block).color(ink).wrap();
             if self.wrap_anywhere {
                 chunk_text = chunk_text.wrap_anywhere();
             }

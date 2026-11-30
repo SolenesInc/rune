@@ -157,15 +157,34 @@ impl Renderer {
         th
     }
 
-    pub(super) fn text_highlights_for(&self, text: &str, map: Option<&SpanMap>) -> Vec<TextHighlight> {
+    /// The highlights over `text` (mapped from source by `map`): each text range with its
+    /// highlight's index.
+    pub(super) fn marks_for(&self, text: &str, map: Option<&SpanMap>) -> Vec<(Range<usize>, usize)> {
         let Some(map) = map.filter(|_| !self.highlights.is_empty()) else { return Vec::new() };
-        let mut out = Vec::new();
-        for (idx, (src_ranges, hl)) in self.highlights.iter().enumerate() {
-            for r in map.map_ranges(src_ranges, text) {
-                out.push(self.make_text_highlight(idx, r, hl));
-            }
+        self.highlights.iter().enumerate().flat_map(|(idx, (src_ranges, _))| map.map_ranges(src_ranges, text).into_iter().map(move |r| (r, idx))).collect()
+    }
+
+    pub(super) fn text_highlights(&self, marks: &[(Range<usize>, usize)]) -> Vec<TextHighlight> {
+        marks.iter().map(|(r, idx)| self.make_text_highlight(*idx, r.clone(), &self.highlights[*idx].1)).collect()
+    }
+
+    /// The buttons [`Markdown::on_highlight`] makes of `marks`, around `links`: each range with
+    /// its link id. None without a handler.
+    pub(super) fn presses(&self, marks: &[(Range<usize>, usize)], links: &[Range<usize>]) -> Vec<(Range<usize>, String)> {
+        if self.on_highlight.is_none() { return Vec::new() }
+        marks.iter().flat_map(|(r, idx)| {
+            let key = self.highlights[*idx].1.key.clone().unwrap_or_else(|| Markdown::highlight_key(*idx));
+            let id = format!("{HIGHLIGHT_PRESS}{key}");
+            outside(r.clone(), links).into_iter().map(move |piece| (piece, id.clone()))
+        }).collect()
+    }
+
+    /// `e` hearing its highlights' presses, when it holds any.
+    pub(super) fn wire_presses(&self, e: El, any: bool) -> El {
+        match &self.on_highlight {
+            Some(wire) if any => (wire.0)(e),
+            _ => e,
         }
-        out
     }
 
     /// The byte ranges of `text` whose highlights strike their words through
@@ -188,8 +207,17 @@ impl Renderer {
                 e = e.strike(a, b, None);
             }
         }
-        e = e.text_highlights(self.text_highlights_for(&inl.text, map)).strikes(self.strikes_for(&inl.text, map).into_iter().map(|r| (r.start, r.end, None)));
-        let e = self.select(self.wire_link(self.link_icons(e, inl), inl));
+        let marks = self.marks_for(&inl.text, map);
+        e = e.text_highlights(self.text_highlights(&marks)).strikes(self.strikes_for(&inl.text, map).into_iter().map(|r| (r.start, r.end, None)));
+        let e = self.wire_link(self.link_icons(e, inl), inl);
+        let links: Vec<Range<usize>> = if self.on_link.is_some() || self.on_link_secondary.is_some() || self.on_link_hover.is_some() {
+            self.with_code_links(inl).links.iter().map(|(a, b, _)| *a..*b).collect()
+        } else {
+            Vec::new()
+        };
+        let presses = self.presses(&marks, &links);
+        let any = !presses.is_empty();
+        let e = self.select(self.wire_presses(presses.iter().fold(e, |e, (r, id)| e.link(press_link(r.clone(), id))), any));
         if !self.selectable { return e; }
         inl.spans.iter().filter(|s| matches!(s.2, Style::CodePad)).fold(e, |e, s| e.uncopied(s.0..s.1))
     }
@@ -247,4 +275,18 @@ impl Renderer {
         };
         self.select_inline(e, inl, map)
     }
+}
+
+/// A highlight's button over `range`, a [`Markdown::on_highlight`] press as link `id`.
+pub(super) fn press_link(range: Range<usize>, id: &str) -> Link {
+    Link::new(range, id).role("button").hover(LinkPaint::new())
+}
+
+/// `range` less the parts `links` cover, in order.
+fn outside(range: Range<usize>, links: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = vec![range];
+    for l in links {
+        out = out.into_iter().flat_map(|r| [r.start..r.end.min(l.start), r.start.max(l.end)..r.end]).filter(|r| r.start < r.end).collect();
+    }
+    out
 }
