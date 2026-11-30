@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod grow_from;
 mod place;
 mod pointer;
 mod spacing;

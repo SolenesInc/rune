@@ -35,6 +35,7 @@ mod fly_text_extent;
 mod fly_text_scoped;
 mod font_families;
 mod font_swap;
+mod grow_from;
 mod growth_whole;
 mod headless_place;
 mod headless_screen_layout;
