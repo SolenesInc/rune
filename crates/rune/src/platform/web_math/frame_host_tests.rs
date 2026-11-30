@@ -202,7 +202,7 @@ impl FrameHost for MockWebHost {
             && !self.compositor_draws_own
             && self.renderer_srgb == self.rt.srgb_blend()
             && self.last_presented.as_ref().is_some_and(|p| {
-                p.unchanged_core(self.rt.core(), &self.config, info.animating, None)
+                p.unchanged_core(self.rt.core(), &self.config, info.animating, None, false)
             })
     }
 
@@ -345,7 +345,6 @@ impl FrameHost for MockWebHost {
                     &mut self.last_presented,
                     rt,
                     &self.config,
-                    self.compositor_draws_own,
                 );
             } else {
                 self.last_presented = None;

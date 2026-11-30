@@ -243,7 +243,7 @@ impl FrameHost for OverlayFrame<'_> {
         };
         #[cfg(not(target_os = "macos"))]
         let next_tick = None;
-        presented.unchanged_core(self.app.rt(), &live.config, info.animating, next_tick)
+        presented.unchanged_core(self.app.rt(), &live.config, info.animating, next_tick, false)
     }
 
     fn on_unchanged(&mut self, _info: &StepInfo) {
@@ -630,7 +630,7 @@ impl FrameHost for OverlayFrame<'_> {
         let surfaces_pending = self.core.renderer.as_ref().is_some_and(crate::render::Renderer::surfaces_pending);
         let rt = self.app.rt();
         self.core.quiet.presented_frame(!self.prewarm && self.core.idle && !self.app.has_compositor() && !surfaces_pending, |slot| {
-            crate::window::Presented::record_core(slot, rt, &live.config, false);
+            crate::window::Presented::record_core(slot, rt, &live.config);
         });
         if !self.prewarm { self.core.backoff.step(crate::window::BackoffEvent::Presented); }
         // The display link wakes this overlay, never ControlFlow::Poll. Without one (it can't

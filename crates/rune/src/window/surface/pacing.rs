@@ -176,8 +176,8 @@ pub(crate) const TIMER_FRAME_STALL: Duration = OCCLUDED_RETRY;
 /// (`new_events` asks again, no frame arrives, and `wake_deadline` returns the past timer), so
 /// after `TIMER_FRAME_STALL` the timer runs covered instead and the next ask starts over.
 ///
-/// Only a timer asking lets the frame draw what is already on screen instead of taking a
-/// drawable; a window event, or any wake but the display tick, says otherwise. That outlives the
+/// Only a timer or a key asking lets the frame draw what is already on screen instead of taking
+/// a drawable; any other window event, or any wake but the display tick, says otherwise. That outlives the
 /// frame being drawn: a draw that returns before its decision leaves the frame for a later one
 /// ([`TimerFrame::QuietLatched`]).
 #[cfg(not(target_arch = "wasm32"))]
@@ -209,6 +209,8 @@ enum TimerFrameEvent {
     Drawn,
     /// Something other than a timer asked for a frame.
     NoLongerQuiet,
+    /// A key asked for a frame: its handlers run in it, and may change nothing on screen.
+    AskedByKey,
     /// The frame reaches its draw decision.
     Decide,
 }
@@ -225,7 +227,7 @@ enum TimerFrameEffect {
 #[cfg(not(target_arch = "wasm32"))]
 fn step_timer_frame(state: &mut TimerFrame, event: TimerFrameEvent) -> Effects<TimerFrameEffect> {
     use TimerFrame::{Idle, Owed, QuietLatched, QuietPending};
-    use TimerFrameEvent::{AskedQuiet, Decide, Drawn, NoLongerQuiet, StalledAgain};
+    use TimerFrameEvent::{AskedByKey, AskedQuiet, Decide, Drawn, NoLongerQuiet, StalledAgain};
     let (next, effects) = match (*state, event) {
         (Idle | QuietLatched, AskedQuiet(now)) => (QuietPending { asked: now }, Effects::none()),
         (QuietPending { asked } | Owed { asked }, AskedQuiet(_)) => (QuietPending { asked }, Effects::none()),
@@ -235,6 +237,8 @@ fn step_timer_frame(state: &mut TimerFrame, event: TimerFrameEvent) -> Effects<T
         (QuietPending { .. } | QuietLatched, Drawn) => (QuietLatched, Effects::none()),
         (Idle | QuietLatched, NoLongerQuiet) => (Idle, Effects::none()),
         (QuietPending { asked } | Owed { asked }, NoLongerQuiet) => (Owed { asked }, Effects::none()),
+        (Idle | QuietLatched, AskedByKey) => (QuietLatched, Effects::none()),
+        (QuietPending { asked } | Owed { asked }, AskedByKey) => (QuietPending { asked }, Effects::none()),
         (Idle, Decide) => (Idle, Effects::none()),
         (Owed { asked }, Decide) => (Owed { asked }, Effects::none()),
         (QuietLatched, Decide) => (Idle, Effects::one(TimerFrameEffect::DrawQuiet)),
@@ -252,6 +256,10 @@ impl TimerFrame {
     /// The frame asked for at the stall bound ran covered in its place, and the next is asked for
     /// from `now`; only a timer asking still holds.
     pub(crate) fn stalled_again(&mut self, now: Instant) { step_timer_frame(self, TimerFrameEvent::StalledAgain(now)); }
+
+    /// A key asked for a frame: its handlers run in it, and may change nothing on screen, so the
+    /// frame may draw what is already there, as a timer's does.
+    pub(crate) fn asked_by_key(&mut self) { step_timer_frame(self, TimerFrameEvent::AskedByKey); }
 
     /// The frame came, or ran covered in its place: nothing waits for it now.
     pub(crate) fn drawn(&mut self) { step_timer_frame(self, TimerFrameEvent::Drawn); }

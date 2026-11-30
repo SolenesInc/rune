@@ -826,7 +826,10 @@ impl Host {
                     && !self.dispatch_immediate_keyboard(event_loop)
                 {
                     self.reset_frame_hold();
-                    if let Some(l) = &self.win { l.request_redraw(); }
+                    if let Some(l) = &mut self.win {
+                        l.timer_frame.asked_by_key();
+                        l.request_redraw();
+                    }
                 }
             }
             WindowEvent::Ime(ime) => {

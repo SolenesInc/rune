@@ -77,7 +77,7 @@ impl MockWindowFrame {
         rt.frame(0.0);
         let config = surface_config();
         let mut presented = None;
-        Presented::record(&mut presented, &rt, &config, false);
+        Presented::record(&mut presented, &rt, &config);
         let shared = Arc::new(Shared::default());
         let app = TypedWindowApp {
             rt,
@@ -549,7 +549,7 @@ fn wheel_scroll_settles_into_coasting_with_zero_idle_draws_and_drops_stale_redra
     presents += 1;
     let submitted1 = t1 + Duration::from_micros(900);
     core.presented(submitted1);
-    let idle = Presented::settle_core(&mut presented, rt.core(), &config, moving, None, true, false);
+    let idle = Presented::settle_core(&mut presented, rt.core(), &config, moving, None, true);
     assert!(idle, "Presented::settle_core marks a wheel frame idle");
     assert_eq!(core.coast(), Effects::one(LinkEffect::ArmCoast { ticks_left: 18 }));
     meter.set_pacing(pacing_of(Some(core.state()), None, false));
@@ -583,7 +583,7 @@ fn wheel_scroll_settles_into_coasting_with_zero_idle_draws_and_drops_stale_redra
     redraw = next;
     assert_eq!(redraw, Redraw::Satisfied);
     core.presented(t_tick + Duration::from_micros(900));
-    let idle = Presented::settle_core(&mut presented, rt.core(), &config, moving, None, true, false);
+    let idle = Presented::settle_core(&mut presented, rt.core(), &config, moving, None, true);
     assert!(idle);
     assert_eq!(core.coast(), Effects::one(LinkEffect::ArmCoast { ticks_left: 18 }));
 

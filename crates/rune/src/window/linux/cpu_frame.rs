@@ -409,7 +409,6 @@ impl FrameHost for CpuWindowFrame<'_> {
             info.animating || FrameMove::moving(&self.host.frame_move),
             next_tick,
             true,
-            false,
         );
         // Motion's next frame: a Wayland compositor says when (its frame callback holds winit's
         // redraw until then), if this frame sent it anything; otherwise the display's refresh

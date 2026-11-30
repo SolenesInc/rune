@@ -48,6 +48,7 @@ pub(crate) trait WindowApp {
     fn compositor_features(&self) -> wgpu::Features;
     fn compositor_animating(&self) -> bool;
     fn compositor_draws_own(&self) -> bool;
+    fn compositor_redraws(&self) -> bool;
     fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool;
     fn release_compositor_gpu(&mut self);
     fn inspect_frame(&mut self);
@@ -414,6 +415,10 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
 
     fn compositor_draws_own(&self) -> bool {
         self.comp.as_ref().is_some_and(|c| c.draws_own())
+    }
+
+    fn compositor_redraws(&self) -> bool {
+        crate::window::surface::presented::redrawing(self.comp.as_deref(), &self.rt)
     }
 
     fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool {

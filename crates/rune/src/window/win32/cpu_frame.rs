@@ -552,7 +552,6 @@ impl FrameHost for CpuWindowFrame<'_> {
             info.animating || FrameMove::moving(&self.host.frame_move),
             next_tick,
             !self.hidden && !surfaces_pending,
-            false,
         );
         // Motion's next frame comes at the display's next refresh: a CPU frame presents at once,
         // so nothing else paces it.

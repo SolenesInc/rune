@@ -241,7 +241,7 @@ pub(super) fn timer_deadline(rt: &RuntimeCore, awaiting_frame: bool) -> Option<I
 pub(super) fn quiet_step(app: &mut dyn OverlayApp, clock: &mut FrameClock, presented: &Presented,
     config: &wgpu::SurfaceConfiguration, now: Instant, next_tick: Option<Instant>) -> Option<(bool, f64)> {
     let (animating, dt) = app.clock_advance(clock, now, false);
-    (!presented.unchanged_core(app.rt(), config, animating, next_tick)).then_some((animating, dt))
+    (!presented.unchanged_core(app.rt(), config, animating, next_tick, false)).then_some((animating, dt))
 }
 
 /// Whether a frame can leave the runtime as it is, drawing its last build again: after the

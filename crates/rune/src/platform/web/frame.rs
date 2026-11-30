@@ -243,7 +243,7 @@ impl FrameHost for WebFrameHost<'_> {
             && !self.r.app.compositor_animating()
             && side.renderer.srgb_blend() == self.r.app.rt().srgb_blend()
             && self.r.last_presented.as_ref().is_some_and(|p| {
-                p.unchanged_core(self.r.app.rt(), &side.config, info.animating, None)
+                p.unchanged_core(self.r.app.rt(), &side.config, info.animating, None, false)
             })
     }
 
@@ -594,7 +594,6 @@ impl FrameHost for WebFrameHost<'_> {
                     &mut self.r.last_presented,
                     rt,
                     &side.config,
-                    self.r.app.compositor_draws_own(),
                 );
             } else {
                 self.r.last_presented = None;

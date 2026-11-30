@@ -422,10 +422,10 @@ impl FrameHost for WindowFrame<'_> {
         #[cfg(not(target_os = "windows"))]
         let only_loops = only_loops && false;
         self.state.only_loops = only_loops;
-        // Only a timer woke the resting window: build the frame first, and take no drawable
-        // when it draws what's on screen.
+        // Only a timer or a key woke the resting window: build the frame first, and take no
+        // drawable when it draws what's on screen.
         let quiet = l.timer_frame.take_quiet() && !hidden && !live_resize && l.presented.is_some()
-            && !self.host.app.compositor_draws_own()
+            && !self.host.app.compositor_animating()
             && self.host.trace.is_none() && self.host.args.trace.is_none()
             && self.host.app.rt().live_visible()
             && self.host.app.rt().host.window_frame.is_none() && !FrameMove::moving(&self.host.frame_move)
@@ -515,7 +515,7 @@ impl FrameHost for WindowFrame<'_> {
         let next_tick = l.next_tick(now);
         self.state.looped.is_none()
             && renderer.srgb_blend() == self.host.app.rt().srgb_blend()
-            && l.presented.as_ref().is_some_and(|p| p.unchanged_core(self.host.app.rt(), &l.config, info.animating, next_tick))
+            && l.presented.as_ref().is_some_and(|p| p.unchanged_core(self.host.app.rt(), &l.config, info.animating, next_tick, self.host.app.compositor_redraws()))
     }
 
     fn on_unchanged(&mut self, _info: &StepInfo) {
@@ -868,7 +868,6 @@ impl FrameHost for WindowFrame<'_> {
             info.animating || FrameMove::moving(&self.host.frame_move),
             next_tick,
             rests,
-            self.host.app.compositor_draws_own(),
         );
         // A drawn frame asks for nothing: it only puts the rest off.
         if !self.state.hidden { let _ = rest::step(&mut self.host.rest, RestEvent::Drew { now, low: rest::low_memory() }); }

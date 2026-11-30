@@ -132,10 +132,10 @@ impl SurfaceHost {
     fn frame(&mut self, quiet: bool) -> bool {
         self.rt.frame.test_clock_mut().unwrap().step();
         let animating = self.rt.frame(crate::frame::clock::RESUME_STEP);
-        if quiet && self.presented.as_ref().is_some_and(|p| p.unchanged(&self.rt, &self.config, animating, None)) {
+        if quiet && self.presented.as_ref().is_some_and(|p| p.unchanged(&self.rt, &self.config, animating, None, None)) {
             return false;
         }
-        self.idle = Presented::settle(&mut self.presented, &self.rt, &self.config, animating, None, true, false);
+        self.idle = Presented::settle(&mut self.presented, &self.rt, &self.config, animating, None, true);
         self.presents += 1;
         true
     }
@@ -180,7 +180,7 @@ fn quiet_timer_on_resting_window_with_unchanged_native_surface_skips_present_and
         assert_eq!(host.rt.state.polls, polls + 4, "each timer still polled");
         let p = host.presented.as_ref().unwrap();
         assert!(p.same(&host.rt, &host.config));
-        assert!(p.unchanged(&host.rt, &host.config, false, None));
+        assert!(p.unchanged(&host.rt, &host.config, false, None, None));
     }
 
     // Pushing a new picture presents once, then rests again.
@@ -260,18 +260,18 @@ fn presented_same_detects_every_native_surface_draw_property_change() {
 }
 
 #[test]
-fn composed_or_unrested_native_surface_frame_never_blocks_next_present() {
+fn a_redrawing_compositor_or_unrested_native_surface_frame_never_blocks_next_present() {
     let mut host = SurfaceHost::new();
     assert!(host.presented.is_some());
 
     // When surfaces_pending is true during settle, rests is false so Presented is cleared even
     // though the window goes idle waiting for the pipeline build notification.
-    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false, false);
+    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false);
     assert!(idle && host.presented.is_none(), "unrested frame (e.g. surfaces_pending) clears Presented");
 
-    // A composed frame clears stored surface stamps and never matches as unchanged.
-    Presented::record(&mut host.presented, &host.rt, &host.config, true);
+    // A compositor that would draw something new of its own (`Compositor::redraws`) keeps even
+    // the frame's own instances and surfaces from counting as unchanged.
+    Presented::record(&mut host.presented, &host.rt, &host.config);
     let p = host.presented.as_ref().unwrap();
-    assert!(p.surfaces.is_empty(), "composed frame clears recorded surface stamps");
-    assert!(!p.same(&host.rt, &host.config), "composed frame never counts as same");
+    assert!(!p.unchanged_core(host.rt.core(), &host.config, false, None, true), "a redrawing compositor presents");
 }

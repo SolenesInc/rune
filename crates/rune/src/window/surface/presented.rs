@@ -1,4 +1,3 @@
-#[cfg(test)]
 use crate::compose::Compositor;
 use crate::runtime::{Runtime, RuntimeCore};
 
@@ -9,10 +8,15 @@ pub(in crate::window) fn composing<S: 'static>(comp: Option<&dyn Compositor<S>>)
     comp.is_some_and(|c| c.animating())
 }
 
-/// What an idle window's last frame drew. A timer that wakes the window builds a frame before
-/// taking a drawable; when it would draw these same pixels, nothing is acquired or presented.
-/// A compositor's frame lets the window rest but never counts as the same: it may draw
-/// differently from the same instances.
+/// Whether a compositor would draw anything new of its own next frame: it animates, or says so
+/// (`Compositor::redraws`). Its window's quiet frame then presents.
+pub(crate) fn redrawing<S: 'static>(comp: Option<&dyn Compositor<S>>, rt: &Runtime<S>) -> bool {
+    comp.is_some_and(|c| c.animating() || c.redraws(rt))
+}
+
+/// What an idle window's last frame drew. A timer or a key that wakes the window builds a frame
+/// before taking a drawable; when it would draw these same pixels, and a compositor would draw
+/// nothing new of its own (`Compositor::redraws`), nothing is acquired or presented.
 pub(crate) struct Presented {
     instances: Vec<crate::render::Instance>,
     surfaces: Vec<crate::native_surface::SurfaceStamp>,
@@ -22,7 +26,6 @@ pub(crate) struct Presented {
     srgb: bool,
     scale: f32,
     transparent: bool,
-    composed: bool,
     atlas_rasterized: u64,
     atlas_resets: u64,
 }
@@ -36,62 +39,59 @@ impl Presented {
     #[cfg(test)]
     #[inline(always)]
     pub(in crate::window) fn settle<S: 'static>(this: &mut Option<Self>, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration,
-        moving: bool, next_tick: Option<crate::time::Instant>, rests: bool, composed: bool) -> bool {
-        Self::settle_core(this, rt.core(), config, moving, next_tick, rests, composed)
+        moving: bool, next_tick: Option<crate::time::Instant>, rests: bool) -> bool {
+        Self::settle_core(this, rt.core(), config, moving, next_tick, rests)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn settle_core(this: &mut Option<Self>, rt: &RuntimeCore, config: &wgpu::SurfaceConfiguration,
-        moving: bool, next_tick: Option<crate::time::Instant>, rests: bool, composed: bool) -> bool {
+        moving: bool, next_tick: Option<crate::time::Instant>, rests: bool) -> bool {
         let idle = !(moving || rt.stale() || rt.live_pending() || rt.host.window_frame.is_some()
             || super::pacing::timer_wants_frame_core(rt, next_tick));
-        if idle && rests { Self::record_core(this, rt, config, composed) } else { *this = None }
+        if idle && rests { Self::record_core(this, rt, config) } else { *this = None }
         idle
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline(always)]
-    pub(crate) fn record<S: 'static>(this: &mut Option<Self>, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration, composed: bool) {
-        Self::record_core(this, rt.core(), config, composed);
+    pub(crate) fn record<S: 'static>(this: &mut Option<Self>, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration) {
+        Self::record_core(this, rt.core(), config);
     }
 
-    pub(crate) fn record_core(this: &mut Option<Self>, rt: &RuntimeCore, config: &wgpu::SurfaceConfiguration, composed: bool) {
+    pub(crate) fn record_core(this: &mut Option<Self>, rt: &RuntimeCore, config: &wgpu::SurfaceConfiguration) {
         let (clear, size, srgb, scale, transparent) = (rt.clear_color(), (config.width, config.height), rt.srgb_blend(), rt.env.scale, rt.transparent);
         let (atlas_rasterized, atlas_resets) = (rt.text.atlas.rasterized(), rt.text.atlas.resets());
         let p = this.get_or_insert_with(|| Self {
-            instances: Vec::new(), surfaces: Vec::new(), clear, size, format: config.format, srgb, scale, transparent, composed,
+            instances: Vec::new(), surfaces: Vec::new(), clear, size, format: config.format, srgb, scale, transparent,
             atlas_rasterized, atlas_resets,
         });
         p.surfaces.clear();
-        if composed {
-            p.instances.clear();
-        } else {
-            p.instances.clone_from(&rt.instances);
-            p.surfaces.extend(rt.surfaces.iter().map(crate::native_surface::SurfaceDraw::stamp));
-        }
-        (p.clear, p.size, p.format, p.srgb, p.scale, p.transparent, p.composed, p.atlas_rasterized, p.atlas_resets) =
-            (clear, size, config.format, srgb, scale, transparent, composed, atlas_rasterized, atlas_resets);
+        p.instances.clone_from(&rt.instances);
+        p.surfaces.extend(rt.surfaces.iter().map(crate::native_surface::SurfaceDraw::stamp));
+        (p.clear, p.size, p.format, p.srgb, p.scale, p.transparent, p.atlas_rasterized, p.atlas_resets) =
+            (clear, size, config.format, srgb, scale, transparent, atlas_rasterized, atlas_resets);
     }
 
-    /// Whether a timer frame `rt` built before taking a drawable can go without one: nothing
-    /// moves or waits, no timer wants the display link's next tick (`next_tick`), and it draws
-    /// what this frame did.
+    /// Whether a frame a timer or a key asked for, which `rt` built before taking a drawable, can
+    /// go without one: nothing moves or waits, no timer wants the display link's next tick
+    /// (`next_tick`), it draws what this frame did, and a compositor would draw nothing new
+    /// (`redrawing`).
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline(always)]
     pub(crate) fn unchanged<S: 'static>(&self, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration, animating: bool,
-        next_tick: Option<crate::time::Instant>) -> bool {
-        self.unchanged_core(rt.core(), config, animating, next_tick)
+        next_tick: Option<crate::time::Instant>, comp: Option<&dyn Compositor<S>>) -> bool {
+        self.unchanged_core(rt.core(), config, animating, next_tick, redrawing(comp, rt))
     }
 
     pub(crate) fn unchanged_core(&self, rt: &RuntimeCore, config: &wgpu::SurfaceConfiguration, animating: bool,
-        next_tick: Option<crate::time::Instant>) -> bool {
-        !animating && !rt.has_pending_input() && !rt.live_pending() && rt.host.window_frame.is_none()
+        next_tick: Option<crate::time::Instant>, comp_redraws: bool) -> bool {
+        !animating && !comp_redraws && !rt.has_pending_input() && !rt.live_pending() && rt.host.window_frame.is_none()
             && !super::pacing::timer_wants_frame_core(rt, next_tick) && self.same_core(rt, config)
     }
 
     /// Whether `rt`'s built frame draws what this one did: the same instances and
     /// `SurfaceDraw` stamps into the same surface, with no glyph or image upload waiting, and
-    /// nothing drawn outside them (a compositor, native materials).
+    /// nothing drawn outside them but a compositor's (native materials).
     #[cfg(test)]
     #[inline(always)]
     pub(in crate::window) fn same<S: 'static>(&self, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration) -> bool {
@@ -100,7 +100,7 @@ impl Presented {
 
     fn same_core(&self, rt: &RuntimeCore, config: &wgpu::SurfaceConfiguration) -> bool {
         let atlas = &rt.text.atlas;
-        !self.composed && self.size == (config.width, config.height) && self.format == config.format && self.srgb == rt.srgb_blend()
+        self.size == (config.width, config.height) && self.format == config.format && self.srgb == rt.srgb_blend()
             && self.scale == rt.env.scale && self.clear == rt.clear_color() && self.transparent == rt.transparent
             && rt.paint.materials().is_empty()
             && self.surfaces.len() == rt.surfaces.len()

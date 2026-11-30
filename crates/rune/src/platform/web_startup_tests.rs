@@ -415,7 +415,7 @@ fn web_frame_host_invokes_on_frame_drawn_only_on_drawn_frames() {
         fn is_unchanged(&mut self, info: &StepInfo) -> bool {
             self.draw == WebDrawKind::Gpu
                 && self.last_presented.as_ref().is_some_and(|p| {
-                    p.unchanged_core(self.rt.core(), &self.config, info.animating, None)
+                    p.unchanged_core(self.rt.core(), &self.config, info.animating, None, false)
                 })
         }
 
@@ -466,7 +466,7 @@ fn web_frame_host_invokes_on_frame_drawn_only_on_drawn_frames() {
             if self.draw == WebDrawKind::Gpu {
                 let rt = self.rt.core();
                 if should_record_presented(self.drawn, info.animating, rt.stale(), rt.host.window_frame.is_some()) {
-                    crate::window::Presented::record_core(&mut self.last_presented, rt, &self.config, false);
+                    crate::window::Presented::record_core(&mut self.last_presented, rt, &self.config);
                 } else {
                     self.last_presented = None;
                 }
