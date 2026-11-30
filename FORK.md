@@ -36,6 +36,7 @@ the patch unneeded.
 | A `focus_highlight` row is a hover group lit by its highlight, so a child's `El::group_color` follows the row the keys or pointer reach; `MenuLabel::focused_ink` draws a standard menu's focused row's label in it, as a web menu's `:focus-visible` row turns its label primary (`runtime/paint/highlight_group.rs`, `runtime/paint/build.rs`, `runtime/paint/build/layers.rs`, `rune-kit/src/tokens/standard_menu.rs`, `rune-kit/src/overlays/menu/item.rs`) | Which row shows the highlight is decided by the runtime's focus, and the label is built inside `MenuItem::build`; the app can reach neither | `crates/rune-kit/tests/integration/menu_focused_ink.rs` |
 | `Kit::keycap` draws each key of a `Keybind`, so an app's keycaps look its own way there and in a `ShortcutRecorder`'s value (`rune-kit/src/containers/keybind.rs`, `rune-kit/src/tokens/kit.rs`) | `ShortcutRecorder` builds its `Keybind` inside the kit; the app cannot reach the caps it draws | `crates/rune-kit/tests/integration/keybind_keycap.rs` |
 | `Glyphs::select` sets a select's indicator, open or closed, and `glyphs::CHEVRON_UP_DOWN` is a macOS pop-up button's (`rune-kit/src/overlays/select.rs`, `rune-kit/src/tokens/glyphs.rs`, `rune-kit/src/tokens/kit.rs`). attn's selects draw their indicator as its Tauri app's macOS pop-up buttons do | The select's chevron is drawn inside the kit | `crates/rune-kit/tests/integration/select_indicator.rs`, `crates/rune-kit/tests/integration/glyphs.rs` |
+| `TextArea::font`, `TextArea::padding` and `TextArea::placeholder_ink` set one text area's type, padding (across and down) and placeholder ink over the kit's `TextAreaMetrics` and `text_faint` (`rune-kit/src/controls/text_input/area_look.rs`, `rune-kit/src/controls/text_input/area.rs`). attn's areas take the type and padding its Tauri app gives them | Upstream sets an area's type and its one padding for every area of a kit, and its placeholder ink inside the kit | `crates/rune-kit/tests/integration/text_area_look.rs` |
 
 Dropped when the fork moved to upstream `f3ab74c1`:
 
@@ -71,6 +72,9 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
 - Left: the rest of the row that brought `Glyphs::select` (fork main's row 99):
   `TextArea::resizable` with `TextEdit::dragged_height`, `TextArea::min_height` and
   `Select::height`. attn calls none of them.
+- Left: `TextArea::min_height` from the row that brought `TextArea::font` (fork main's
+  row 103); upstream's `Metrics::text_area_min_height` sets it for a kit. attn calls
+  neither.
 
 The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
 patched areas' tests on macOS for each push to `attn`.

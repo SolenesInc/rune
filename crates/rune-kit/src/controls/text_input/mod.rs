@@ -348,6 +348,7 @@ macro_rules! field_hook_forwarders {
 }
 
 mod area;
+mod area_look;
 mod field;
 mod key;
 

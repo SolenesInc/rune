@@ -20,6 +20,9 @@ pub struct TextArea {
     label: Option<String>,
     description: Option<String>,
     placeholder: String,
+    pub(super) placeholder_ink: Option<rune::Color>,
+    pub(super) font: Option<rune::TextStyle>,
+    pub(super) padding: Option<(f32, f32)>,
     width: Option<f32>,
     rows: usize,
     grow: Option<(usize, usize)>,
@@ -101,6 +104,9 @@ impl TextArea {
             label: None,
             description: None,
             placeholder: String::new(),
+            placeholder_ink: None,
+            font: None,
+            padding: None,
             width: Some(280.0),
             rows: 3,
             grow: None,
@@ -304,10 +310,12 @@ impl TextArea {
         let c = &k.c;
         let disabled = self.state == State::Disabled;
         let TextAreaMetrics { style, padding } = k.text_area_metrics();
+        let style = self.font.unwrap_or(style);
+        let (pad_x, pad_y) = self.padding.unwrap_or((padding, padding));
         let min_height = k.text_area_min_height();
         let red = self.invalid && !disabled && (k.invalid_text || self.plain);
         let ink = if red { c.danger.fg } else { c.text_base };
-        let hint = if red { c.danger.fg } else { c.text_faint };
+        let hint = if red { c.danger.fg } else { self.placeholder_ink.unwrap_or(c.text_faint) };
         let field = editor_input(k, &self.key, &self.edit, style, ink, self.placeholder.clone(), hint).w_full();
         let field = name_field(field, self.label.as_deref(), &self.placeholder, self.description.as_deref(), disabled)
             .invalid(self.invalid)
@@ -331,8 +339,8 @@ impl TextArea {
             };
             (attach_bar(viewport), None)
         } else if let Some(h) = self.max_height {
-            let max_inner = (h - 2.0 * padding).max(line);
-            let min_inner = (self.rows as f32 * line).max(min_height - 2.0 * padding).min(max_inner);
+            let max_inner = (h - 2.0 * pad_y).max(line);
+            let min_inner = (self.rows as f32 * line).max(min_height - 2.0 * pad_y).min(max_inner);
             let viewport = col()
                 .key("scroll")
                 .w_full()
@@ -341,20 +349,20 @@ impl TextArea {
                 .max_h(max_inner)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(field.animate_edit_layout());
-            (attach_bar(viewport), Some(min_inner + 2.0 * padding))
+            (attach_bar(viewport), Some(min_inner + 2.0 * pad_y))
         } else {
             // A <textarea rows=3>: rows of its line height plus padding, at least min_height.
-            (field, Some((self.rows as f32 * line + 2.0 * padding).max(min_height)))
+            (field, Some((self.rows as f32 * line + 2.0 * pad_y).max(min_height)))
         };
         let mut e = if let Some(t) = self.trailing {
             row()
                 .role("textbox")
-                .padding(padding)
+                .px(pad_x).py(pad_y)
                 .gap(8.0)
                 .child(content.grow(1.0).shrink().min_w(0.0))
                 .child(row().key("trailing").self_end().child(t))
         } else {
-            col().role("textbox").padding(padding).child(content)
+            col().role("textbox").px(pad_x).py(pad_y).child(content)
         };
         if let Some(h) = min_h {
             e = e.min_h(h);
