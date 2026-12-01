@@ -27,6 +27,8 @@ fn shared_lens<S, F: for<'a> Fn(&'a mut S) -> &'a mut TextEdit>(f: std::rc::Rc<F
     move |s| f(s)
 }
 
+// `Copy` per-view builder value; boxing would heap-allocate on every view build.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 enum AreaScrollBar {
     None,

@@ -50,7 +50,7 @@ pub(super) fn add_links(inl: &mut Inline, found: Vec<(usize, usize, String)>) {
         inl.spans.push((start, end, Style::Link));
     }
     if had_links {
-        inl.links.sort_by_key(|l| l.0);
+        inl.links.sort_by_key(|l| (l.0, l.1));
         // Keep `Style::Link` spans in `inl.spans` ordered by start byte to match `inl.links`.
         let link_ranges: Vec<(usize, usize)> = inl.links.iter().map(|&(a, b, _)| (a, b)).collect();
         let mut k = 0;

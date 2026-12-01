@@ -184,14 +184,7 @@ impl Measurement<'_> {
                 copy.clear_tabular_layout();
                 nodes.push(copy);
             } else {
-                let stub = Node::moved_stub(slot);
-                let mut n = std::mem::replace(slot, stub);
-                if !n.text.as_ref().is_some_and(|t| t.cold.live.is_some()) {
-                    n.text_layout = None;
-                    n.elided = None;
-                    n.clear_tabular_layout();
-                }
-                n.clear_run_layout();
+                let mut n = Node::take_moved(slot);
                 n.virtual_mount = false;
                 nodes.push(n);
             }
@@ -310,9 +303,10 @@ impl Measurement<'_> {
             width: if self.content_sizing.fits_width() { AvailableSpace::MaxContent } else { AvailableSpace::Definite(self.viewport.0) },
             height: if self.content_sizing.fits_height() { AvailableSpace::MaxContent } else { AvailableSpace::Definite(self.viewport.1) },
         };
+        let trailing_sizes = inline::measure_trailing_children(&mut taffy, &nodes, text, scale);
         let natural_rows = {
             let _layout_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Layout);
-            compute_layout(&mut taffy, root_id, room, &nodes, text, scale);
+            text_layout::compute_layout_with_trailing(&mut taffy, root_id, room, &nodes, text, scale, &trailing_sizes);
             if self.content_sizing.fits_width()
                 && let Some((max_w, _)) = self.content_limits.1
                 && max_w.is_finite()
@@ -323,12 +317,12 @@ impl Measurement<'_> {
                 style.set_width(length(max_w));
                 taffy.set_style_and_mark_ancestors(root_id, style, std::iter::empty());
                 let wrapped_room = Size { width: AvailableSpace::Definite(max_w), ..room };
-                compute_layout(&mut taffy, root_id, wrapped_room, &nodes, text, scale);
+                text_layout::compute_layout_with_trailing(&mut taffy, root_id, wrapped_room, &nodes, text, scale, &trailing_sizes);
             }
             let (fits, flagged) = row_or_column::refitted(&nodes);
-            let natural_rows = row_or_column::natural_rows(&mut taffy, &nodes, text, scale, flagged);
+            let natural_rows = row_or_column::natural_rows(&mut taffy, &nodes, text, scale, flagged, &trailing_sizes);
             if !natural_rows.is_empty() {
-                row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
+                row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows, &trailing_sizes);
             }
             // `aspect_fit` elements laid out filling their room; fix each at the largest box
             // at its ratio inside it and lay out again, so siblings and alignment follow.
@@ -344,7 +338,7 @@ impl Measurement<'_> {
                     refit = true;
                 }
             }
-            if refit { row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows); }
+            if refit { row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows, &trailing_sizes); }
             natural_rows
         };
         self.stats.layout_nodes = nodes.len();
@@ -355,12 +349,12 @@ impl Measurement<'_> {
         // Room one axis takes can make the other overflow, which takes its own: twice at most.
         for _ in 0..2 {
             if !self.take_scroll_room(&mut taffy, &mut nodes) { break; }
-            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
+            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows, &trailing_sizes);
             self.place(&taffy, &mut nodes);
         }
         let mut above_fit_styles = Vec::new();
         if self.fit_anchored(&mut taffy, &nodes, &mut above_fit_styles) {
-            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows);
+            row_or_column::lay_out(&mut taffy, root_id, room, &nodes, text, scale, &natural_rows, &trailing_sizes);
             self.place(&taffy, &mut nodes);
         }
         let mut span_idx = 0usize;
@@ -399,7 +393,7 @@ impl Measurement<'_> {
                 }
             }
             lay_out_text(text, &mut nodes[i], w, scale);
-            if nodes[i].text.as_ref().is_some_and(|t| !t.cold.inline_boxes.is_empty()) {
+            if nodes[i].text.as_ref().is_some_and(|t| !t.cold.inline_boxes.is_empty() || t.cold.trailing_last_line.is_some()) {
                 inline::place_inline_children(&mut taffy, text, &mut nodes, i, scale);
             }
         }

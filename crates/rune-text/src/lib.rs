@@ -93,7 +93,9 @@ pub use fonts::system_fonts::without_system_fonts;
 pub use icon::Facing;
 pub use icon::Icon;
 #[doc(hidden)]
-pub use icon::anim::{AnimState, AnimatedQuad};
+pub use icon::anim::AnimState;
+#[doc(hidden)]
+pub use icon::anim::AnimatedQuad;
 #[doc(hidden)]
 pub use icon::color::IconKind;
 pub use icon::icon_coverage;
@@ -135,6 +137,8 @@ pub use layout::hash::directed;
 pub use layout::hash::elide_key;
 #[doc(hidden)]
 pub use layout::hash::mix_inline_boxes;
+#[doc(hidden)]
+pub use layout::hash::mix_no_wrap_ranges;
 #[doc(hidden)]
 pub use layout::hash::mix_span_boxes;
 #[doc(hidden)]
@@ -375,6 +379,8 @@ pub struct TextSystem {
     fallbacks: system_fonts::Fallbacks,
     /// The loaded system faces' families, for the face DirectWrite picks (`system_weight`).
     system_faces: system_weight::Faces,
+    /// Localized and alternate family-name aliases mapping into `font_cx.collection`.
+    family_aliases: fonts::aliases::FamilyAliases,
     /// Installed families looked up by name (`load_installed`), lowercase.
     installed: std::collections::HashSet<String>,
     pub atlas: Atlas,

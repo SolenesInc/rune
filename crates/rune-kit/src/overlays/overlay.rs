@@ -248,6 +248,8 @@ pub struct Popover {
     modal_wheel_outside: bool,
     close: Acts,
     dismiss: Option<El>,
+    /// Escape's close (`El::on_escape`), from `on_close`.
+    escape: Option<Box<dyn FnOnce(El) -> El>>,
 }
 
 impl Popover {
@@ -269,6 +271,7 @@ impl Popover {
             modal_wheel_outside: false,
             close: Acts::default(),
             dismiss: None,
+            escape: None,
         }
     }
     pub fn trigger(mut self, t: El) -> Self {
@@ -328,9 +331,12 @@ impl Popover {
         self.width = Some(w);
         self
     }
-    /// Close requests: the close button and presses outside.
+    /// Close requests: the close button and presses outside, and Escape when the kit asks
+    /// ([`Kit::popover_escape`]).
     pub fn on_close<S: 'static>(mut self, f: impl Fn(&mut S) + Clone + 'static) -> Self {
         self.dismiss = Some(scrim(scrim_key(&self.key), f.clone()));
+        let escape = f.clone();
+        self.escape = Some(Box::new(move |e: El| e.on_escape(move |s: &mut S, _: &mut Tx| escape(s))));
         self.close.press(f);
         self
     }
@@ -349,8 +355,9 @@ impl Popover {
     /// ```
     pub fn on_close_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         let f = Rc::new(f);
-        let outside = f.clone();
+        let (outside, escape) = (f.clone(), f.clone());
         self.dismiss = Some(scrim_tx(scrim_key(&self.key), move |s: &mut S, tx: &mut Tx| outside(s, tx)));
+        self.escape = Some(Box::new(move |e: El| e.on_escape(move |s: &mut S, tx: &mut Tx| escape(s, tx))));
         self.close.press_tx(move |s: &mut S, tx: &mut Tx| f(s, tx));
         self
     }
@@ -417,6 +424,9 @@ impl Popover {
             );
         }
         content = content.child(col().key("body").padding(self.padding).shrink().min_h(0.0).children(self.body));
+        if let Some(escape) = self.escape.filter(|_| k.popover_escape) {
+            content = escape(content);
+        }
         let (side, align) = self.placement.split();
         let dismiss = self.dismiss.map(|s| if self.modal_wheel_outside { s.wheel_dismiss_below(true) } else { s });
         push_raised_anchored(

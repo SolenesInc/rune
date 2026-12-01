@@ -78,11 +78,36 @@ pub(crate) fn decode_later(job: Job) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_jobs() {
+    struct DecodeGuard {
+        active: bool,
+    }
+    impl Drop for DecodeGuard {
+        fn drop(&mut self) {
+            if !self.active {
+                return;
+            }
+            let respawn = {
+                let mut d = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+                if d.0.is_empty() {
+                    d.1 -= 1;
+                    false
+                } else {
+                    true
+                }
+            };
+            if respawn && rune_core::task::spawn("rune-images", decode_jobs).is_err() {
+                let mut d = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+                d.1 -= 1;
+            }
+        }
+    }
+    let mut guard = DecodeGuard { active: true };
     loop {
         let job = {
             let mut d = DECODING.lock().unwrap_or_else(|e| e.into_inner());
             let Some(job) = d.0.pop_front() else {
                 d.1 -= 1;
+                guard.active = false;
                 return;
             };
             job
@@ -100,7 +125,7 @@ fn decode_jobs() {
                     continue;
                 };
                 Image::new(state).finish(decoded);
-                (job.waker)();
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.waker)())).ok();
             }
             JobTarget::Pixels { target, ticket } => {
                 let alive = || target.is_current(ticket);
@@ -110,7 +135,7 @@ fn decode_jobs() {
                 if let Some(Ok(decoded)) = job.input.decode_caught(&alive)
                     && target.store_mips_if_current(ticket, Arc::new(decoded))
                 {
-                    (job.waker)();
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.waker)())).ok();
                 }
             }
         }
@@ -129,22 +154,39 @@ pub(crate) fn browser_decodes(bytes: &[u8]) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn decode_encoded_in_browser(bytes: &[u8], limits: ImageLimits) -> Result<from_url::Fetched, ImageError> {
-    let bytes = if bytes.starts_with(b"icns") { icns_png_with_limits(bytes, limits)? } else { bytes };
-    from_url::decode_in_browser_with_limits(bytes, limits).await
+pub(crate) async fn decode_encoded_in_browser(
+    bytes: &[u8],
+    limits: ImageLimits,
+    max_raster_px: Option<u32>,
+    allow_animation: bool,
+    fill: crate::mips::Fill,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<Result<Decoded, ImageError>> {
+    let bytes = if bytes.starts_with(b"icns") {
+        match icns_png_with_limits(bytes, limits) {
+            Ok(b) => b,
+            Err(e) => return Some(Err(e)),
+        }
+    } else {
+        bytes
+    };
+    from_url::decode_and_land_in_browser("image", bytes, "", limits, max_raster_px, allow_animation, fill, keep_going).await
 }
 
 /// Whether anything still holds the image (a handle or its drawn `Pixels`).
 pub(crate) fn wanted(state: &std::sync::Weak<State>) -> bool { state.strong_count() > 0 }
 
-pub(crate) fn icon_pixels(size_pt: f32, scale: f32) -> u32 {
+fn px_capped(size_pt: f32, scale: f32, max: f32) -> u32 {
     let px = (size_pt * scale).ceil();
-    if px.is_finite() { px.clamp(1.0, 1024.0) as u32 } else { 1 }
+    if px.is_finite() { px.clamp(1.0, max) as u32 } else { 1 }
+}
+
+pub(crate) fn icon_pixels(size_pt: f32, scale: f32) -> u32 {
+    px_capped(size_pt, scale, 1024.0)
 }
 
 pub(crate) fn scaled_pixels(size_pt: f32, scale: f32) -> u32 {
-    let px = (size_pt * scale).ceil();
-    if px.is_finite() { px.clamp(1.0, MAX_SIDE as f32) as u32 } else { 1 }
+    px_capped(size_pt, scale, MAX_SIDE as f32)
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -384,4 +426,52 @@ fn icns_png_with_limits(bytes: &[u8], limits: ImageLimits) -> Result<&[u8], Imag
         pos = end;
     }
     best.ok_or_else(invalid)
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod unwind_tests {
+    use super::*;
+    use crate::ImageCache;
+    use crate::mips::mip_chain;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn panicking_image_waker_does_not_leak_decoder_slots() {
+        for i in 0..(DECODERS + 1) {
+            let cache = ImageCache::new(Arc::new(|| panic!("image waker panic")));
+            let mut id = [0u8; 32];
+            id[0] = 0xE7;
+            id[1] = i as u8;
+            let img = cache.request(
+                id,
+                Input::Hook(Box::new(|| mip_chain(1, 1, &[10, 20, 30, 255]).map_err(DecodeFailure::from))),
+            );
+            let (wtx, wrx) = mpsc::channel();
+            std::thread::spawn(move || {
+                wtx.send(img.wait().map_err(|e| e.to_string())).ok();
+            });
+            assert_eq!(
+                wrx.recv_timeout(Duration::from_secs(2)).expect("decoder slot leaked and hung wait()"),
+                Ok([1, 1]),
+            );
+        }
+        // Give the panicking waker calls after `finish` a moment to unwind on worker threads.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let (tx, rx) = mpsc::channel();
+        let cache = ImageCache::new(Arc::new(move || {
+            tx.send(()).ok();
+        }));
+        let img = cache.request(
+            [0xE8; 32],
+            Input::Hook(Box::new(|| mip_chain(1, 1, &[40, 50, 60, 255]).map_err(DecodeFailure::from))),
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+            "decoder slots leaked after panicking wakers"
+        );
+        assert_eq!(img.wait(), Ok([1, 1]));
+    }
 }

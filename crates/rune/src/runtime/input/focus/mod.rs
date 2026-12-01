@@ -108,6 +108,7 @@ fn sync_input_focus(input: &mut crate::el::InputSpec, states: crate::states::Sta
     }
     edit.set_single_line(input.single_line);
     edit.set_return_breaks_line(input.return_breaks_line);
+    edit.set_max_len(input.max_len);
     if let Some(revealed) = input.revealed_override
         && edit.is_revealed() != revealed
     {
@@ -253,6 +254,10 @@ mod key_tests;
 #[cfg(test)]
 #[path = "../focus_change_tests.rs"]
 mod change_tests;
+
+#[cfg(test)]
+#[path = "../focus_tab_view_tests.rs"]
+mod tab_view_tests;
 
 #[cfg(test)]
 #[path = "../focus_tracked_tests.rs"]

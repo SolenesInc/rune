@@ -179,13 +179,13 @@ impl Host {
             rt.set_viewport((size.0 as f32 / scale, size.1 as f32 / scale), scale);
             rt.set_renderer_kind(crate::RendererKind::Cpu);
             // Reopening paints the settled state in the first frame (guarantee 8).
-            if self.shown && !built { rt.settle_all(); }
+            if self.shown && !built { rt.settle_reveal(); }
         }
         self.shown = true;
         self.life.show();
         self.idle = true;
         self.app.set_live_visible(true);
-        *self.native_handle.native.window.lock().unwrap() = Arc::downgrade(&window);
+        *crate::sync::lock_unpoisoned(&self.native_handle.native.window) = Arc::downgrade(&window);
         self.native_handle.native.number.store(native_window_number(&window).unwrap_or(0), Ordering::Release);
         let native = {
             let mode = SurfaceMode::Cpu { cpu: Cpu { buffer, painter, shown: Shown::Nothing, show: Some(focus), degraded: false }, job: GpuJob::Waiting { tries: 0, retry_at: None } };
@@ -313,7 +313,7 @@ impl FrameHost for CpuWindowFrame<'_> {
             return Gate::Skip;
         }
         if cover_owed {
-            self.host.app.rt_mut().settle_all();
+            self.host.app.rt_mut().settle_reveal();
             if let Some(w) = self.host.win.as_mut() { w.covered_draw = w.covered_draw.step(CoveredDrawEvent::Drawn); }
         }
         let Some(l) = self.host.win.as_ref() else { return Gate::Skip };
@@ -346,7 +346,7 @@ impl FrameHost for CpuWindowFrame<'_> {
         let now = crate::time::now();
         self.now = Some(now);
         if self.hidden && self.host.win.as_ref().is_some_and(|l| l.first_frame.settles()) {
-            self.host.app.rt_mut().settle_all();
+            self.host.app.rt_mut().settle_reveal();
         }
         let (animating, dt) = if self.hidden {
             self.host.clock.hold(now);
@@ -383,6 +383,7 @@ impl FrameHost for CpuWindowFrame<'_> {
         let (width, height) = (l.config.width, l.config.height);
         let rt = self.host.app.rt_mut();
         let handing_over = matches!(l.native.mode, SurfaceMode::HandingOver { .. });
+        let gpu_failed = matches!(l.native.mode, SurfaceMode::Cpu { job: GpuJob::Failed, .. });
         let (SurfaceMode::Cpu { cpu, .. } | SurfaceMode::HandingOver { cpu, .. }) = &mut l.native.mode else { return RenderPrep::Abort };
         if rt.text.atlas.has_pending_fills() {
             let _atlas = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::GlyphAtlas);
@@ -403,8 +404,17 @@ impl FrameHost for CpuWindowFrame<'_> {
                 if handing_over {
                     return RenderPrep::Ready(None);
                 }
-                crate::marks::mark("cpu_first.needs_gpu");
-                self.host.start_gpu_for_needs_gpu();
+                if !gpu_failed {
+                    crate::marks::mark("cpu_first.needs_gpu");
+                    self.host.start_gpu_for_needs_gpu();
+                }
+                if self.host.win.as_ref().is_some_and(|w| matches!(w.native.mode, SurfaceMode::Cpu { job: GpuJob::Failed, .. })) {
+                    static LOGGED: AtomicBool = AtomicBool::new(false);
+                    if !LOGGED.swap(true, Ordering::Relaxed) {
+                        eprintln!("rune: {width} x {height} window exceeds CPU DIB cap with no usable GPU");
+                    }
+                    return RenderPrep::Abort;
+                }
                 self.host.idle = false;
                 if let Some(l) = self.host.win.as_mut() {
                     l.backoff_step(BackoffEvent::At(crate::time::now() + TIMER_FRAME));

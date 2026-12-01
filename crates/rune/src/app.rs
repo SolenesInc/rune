@@ -109,6 +109,7 @@ pub struct App<S: 'static> {
     pub(crate) has_overlays: bool,
     pub(crate) windows: Vec<crate::AnyWindowSpec>,
     pub(crate) on_window: Option<OnWindow>,
+    pub(crate) on_window_released: Option<OnWindow>,
     pub(crate) on_ready: Option<OnWindow>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) on_window_geometry: Option<crate::window::geometry::OnWindowGeometry<S>>,
@@ -130,6 +131,7 @@ pub struct App<S: 'static> {
     #[cfg_attr(any(target_arch = "wasm32", target_os = "ios", target_os = "android"), allow(dead_code))]
     pub(crate) keep_layout: Option<Box<dyn FnMut(crate::LayoutSeed)>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[allow(clippy::type_complexity)]
     pub(crate) same_tab_router: Option<Box<dyn Fn(&str) -> bool>>,
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub(crate) on_gpu_fallback: Option<OnGpuFallback>,
@@ -217,6 +219,7 @@ impl<S: 'static> App<S> {
             has_overlays: false,
             windows: Vec::new(),
             on_window: None,
+            on_window_released: None,
             on_ready: None,
             #[cfg(not(target_arch = "wasm32"))]
             on_window_geometry: None,

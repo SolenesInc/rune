@@ -1,5 +1,5 @@
 use super::*;
-use super::text_layout::{compute_layout, measure_leaf};
+use super::text_layout::{compute_layout_with_trailing, measure_leaf};
 
 /// The `aspect_fit` nodes and the `row_or_column` nodes, by index, read from each node's cold
 /// part in one walk after the commit's first layout, as the walk for `aspect_fit` alone did.
@@ -16,7 +16,7 @@ pub(super) fn refitted(nodes: &[Node]) -> (Vec<usize>, Vec<usize>) {
 /// Each `row_or_column` node, by index, with the width its children take in a row at their
 /// natural widths: its max-content width from the row style it was built with, measured
 /// without placing anything. A node inside another stays a row.
-pub(super) fn natural_rows(taffy: &mut LayoutEngine, nodes: &[Node], text: &mut TextSystem, scale: f32, flagged: Vec<usize>) -> Vec<(usize, f32)> {
+pub(super) fn natural_rows(taffy: &mut LayoutEngine, nodes: &[Node], text: &mut TextSystem, scale: f32, flagged: Vec<usize>, trailing_sizes: &[(usize, [f32; 2])]) -> Vec<(usize, f32)> {
     let mut rows = Vec::new();
     for i in flagged {
         let n = &nodes[i];
@@ -24,7 +24,7 @@ pub(super) fn natural_rows(taffy: &mut LayoutEngine, nodes: &[Node], text: &mut 
         let nested = std::iter::successors(n.parent, |&p| nodes[p].parent).any(|p| nodes[p].row_or_column.is_some());
         debug_assert!(!nested, "a row_or_column element inside another lays out as a row: {}", n.path);
         if nested { continue; }
-        rows.push((i, taffy.max_content_width(n.taffy, measure_leaf(nodes, text, scale))));
+        rows.push((i, taffy.max_content_width(n.taffy, measure_leaf(nodes, text, scale, trailing_sizes))));
     }
     rows
 }
@@ -41,13 +41,14 @@ pub(super) fn lay_out(
     text: &mut TextSystem,
     scale: f32,
     natural_rows: &[(usize, f32)],
+    trailing_sizes: &[(usize, [f32; 2])],
 ) {
     for &(i, _) in natural_rows {
         restore_row(taffy, nodes, i);
     }
-    compute_layout(taffy, root, room, nodes, text, scale);
+    compute_layout_with_trailing(taffy, root, room, nodes, text, scale, trailing_sizes);
     if stack_cut_rows(taffy, nodes, natural_rows) {
-        compute_layout(taffy, root, room, nodes, text, scale);
+        compute_layout_with_trailing(taffy, root, room, nodes, text, scale, trailing_sizes);
     }
 }
 

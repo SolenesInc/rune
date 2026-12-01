@@ -151,6 +151,11 @@ impl RuntimeCore {
             self.copy_request = Some(copy);
         }
         if tx.take_cold(|cold| &mut cold.paste) { self.edit.paste_request = Some(self.paste_target()); }
+        let primary = tx.take_cold(|cold| &mut cold.primary_selection);
+        #[cfg(target_os = "linux")]
+        if let Some(provider) = primary { self.offer_primary(app, provider); }
+        #[cfg(not(target_os = "linux"))]
+        let _ = primary;
         for read in tx.take_cold(|cold| &mut cold.clipboard_reads).into_iter().filter_map(|read| read.take()) {
             self.edit.next_clipboard_read += 1;
             self.edit.clipboard_reads.push((self.edit.next_clipboard_read, read));
@@ -182,7 +187,7 @@ impl RuntimeCore {
         let haptics = tx.take_cold(|cold| &mut cold.haptics);
         if !haptics.is_empty() {
             let now = self.now_clock();
-            self.host.haptics.push_at(haptics.into_iter(), now);
+            self.host.haptics.push_at(haptics, now);
         }
         if let Some(mut request) = tx.take_cold(|cold| &mut cold.window_frame) {
             request.spring = (request.animate && !tx.commit.snaps() && !self.reduced_motion).then(|| tx.motion.map_or(crate::tok::motion::DEFAULT, MotionSource::spring));

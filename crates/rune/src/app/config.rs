@@ -40,6 +40,7 @@ pub(crate) fn normalize_wheel_line(points: f32) -> Option<f32> {
 /// together instead of drifting across bootstrap sites.
 pub(crate) struct RuntimeConfig<S: 'static> {
     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
+    pub(crate) on_key_capture: Option<fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool>,
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_input: Option<fn(&mut S, &mut Tx)>,
@@ -79,6 +80,7 @@ impl<S: 'static> Clone for RuntimeConfig<S> {
     fn clone(&self) -> Self {
         Self {
             on_focus: self.on_focus,
+            on_key_capture: self.on_key_capture,
             on_mods: self.on_mods,
             on_visibility: self.on_visibility,
             on_input: self.on_input,
@@ -106,6 +108,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
     fn default() -> Self {
         Self {
             on_focus: None,
+            on_key_capture: None,
             on_mods: None,
             on_visibility: None,
             on_input: None,
@@ -179,6 +182,7 @@ impl<S: 'static> Runtime<S> {
     pub(crate) fn configure(&mut self, config: RuntimeConfig<S>) {
         let RuntimeConfig {
             on_focus,
+            on_key_capture,
             on_mods,
             on_visibility,
             on_input,
@@ -201,6 +205,7 @@ impl<S: 'static> Runtime<S> {
         } = config;
         self.core_mut().set_reveal_fps(reveal_fps);
         self.hooks.on_focus = on_focus;
+        self.hooks.on_key_capture = on_key_capture;
         self.hooks.on_mods = on_mods;
         self.hooks.on_visibility = on_visibility;
         self.hooks.on_input = on_input;

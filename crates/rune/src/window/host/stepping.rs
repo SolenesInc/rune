@@ -174,9 +174,7 @@ impl Host {
     }
 
     pub(in crate::window) fn run_on_ready(&mut self) {
-        if let Some(ready) = self.on_ready.as_mut() {
-            crate::tooling::perf_warn::timed("on_ready", || ready(&self.native_handle));
-        }
+        self.hooks.run_ready(&self.native_handle);
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         {
             self.wayland_drop_ready();
@@ -426,6 +424,8 @@ impl Host {
     pub(in crate::window) fn place(&mut self, event_loop: &ActiveEventLoop, request: crate::windows::PlaceRequest) {
         self.options.position = None;
         self.logical_position = None;
+        self.centered = false;
+        self.app.rt_mut().host.fit.set_center_on_first_fit(false);
         self.placement = Some(request);
         self.reopen.clear_position();
         self.apply_placement(event_loop);

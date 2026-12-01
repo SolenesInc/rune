@@ -24,6 +24,8 @@ mod quit;
 mod shortcuts;
 mod states;
 mod system_material;
+#[cfg(all(test, target_os = "macos"))]
+mod testing;
 mod web_image;
 mod window;
 
@@ -94,6 +96,7 @@ pub use color::oklcha_wide;
 pub use compose::Compositor;
 pub use compose::EffectSlot;
 pub use compose::Frame;
+pub use compose::GpuHandle;
 pub use drag_out::DragImage;
 pub use drag_out::DragItem;
 pub use drag_out::DragOperation;
@@ -132,10 +135,13 @@ pub use el::DropFeedback;
 pub use el::DropInfo;
 pub use el::El;
 pub use el::GridRow;
+pub use el::GridTrack;
 pub use el::GrowthSpec;
 pub use el::HasPopup;
 pub use el::HelpKey;
-pub use el::{InlineIcon, InlineImage};
+pub use el::ImePurpose;
+pub use el::InlineIcon;
+pub use el::InlineImage;
 pub use el::InputMode;
 pub use el::LineFill;
 pub use el::LiveRegion;
@@ -156,6 +162,7 @@ pub use el::Shadow;
 pub use el::Shell;
 pub use el::Side;
 pub use el::SwipeEdge;
+pub use el::TextGeometryLine;
 pub use el::Tx;
 pub use el::VirtualItems;
 pub use el::anchor_rect;
@@ -197,13 +204,16 @@ pub use frame::presented::FramePresented;
 #[cfg(feature = "frame-profile")]
 #[doc(hidden)]
 pub use frame::profile::PHASES;
+pub use frame::profile::ThreadCpuMark;
 #[cfg(feature = "frame-profile")]
 #[doc(hidden)]
 pub use frame::profile::take_frame_phases;
+pub use frame::profile::thread_cpu_mark;
 #[cfg(feature = "frame-profile")]
 #[doc(hidden)]
 pub use frame::profile::thread_cpu_ms;
-pub use frame::profile::{ThreadCpuMark, thread_cpu_mark, thread_cpu_ns, thread_cpu_since};
+pub use frame::profile::thread_cpu_ns;
+pub use frame::profile::thread_cpu_since;
 pub use frame::stage::FrameStage;
 pub use frame::stage::FrameStageEvent;
 pub use frame::stage::StageBoundary;
@@ -272,7 +282,6 @@ pub use open_path::OpenPathError;
 pub use open_path::PathAction;
 pub use open_path::PathRequest;
 pub use open_url::OpenUrlError;
-pub use platform::preferences::{Appearance, last_appearance};
 pub use open_url::instance::release_instance;
 pub use open_url::instance::single_instance;
 pub use open_url::instance::url_schemes;
@@ -317,7 +326,9 @@ pub use platform::macos::appearance as macos_appearance;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use platform::macos::panel_bridge as macos_panel_bridge;
+pub use platform::preferences::Appearance;
 pub use platform::preferences::SystemContrast;
+pub use platform::preferences::last_appearance;
 pub use platform::scroll_bars::ScrollBars;
 #[doc(hidden)]
 pub use platform::scroll_bars::current_runtime_id;
@@ -369,6 +380,7 @@ pub use render::gpu_events::GpuEvent;
 pub use render::gpu_events::on_gpu;
 pub use render::prewarm_gpu;
 pub use render::prewarm_gpu_on;
+pub use render::prewarm_gpu_with;
 pub use render::set_gpu_memory_policy;
 pub use render::warm_gpu;
 pub use render::warm_gpu_cache;
@@ -383,6 +395,7 @@ pub use rune_core::machine;
 pub use rune_core::marks;
 pub use rune_core::prefs;
 pub use rune_core::shape;
+pub use rune_core::sync;
 pub use rune_core::task;
 pub use rune_core::theme;
 pub use rune_core::time;

@@ -164,9 +164,15 @@ impl Measurement<'_> {
             _ => panic!("virtual stack padding must be in points"),
         };
         let list = self.committed_node(path);
-        let v = self.virtuals.entry(path.to_owned()).or_default();
+        if !self.virtuals.contains_key(path) {
+            self.virtuals.insert(path.to_owned(), Default::default());
+        }
+        let v = self.virtuals.get_mut(path).expect("inserted above");
         let estimate = if el.style.whole_rows_column() { (estimate + 0.5).floor() } else { estimate };
-        v.scroll_path = scroll_path.to_owned();
+        if v.scroll_path != scroll_path {
+            v.scroll_path.clear();
+            v.scroll_path.push_str(scroll_path);
+        }
         // A retry keeps the viewport the last pass measured; `self.nodes` is the last commit's.
         if self.pass.trusts_estimates() { v.viewport = height; }
         let el_pad = el.style.padding();
@@ -519,7 +525,7 @@ fn node_at(path_ids: &HashMap<String, NodeId>, index: &NodeIndex, nodes: &[Node]
     let scan = || nodes.iter().position(|n| n.path == path && keep(n));
     let found = path_ids.get(path).and_then(|id| index.get(id)).copied()
         .filter(|&i| nodes.get(i).is_some_and(|n| n.path == path && keep(n)))
-        .or_else(&scan);
+        .or_else(scan);
     #[cfg(test)]
     assert_eq!(found, scan(), "finding {path:?} through its id differs from a scan");
     found

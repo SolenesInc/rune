@@ -138,6 +138,7 @@ pub(in crate::render) fn is_scissor_clip(clip: [f32; 4], fade: [u32; 4]) -> bool
 /// otherwise isolated layer leaves its upright hardware video layer on that very frame instead
 /// of waiting one frame for `SurfaceRenderer::drew_isolated`.
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn isolated_surfaces(
     draws: &[crate::native_surface::SurfaceDraw],
     instances: &[Instance],
@@ -222,18 +223,24 @@ pub(super) fn hide_unclosed(plan: &mut [Layer], open: &mut Vec<usize>, instances
     open.clear();
 }
 
+/// Layer target dimensions are rounded up to whole 64-pixel buckets.
+const BUCKET: u32 = 64;
+
 /// A target's texture size for `bounds`: whole 64-pixel buckets, beside the size it was asked for.
 fn bucket_of(bounds: [f32; 4]) -> ([u32; 2], u32, u32) {
     let (width, height) = (bounds[2] as u32, bounds[3] as u32);
-    ([width.div_ceil(64) * 64, height.div_ceil(64) * 64], width, height)
+    ([width.div_ceil(BUCKET) * BUCKET, height.div_ceil(BUCKET) * BUCKET], width, height)
 }
 
-/// Whether a target of `size` fits a layer drawing `width`×`height` (bucket `bucket`).
-/// The minimum bucket is unavoidable for tiny controls: do not recreate that same bucket
-/// every frame when rounding alone exceeds the 2x area limit.
+/// Whether a target of `size` fits a layer drawing `width`×`height` (bucket `bucket`), used alike
+/// when keeping a slot's target, handing one to a later layer, and claiming a parked spare.
+/// Exact-bucket targets always fit even when bucket rounding alone exceeds twice the layer's area,
+/// and the 2x area cap floors each axis to one bucket so tiny or thin layers keep a spare they
+/// claimed and do not thrash on every step.
 fn size_fits(size: [u32; 2], width: u32, height: u32, bucket: [u32; 2]) -> bool {
     size[0] >= width && size[1] >= height && (size == bucket
-        || u64::from(size[0]) * u64::from(size[1]) <= 2 * u64::from(width) * u64::from(height))
+        || u64::from(size[0]) * u64::from(size[1])
+            <= 2 * u64::from(width.max(BUCKET)) * u64::from(height.max(BUCKET)))
 }
 
 /// What a texel of a layer target costs.
@@ -484,6 +491,13 @@ impl Planner {
                 Disposition::Skip
             } else if bucket[0] > max_target || bucket[1] > max_target {
                 // No texture that size can be made: drawn unisolated beats failing the frame.
+                static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!(
+                        "rune: layer target {}x{} exceeds device max_texture_dimension_2d ({max_target}); drawing inline without layer isolation",
+                        bucket[0], bucket[1],
+                    );
+                }
                 Disposition::Inline
             } else {
                 Disposition::Render { rect: bounds, cache }
@@ -517,11 +531,7 @@ impl Planner {
                 }
             }
             if self.slots[index].is_none() {
-                let spare = self.parked.position(pools, |t| {
-                    let size = t.size;
-                    size[0] >= width && size[1] >= height
-                        && u64::from(size[0]) * u64::from(size[1]) <= 2 * u64::from(width.max(64)) * u64::from(height.max(64))
-                });
+                let spare = self.parked.position(pools, |t| size_fits(t.size, width, height, bucket));
                 match spare {
                     Some(at) => {
                         self.slots[index] = Some(self.parked.swap_remove(at));

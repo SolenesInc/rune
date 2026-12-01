@@ -335,7 +335,7 @@ fn compute_base(r: &Renderer) -> (u64, u64) {
         #[cfg(feature = "mermaid")]
         diagram_source_frame: _,
         missing_image: _,
-        tentative: _, current_block_key: _, flow: _,
+        tentative: _, current_block_key: _, trailing_last_line: _, flow: _,
     } = r;
     let mut h = PairHasher::new();
     (s, highlights, reveal.to_bits(), [*streaming, *tasks_read_only, *selectable, *scroll_wide, *wrap_anywhere, *hard_breaks, *link_menu],
@@ -484,8 +484,9 @@ impl Renderer {
         if !self.can_memo_links(!resolved.links.is_empty()) { return false; }
         (1u8, &*resolved).hash(h);
         self.hash_emoji(inl, h);
+        let code_ranges = self.code_link_ranges(&resolved);
         for (a, b, url) in &resolved.links {
-            self.code_link_color(*a, *b, &resolved).hash(h);
+            self.code_link_color_in(*a, *b, &code_ranges, &resolved.links).hash(h);
             self.hash_link_url(url, h);
         }
         true

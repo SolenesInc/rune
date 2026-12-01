@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::*;
 
+#[allow(clippy::large_enum_variant, reason = "built, matched and dropped in one call; boxing would only add an allocation")]
 pub(in crate::runtime) enum RemountOutcome {
     Measured(Measured),
     Retry,
@@ -33,6 +34,7 @@ struct ListPlan {
     selection_off: bool,
     quiet: Vec<bool>,
     built_rows: Vec<(usize, El)>,
+    #[allow(clippy::type_complexity)]
     keep_flat: Option<(u64, memo_reuse::InheritedFlatten, Option<Rc<(Anim, Anim)>>)>,
 }
 
@@ -141,6 +143,20 @@ impl CommitState {
     }
 }
 
+impl Node {
+    pub(in crate::runtime) fn take_moved(slot: &mut Self) -> Self {
+        let stub = Self::moved_stub(slot);
+        let mut n = std::mem::replace(slot, stub);
+        if !n.text.as_ref().is_some_and(|t| t.cold.live.is_some()) {
+            n.text_layout = None;
+            n.elided = None;
+            n.clear_tabular_layout();
+        }
+        n.clear_run_layout();
+        n
+    }
+}
+
 fn move_slice(
     old_nodes: &mut [Node],
     range: Range<usize>,
@@ -162,14 +178,7 @@ fn move_slice(
         let slot = &mut old_nodes[old_idx];
         taffy.reuse_slot(slot.taffy, new_idx as u32);
         let old_parent = slot.parent;
-        let stub = Node::moved_stub(slot);
-        let mut n = std::mem::replace(slot, stub);
-        if !n.text.as_ref().is_some_and(|t| t.cold.live.is_some()) {
-            n.text_layout = None;
-            n.elided = None;
-            n.clear_tabular_layout();
-        }
-        n.clear_run_layout();
+        let mut n = Node::take_moved(slot);
         n.scale_track = false;
         n.group_fade = false;
         n.virtual_mount = if k == 0 { root_virtual_mount.unwrap_or(false) } else { false };
@@ -222,14 +231,7 @@ impl EmitCtx<'_> {
         self.old_to_new[old_idx] = new_idx as u32;
         let slot = &mut self.old_nodes[old_idx];
         let old_parent = slot.parent;
-        let stub = Node::moved_stub(slot);
-        let mut n = std::mem::replace(slot, stub);
-        if !n.text.as_ref().is_some_and(|t| t.cold.live.is_some()) {
-            n.text_layout = None;
-            n.elided = None;
-            n.clear_tabular_layout();
-        }
-        n.clear_run_layout();
+        let mut n = Node::take_moved(slot);
         n.scale_track = false;
         n.group_fade = false;
         n.virtual_mount = virtual_mount;

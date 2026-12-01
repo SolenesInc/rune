@@ -272,8 +272,7 @@ fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, 
         (sp.start, sp.end) = (shift(sp.start), shift(sp.end));
     }
     for hl in &mut highlights {
-        let r = hl.range();
-        *hl = hl.clone().with_range(shift(r.start as u32) as usize..shift(r.end as u32) as usize);
+        (hl.start, hl.end) = (shift(hl.start), shift(hl.end));
     }
     let shown = marked(rich(shown, spans).text_highlights(highlights));
     tabs.iter().fold(shown, |el, t| el.uncopied(t.1 + 1..t.1 + 1 + t.2))

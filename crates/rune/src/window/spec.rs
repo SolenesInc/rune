@@ -26,6 +26,7 @@ pub(crate) use options::needs_no_redirection_bitmap;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
 pub(crate) use options::apply_unix_app_id;
 #[cfg(any(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")), test))]
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
 pub(crate) use options::effective_app_id;
 pub(crate) use options::{normalize_app_id, normalize_represented_file, sanitize_aspect_ratio};
 #[cfg(target_os = "macos")]
@@ -373,6 +374,9 @@ impl<S: 'static> WindowSpec<S> {
         on_open_files(f: fn(&mut S, &[std::path::PathBuf], &mut crate::Tx));
         /// Runs on the UI thread each time the native window is created, like `App::on_window`.
         on_window(f: impl FnMut(&crate::WindowHandle) + 'static);
+        /// Runs synchronously on the UI thread immediately before the native window is destroyed
+        /// or released, symmetric 1:1 with `on_window`, like [`App::on_window_released`].
+        on_window_released(f: impl FnMut(&crate::WindowHandle) + 'static);
         /// Called on the event thread after the first frame is ready, once per native creation.
         on_ready(f: impl FnMut(&crate::WindowHandle) + 'static);
         /// Hears this window's applied content size, scale, output presence, and

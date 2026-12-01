@@ -152,6 +152,7 @@ fn soft_breaks_in_every_inline_context_match_hard_breaks_and_default_stays_commo
                     missing_image: None,
                     #[cfg(feature = "mermaid")]
                     diagram_source_frame: None,
+                    trailing_last_line: RefCell::new(None),
                     flow: Cell::default(),
                 };
                 let blocks = std::slice::from_ref(b);

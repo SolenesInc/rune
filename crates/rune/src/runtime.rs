@@ -155,7 +155,7 @@ use motion::props::*;
 use motion::reveal_phase::{Arrival, RevealChain, RevealEffect, RevealEvent, RevealPhase};
 use motion::tracks::{SCROLL_DECAY, mark_ancestors, scroll_offsets};
 
-pub(crate) use paint::blend::{apron_key, glyph, icon_inst, premul};
+pub(crate) use paint::blend::{apron_key, glyph, icon_inst, icon_inst_filtered, premul};
 use paint::{
     border as border_paint, content as paint_content, exit_mask, keep as paint_keep, kept_paint, pixel_snap,
     raster_check, shadow as shadow_paint, slots as paint_slots, state as paint_state,
@@ -180,7 +180,7 @@ use scroll::{
     offset as scroll_offset, requests, sticky, touch as scroll_touch, watch as scroll_watch,
     wheel as scroll_wheel, x as scroll_x,
 };
-use scroll::drawn::PixelHold;
+use scroll::drawn::{PixelHold, SnapEvent, SnapPhase};
 use scroll::mode::ScrollMode;
 
 #[cfg(test)]
@@ -232,6 +232,8 @@ mod group_clip_tests;
 #[cfg(test)]
 mod grid_tests;
 #[cfg(test)]
+mod grid_tracks_tests;
+#[cfg(test)]
 mod truncate_tests;
 #[cfg(test)]
 mod truncate_fade_tests;
@@ -257,6 +259,8 @@ mod elements_tests;
 mod data_tests;
 #[cfg(test)]
 mod any_handlers_tests;
+#[cfg(test)]
+mod key_capture_tests;
 #[cfg(test)]
 mod on_key_tests;
 #[cfg(test)]

@@ -15,7 +15,7 @@ impl LayerSurface {
         let RawDisplayHandle::Wayland(display) = display else { return Err(NewError::Unavailable) };
         let want_keys = options.keys.takes_keys();
         if want_keys { compose::warm(); }
-        let globals = globals::SharedGlobals::acquire(display, namespace).ok_or(NewError::Unavailable)?;
+        let (globals, shell) = globals::SharedGlobals::acquire(display, namespace).ok_or(NewError::Unavailable)?;
         let queue = globals.conn().new_event_queue::<State>();
         let qh = queue.handle();
         let output = match output_id {
@@ -33,7 +33,7 @@ impl LayerSurface {
         region.destroy();
         // Preserve existing overlay-layer semantics. There is no layer above Overlay;
         // relative ordering of peers is compositor policy, unlike AppKit's numeric levels.
-        let layer = globals.shell().get_layer_surface(&surface, output.as_ref(), Layer::Overlay, namespace.to_owned(), &qh, ());
+        let layer = shell.get_layer_surface(&surface, output.as_ref(), Layer::Overlay, namespace.to_owned(), &qh, ());
         layer.set_keyboard_interactivity(wayland_interactivity(keyboard::interactivity(options.keys, layer.version(), hold_keys)));
         let shapes = globals.cursor_shape_manager();
         let text_input = want_keys
@@ -41,13 +41,30 @@ impl LayerSurface {
             .flatten()
             .zip(seat.as_ref())
             .map(|(manager, seat)| manager.get_text_input(seat, &qh, ()));
+        let mut idle_inhibit = idle_inhibit_machine::State::Idle;
+        let mut idle_inhibitor = None;
+        if options.inhibit_idle
+            && let Some(manager) = globals.idle_inhibit_manager()
+        {
+            for effect in idle_inhibit_machine::step(
+                &mut idle_inhibit,
+                idle_inhibit_machine::Event::Set { inhibit: true, manager_available: true },
+            ) {
+                if effect == idle_inhibit_machine::Effect::Create {
+                    idle_inhibitor = Some(manager.create_inhibitor(&surface, &qh, ()));
+                }
+            }
+        }
         let state = State {
             output: output_machine::SurfaceOutput::new(output_id),
+            released_outputs: Some(globals.released_outputs()),
             surface: Some(surface.clone()),
             want_pointer,
             want_keys,
             shapes,
             text_input,
+            idle_inhibit,
+            idle_inhibitor,
             ..State::default()
         };
         let seen_drain_gen = globals.inner_drain_gen();
@@ -205,6 +222,56 @@ impl LayerSurface {
         keyboard::supports_keys(self.options.keys, self.layer.version(), self.seat.is_some())
     }
 
+    /// Whether the compositor currently advertises `zwp_idle_inhibit_manager_v1`. Reads the shared
+    /// registry without binding the manager.
+    pub fn supports_idle_inhibit(&self) -> bool {
+        self.globals.has_idle_inhibit_manager()
+    }
+
+    /// Applies `inhibit` to this surface immediately without committing or waiting for a frame,
+    /// and returns whether the compositor currently advertises `zwp_idle_inhibit_manager_v1`.
+    pub fn set_inhibit_idle(&mut self, inhibit: bool) -> bool {
+        self.options.inhibit_idle = inhibit;
+        if self.state.readiness.closed() || self.state.readiness.closing() {
+            if self.state.end_idle_inhibit() {
+                self.flush_checked();
+            }
+            return self.globals.has_idle_inhibit_manager();
+        }
+        let need_create = inhibit && self.state.idle_inhibit == idle_inhibit_machine::State::Idle;
+        let manager = if need_create { self.globals.idle_inhibit_manager() } else { None };
+        let manager_available = if need_create {
+            manager.is_some()
+        } else {
+            self.globals.has_idle_inhibit_manager()
+        };
+        let mut sent = false;
+        for effect in idle_inhibit_machine::step(
+            &mut self.state.idle_inhibit,
+            idle_inhibit_machine::Event::Set { inhibit, manager_available },
+        ) {
+            match effect {
+                idle_inhibit_machine::Effect::Create => {
+                    if let Some(mgr) = &manager {
+                        let qh = self.queue.handle();
+                        self.state.idle_inhibitor = Some(mgr.create_inhibitor(&self.surface, &qh, ()));
+                        sent = true;
+                    }
+                }
+                idle_inhibit_machine::Effect::Destroy => {
+                    if let Some(inhibitor) = self.state.idle_inhibitor.take() {
+                        inhibitor.destroy();
+                        sent = true;
+                    }
+                }
+            }
+        }
+        if sent {
+            self.flush_checked();
+        }
+        manager_available
+    }
+
     pub fn has_keyboard_focus(&self) -> bool {
         self.state.keyboard_focus.focused()
     }
@@ -332,13 +399,19 @@ impl LayerSurface {
             return;
         }
         let qh = self.queue.handle();
-        let inner_err = self.globals.dispatch_inner_queue().err().map(DispatchError::Backend);
-        // Check output removal before dispatching our queue so a global_remove that landed in the
-        // same read as a post-close wl_callback.done resolves as OutputGone rather than Closed.
-        self.state.reconcile_output(&self.globals, &qh);
+        let inner_err = self.globals.move_inner_queue().err().map(DispatchError::Backend);
+        // Dispatch our surface queue first so `wl_surface.enter` / `leave` events from this read
+        // update `state.output` before `flush_globals_queue` releases removed `WlOutput` proxies
+        // or `reconcile_output` checks live globals. Any `CloseSync` `wl_callback.done` in this
+        // read marks `CloseSyncState::Answered` and waits until after `reconcile_output` so an
+        // output unplug in the same read still resolves as `OutputGone` rather than `Closed`.
         let dispatch_err = self.queue.dispatch_pending(&mut self.state).err().or(inner_err);
-        // Check again after dispatching wl_surface.enter/leave events from this turn.
+        self.globals.flush_globals_queue();
         self.state.reconcile_output(&self.globals, &qh);
+        if matches!(self.state.close_sync, CloseSyncState::Answered) {
+            self.state.close_sync = CloseSyncState::Idle;
+            self.state.step_readiness(readiness::Event::CloseSyncDone, self.globals.conn(), &qh);
+        }
         self.seen_drain_gen = self.globals.inner_drain_gen();
         let flush_err = self.queue.flush().err();
         let last_err = self.globals.conn().backend().last_error();
@@ -367,9 +440,12 @@ impl LayerSurface {
         if let Some((_, cb)) = self.state.frame_callback.take() {
             self.globals.conn().backend().destroy_object(&cb.id()).ok();
         }
-        if let Some(cb) = self.state.close_sync.take() {
+        if let CloseSyncState::Pending(cb) = std::mem::take(&mut self.state.close_sync) {
             self.globals.conn().backend().destroy_object(&cb.id()).ok();
+        } else {
+            self.state.close_sync = CloseSyncState::Idle;
         }
+        self.state.end_idle_inhibit();
         self.state.step_repeat(repeat::Event::Stop);
         self.state.reset_text_input_gone();
         self.state.input.clear();
@@ -383,6 +459,7 @@ impl LayerSurface {
         }
     }
 
+    #[allow(clippy::expect_used)]
     pub fn raw_handles(&self) -> (RawDisplayHandle, RawWindowHandle) {
         let surface = NonNull::new(self.surface.id().as_ptr().cast()).expect("live wl_surface");
         (
@@ -403,11 +480,12 @@ impl Drop for LayerSurface {
         self.state.reset_text_input_gone();
         // Drain pending events before destroying proxies so any queued `wl_keyboard.keymap` fd is
         // received and closed via `OwnedFd` rather than dropped open by libwayland.
-        let _ = self.globals.dispatch_inner_queue();
+        self.globals.dispatch_inner_queue().ok();
         drain_event_queue(&mut self.queue, &mut self.state);
         let backend = self.globals.conn().backend();
         if let Some((_, cb)) = self.state.frame_callback.take() { backend.destroy_object(&cb.id()).ok(); }
-        if let Some(cb) = self.state.close_sync.take() { backend.destroy_object(&cb.id()).ok(); }
+        if let CloseSyncState::Pending(cb) = std::mem::take(&mut self.state.close_sync) { backend.destroy_object(&cb.id()).ok(); }
+        self.state.end_idle_inhibit();
         if let Some(ti) = self.state.text_input.take() { ti.destroy(); }
         if let Some(shape) = self.state.shape.take() { shape.destroy(); }
         // `shapes` (`wp_cursor_shape_manager_v1`) is owned by `SharedGlobals`: drop the handle
@@ -429,7 +507,7 @@ impl Drop for LayerSurface {
         self.surface.destroy();
         // Drain again after destroying every per-surface proxy so `EventQueueInner` holds no
         // queued events (each retains `QueueHandle` in a cycle) and no proxy can enqueue more.
-        let _ = self.globals.dispatch_inner_queue();
+        self.globals.dispatch_inner_queue().ok();
         drain_event_queue(&mut self.queue, &mut self.state);
         self.queue.flush().ok();
     }
