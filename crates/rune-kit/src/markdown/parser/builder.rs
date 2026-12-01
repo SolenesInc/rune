@@ -40,7 +40,7 @@ pub(super) enum Fence {
 /// An emphasis, strong, strike or link run that has started and not yet ended.
 pub(super) struct Open {
     pub(super) start: usize,
-    style: Style,
+    pub(super) style: Style,
     url: Option<String>,
 }
 
@@ -557,7 +557,7 @@ pub(super) fn close(b: &mut Builder) {
 }
 
 /// Ends run `o` at the current end of the text.
-fn end_run(inl: &mut Inline, o: Open) {
+pub(super) fn end_run(inl: &mut Inline, o: Open) {
     let end = inl.text.len();
     if let Some(url) = o.url {
         inl.links.push((o.start, end, url));

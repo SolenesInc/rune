@@ -397,6 +397,30 @@ fn text_links_skip_ranges_that_overlap_leave_the_run_or_cut_a_character() {
 }
 
 #[test]
+fn inline_html_breaks_lines_and_styles_text_and_drops_other_tags() {
+    let src = "| a |\n|---|\n| one<br>two |\n\nSay <b>bold</b>, <kbd>Esc</kbd>, <s>old</s> and <name> here.\n";
+    let b = parse(src);
+    let Block::Table(t) = &b[0] else { panic!("{b:?}") };
+    assert_eq!(t.rows[0][0].text, "one\ntwo");
+    let Block::Para(p) = &b[1] else { panic!("{b:?}") };
+    assert_eq!(p.text, "Say bold, Esc, old and  here.");
+    let styled: Vec<(&str, Style)> = p.spans.iter().map(|&(a, z, s)| (&p.text[a..z], s)).collect();
+    assert_eq!(styled, [("bold", Style::Strong), ("Esc", Style::Code), ("old", Style::Strike)]);
+    let two = src.find("two").unwrap();
+    assert_eq!(find(src, "one two", Case::Insensitive).len(), 0, "a break is not a space");
+    assert_eq!(find(src, "two", Case::Insensitive), vec![vec![two..two + 3]]);
+    assert_eq!(parse("a </b> b").first(), parse("a  b").first(), "an unmatched closing tag ends nothing");
+}
+
+#[test]
+fn smart_punctuation_leaves_a_kbd_as_written() {
+    let smart = Reading { smart: true, ..Reading::LINKED };
+    let (blocks, ..) = parse_doc_with("Press <kbd>...</kbd> then wait...\n", smart);
+    let [Block::Para(p)] = blocks.as_slice() else { panic!("{blocks:?}") };
+    assert_eq!(p.text, "Press ... then wait…");
+}
+
+#[test]
 fn smart_punctuation_sets_prose_and_maps_each_piece_to_its_source() {
     let src = "\"Ship it...\" -- pages 3--4 :tada: `a--b \"c\"` <kbd>--x</kbd>\n";
     let smart = Reading { smart: true, ..Reading::LINKED };

@@ -5,6 +5,7 @@ use super::*;
 
 mod builder;
 mod html;
+mod inline_html;
 mod map;
 #[cfg(feature = "math")]
 mod math;
@@ -472,7 +473,7 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                             }
                         }
                     }
-                    if smart {
+                    if smart && !inl.2.iter().any(|o| o.style == Style::Code) {
                         let before = inl.1.text.chars().next_back();
                         for (piece, shown) in super::prose::pieces(t, before) {
                             let start = inl.1.text.len();
@@ -540,6 +541,7 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                     b.tasks[*idx] = Some((TaskState::from_checked(checked), range.start));
                 }
             }
+            Event::InlineHtml(html) => inline_html::inline(&mut b, &html, range),
             Event::Html(html) => {
                 if let Some((text, _, map)) = &mut b.html {
                     if range.len() == html.len() {
