@@ -168,7 +168,7 @@ fn external_link_wire_sends_serial_surface_without_app_id_destroys_on_done_timeo
     push_str(&mut done, "live-kwin-token");
     send_msg(&mut server_tx, tok1, 0, &done)?;
     host_read_once(&conn);
-    assert!(activator.has_pending_events());
+    assert!(activator.needs_wake_on_read());
     let launched = activator.poll_external_links(t0 + Duration::from_millis(5));
     assert_eq!(launched.len(), 1);
     assert_eq!(launched[0].0.url, "https://example.com/1");
@@ -240,6 +240,7 @@ fn external_link_wire_sends_serial_surface_without_app_id_destroys_on_done_timeo
         "unanswered token proxy must be destroyed on Activator drop"
     );
 
+    drop((_g, _q, _comp));
     drop(conn);
     drop(server_tx);
     server_thread.join().unwrap();
