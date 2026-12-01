@@ -94,7 +94,7 @@ index 3299790..38975da 100644
          .arg("--reply-timeout=100")
          .arg("--print-reply=literal")
 diff --git a/src/lib.rs b/src/lib.rs
-index a50e538..5d4f906 100644
+index a50e538..48ce0a9 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -5,8 +5,8 @@ use std::sync::Arc;
@@ -117,7 +117,7 @@ index a50e538..5d4f906 100644
  mod pointer;
  mod shadow;
  pub mod theme;
-@@ -40,6 +42,7 @@ use crate::theme::{
+@@ -40,12 +42,20 @@ use crate::theme::{
  
  use buttons::Buttons;
  use config::get_button_layout_config;
@@ -125,7 +125,29 @@ index a50e538..5d4f906 100644
  use parts::DecorationParts;
  use pointer::{Location, MouseState};
  use shadow::Shadow;
-@@ -143,6 +146,14 @@ where
+ use title::TitleText;
+ use wl_typed::WlTyped;
+ 
++/// The pool every part draws from, reserved once so it never grows while a window draws (Rune:
++/// vendor/sctk-adwaita.patch). WSLg's compositor, Weston 9 with its pixman renderer, reads an
++/// attached buffer through the pool mapping it had at attach, and a resize that moves the mapping
++/// crashes it. Interactive resizes kept about four frames of parts live, 4.3 MB at 1600x985; one
++/// frame's parts take 22 MB on an 8K output at scale 4. A page is allocated only once drawn into.
++const POOL_SIZE: usize = 256 << 20;
++
+ /// XXX this is not result, so `must_use` when needed.
+ type SkiaResult = Option<()>;
+ 
+@@ -105,7 +115,7 @@ where
+     ) -> Result<Self, Box<dyn Error>> {
+         let base_surface = WlTyped::wrap::<State>(base_surface.wl_surface().clone());
+ 
+-        let pool = SlotPool::new(1, shm)?;
++        let pool = SlotPool::new(POOL_SIZE, shm)?;
+ 
+         let decorations = Some(DecorationParts::new(
+             &base_surface,
+@@ -143,6 +153,14 @@ where
          self.dirty = true;
      }
  
@@ -140,7 +162,7 @@ index a50e538..5d4f906 100644
      fn precise_location(
          &self,
          location: Location,
-@@ -225,7 +236,6 @@ where
+@@ -225,7 +243,6 @@ where
          } else {
              true
          };
@@ -148,7 +170,7 @@ index a50e538..5d4f906 100644
  
          // Draw the borders.
          for (idx, part) in decorations
-@@ -265,12 +275,22 @@ where
+@@ -265,12 +282,22 @@ where
              // do invisible borders to enlarge the input zone.
              pixmap.fill(Color::TRANSPARENT);
  
@@ -172,7 +194,7 @@ index a50e538..5d4f906 100644
                  );
              }
  
-@@ -292,51 +312,23 @@ where
+@@ -292,51 +319,23 @@ where
                          self.mouse.location,
                      );
                  }
@@ -229,18 +251,18 @@ index a50e538..5d4f906 100644
 +                        scale,
 +                        rect.width,
 +                    );
-+                }
+                 }
 +                DecorationParts::LEFT => {
 +                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, false);
 +                }
 +                DecorationParts::RIGHT => {
 +                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, true);
-                 }
++                }
 +                _ => {}
              };
  
              if should_sync {
-@@ -770,6 +762,212 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
+@@ -770,6 +769,212 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
      pb.finish()
  }
  

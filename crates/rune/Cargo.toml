@@ -272,6 +272,11 @@ swash = { workspace = true }
 # Lines and words read from the accessibility tree as a screen reader's adapter reads them.
 accesskit_consumer = "0.39.2"
 
+# The compositor a window's Wayland decorations draw for in `tests/wayland_decorations.rs`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }
+
 # A UI Automation client for `tests/gui_harness/accessibility_windows.rs`.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
@@ -333,6 +338,9 @@ harness = false
 [[test]]
 name = "gui_harness"
 harness = false
+
+[[test]]
+name = "wayland_decorations"
 
 [lints]
 workspace = true

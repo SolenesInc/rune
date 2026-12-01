@@ -49,6 +49,13 @@ use shadow::Shadow;
 use title::TitleText;
 use wl_typed::WlTyped;
 
+/// The pool every part draws from, reserved once so it never grows while a window draws (Rune:
+/// vendor/sctk-adwaita.patch). WSLg's compositor, Weston 9 with its pixman renderer, reads an
+/// attached buffer through the pool mapping it had at attach, and a resize that moves the mapping
+/// crashes it. Interactive resizes kept about four frames of parts live, 4.3 MB at 1600x985; one
+/// frame's parts take 22 MB on an 8K output at scale 4. A page is allocated only once drawn into.
+const POOL_SIZE: usize = 256 << 20;
+
 /// XXX this is not result, so `must_use` when needed.
 type SkiaResult = Option<()>;
 
@@ -108,7 +115,7 @@ where
     ) -> Result<Self, Box<dyn Error>> {
         let base_surface = WlTyped::wrap::<State>(base_surface.wl_surface().clone());
 
-        let pool = SlotPool::new(1, shm)?;
+        let pool = SlotPool::new(POOL_SIZE, shm)?;
 
         let decorations = Some(DecorationParts::new(
             &base_surface,
