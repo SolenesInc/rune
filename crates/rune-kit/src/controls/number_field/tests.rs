@@ -147,11 +147,8 @@ fn glyph_opacity<S: 'static>(rt: &Runtime<S>, path_suffix: &str) -> f32 {
         .instances
         .iter()
         .find(|i| {
-            i.params[1] == rune::render::KIND_GLYPH
-                && i.rect[0] >= r[0]
-                && i.rect[0] < r[0] + r[2]
-                && i.rect[1] >= r[1]
-                && i.rect[1] < r[1] + r[3]
+            let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+            i.params[1] == rune::render::KIND_GLYPH && cx >= r[0] && cx < r[0] + r[2] && cy >= r[1] && cy < r[1] + r[3]
         })
         .unwrap_or_else(|| panic!("no glyph inside {path_suffix:?}"));
     let mut opacity = vec![1.0f32];
