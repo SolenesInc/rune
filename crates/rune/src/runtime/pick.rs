@@ -2,6 +2,8 @@
 //! picking options (`Pick`, `Picked`).
 use super::*;
 
+mod fork;
+
 /// An element [`Runtime::element_at`] found.
 ///
 /// `PartialEq` and `Eq` compare element identity (`path` and `key`), ignoring the queried
@@ -227,6 +229,9 @@ impl RuntimeCore {
     }
 
     pub(super) fn element_at_within(&self, within: Option<&str>, x: f32, y: f32, pick: Pick) -> Option<Picked> {
+        if let Some(painted) = self.painted_frame() {
+            return painted.element_at_within(within, x, y, pick);
+        }
         let scope = match within {
             Some(key) => Some(self.tree.selects_index(key)?),
             None => None,
@@ -288,6 +293,9 @@ impl RuntimeCore {
     }
 
     pub(super) fn elements_at_within(&self, within: Option<&str>, x: f32, y: f32, pick: Pick) -> Vec<Picked> {
+        if let Some(painted) = self.painted_frame() {
+            return painted.elements_at_within(within, x, y, pick);
+        }
         let scope = match within {
             Some(key) => match self.tree.selects_index(key) {
                 Some(i) => Some(i),
@@ -339,6 +347,9 @@ impl RuntimeCore {
 
     /// [`Runtime::contains`] with options, as [`Runtime::element_at_with`].
     pub fn contains_with(&self, key: &str, x: f32, y: f32, pick: Pick) -> bool {
+        if let Some(painted) = self.painted_frame() {
+            return painted.contains_with(key, x, y, pick);
+        }
         self.tree.index_of_path(key).or_else(|| self.tree.selects_index(key)).is_some_and(|i| self.pickable(i, x, y, pick))
     }
 

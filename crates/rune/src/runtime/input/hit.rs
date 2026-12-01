@@ -306,6 +306,16 @@ impl RuntimeCore {
     }
 
     pub(in crate::runtime) fn node_contains(&self, i: usize, x: f32, y: f32) -> bool {
+        self.node_contains_under(i, self.tree.nodes[i].parent, x, y)
+    }
+
+    pub(in crate::runtime) fn node_contains_under(
+        &self,
+        i: usize,
+        parent: Option<usize>,
+        x: f32,
+        y: f32,
+    ) -> bool {
         if !self.paint.turn_scratch.is_empty()
             && let Some(turn_k) = self.paint.inh_scratch.get(i).map(|h| h.turn).filter(|&k| k != 0)
             && let Some(&t) = self.paint.turn_scratch.get(turn_k as usize - 1)
@@ -315,7 +325,7 @@ impl RuntimeCore {
             if !contains(t.outer_clip.map(|v| v / s), x, y) {
                 return false;
             }
-            let lc = self.tree.nodes[i].parent
+            let lc = parent
                 .filter(|&p| self.paint.inh_scratch.get(p).is_some_and(|h| h.turn == turn_k))
                 .and_then(|p| self.paint.unturned_drawn.get(p))
                 .map_or(NO_CLIP, |u| u.1)
@@ -325,7 +335,7 @@ impl RuntimeCore {
             return contains(shown, ux, uy);
         }
         let r = self.drawn_edges(i);
-        let c = self.tree.nodes[i].parent.and_then(|p| self.paint.inh_scratch.get(p)).map_or(NO_CLIP, |h| h.clip).map(|v| v / self.env.scale);
+        let c = parent.and_then(|p| self.paint.inh_scratch.get(p)).map_or(NO_CLIP, |h| h.clip).map(|v| v / self.env.scale);
         let shown = intersect(r, c);
         contains(shown, x, y)
     }
