@@ -3,8 +3,8 @@
 //! click, inside memo'd rows and while the message streams in.
 
 use rune::runtime::ElementInfo;
-use rune::{Cursor, Cx, El, Env, Key, KeyEvent, Mods, Runtime, col, memo};
-use rune_kit::{Kit, Markdown};
+use rune::{Cursor, Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, col, memo};
+use rune_kit::{Kit, Markdown, TextInput};
 
 #[derive(Default)]
 struct S { msgs: Vec<String>, selectable: bool, opened: Vec<String> }
@@ -47,9 +47,9 @@ fn glyphs(rt: &Runtime<S>, path_end: &str) -> Vec<(f32, f32)> {
     out
 }
 
-fn tick(rt: &mut Runtime<S>) { rt.frame(1.0 / 60.0); }
+fn tick<T: 'static>(rt: &mut Runtime<T>) { rt.frame(1.0 / 60.0); }
 
-fn drag(rt: &mut Runtime<S>, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) {
+fn drag<T: 'static>(rt: &mut Runtime<T>, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) {
     rt.pointer_move(x0, y0);
     rt.pointer_down(x0, y0);
     tick(rt);
@@ -64,7 +64,7 @@ fn drag(rt: &mut Runtime<S>, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) {
 
 fn before(g: (f32, f32)) -> (f32, f32) { (g.0 - 3.0, g.1) }
 
-fn command(rt: &mut Runtime<S>, c: char) {
+fn command<T: 'static>(rt: &mut Runtime<T>, c: char) {
     rt.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ..Mods::default() } });
     tick(rt);
 }
@@ -271,4 +271,82 @@ fn a_drag_inside_a_markdown_link_selects_without_opening_while_a_click_opens() {
     rt.pointer_up(p20.0, p20.1);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.opened, ["https://example.com/report"], "plain click on Markdown link still opens it");
+}
+
+struct Noted { note: TextEdit, opened: Vec<String> }
+
+const NOTES: &str = "https://x.dev/n";
+
+fn noted(s: &Noted, _: &mut Cx<Noted>) -> El {
+    let k = Kit::neutral(true);
+    col().w_full().gap(24.0).padding(10.0)
+        .child(TextInput::new(&s.note).on_edit(|s: &mut Noted| &mut s.note).build(&k))
+        .child(Markdown::new(format!("Read [the notes]({NOTES}) first.")).selectable(true)
+            .on_link(|s: &mut Noted, url| s.opened.push(url.to_owned())).build(&k).key("md"))
+}
+
+/// Selectable markdown below a field that holds the keyboard.
+fn noted_runtime() -> Runtime<Noted> {
+    let mut rt = Runtime::new(Noted { note: TextEdit::new(""), opened: Vec::new() }, noted, (480.0, 400.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let field = rt.elements().into_iter().find(|e| e.role == "textbox").expect("the field").rect;
+    let at = (field[0] + field[2] / 2.0, field[1] + field[3] / 2.0);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    tick(&mut rt);
+    assert!(focused_role(&rt) == Some("textbox"), "the field holds the keyboard");
+    rt
+}
+
+fn focused_role(rt: &Runtime<Noted>) -> Option<&'static str> {
+    rt.elements().into_iter().find(|e| e.focused).map(|e| e.role)
+}
+
+fn link_rect(rt: &Runtime<Noted>) -> [f32; 4] {
+    let words = glyphs_of(rt, "md");
+    let (first, last) = (words[4], words[11]);
+    [first.0 - 2.0, first.1 - 4.0, last.0 - first.0 + 4.0, 8.0]
+}
+
+fn glyphs_of(rt: &Runtime<Noted>, key: &str) -> Vec<(f32, f32)> {
+    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let mut out: Vec<(f32, f32)> = rt.instances.iter()
+        .filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+        .map(|i| ((i.rect[0] + i.rect[2] / 2.0) / 2.0, (i.rect[1] + i.rect[3] / 2.0) / 2.0))
+        .filter(|&(x, y)| x >= e.rect[0] && x <= e.rect[0] + e.rect[2] && y >= e.rect[1] && y <= e.rect[1] + e.rect[3])
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// A drag that starts on a link selects from it and opens nothing, and its press takes the
+/// keyboard from the field, so the copy chord copies the selection.
+#[test]
+fn a_drag_from_a_link_selects_and_copies_though_a_field_held_the_keyboard() {
+    let mut rt = noted_runtime();
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let words = glyphs_of(&rt, "md");
+    let (from, to) = ((words[4].0 - 1.0, words[4].1), (words[words.len() - 1].0 + 3.0, words[4].1));
+    drag(&mut rt, from, to);
+    assert_eq!(rt.selected_text().as_deref(), Some("the notes first."));
+    assert!(rt.state.opened.is_empty(), "a drag opens nothing");
+    assert_ne!(focused_role(&rt), Some("textbox"), "the field gave up the keyboard");
+    command(&mut rt, 'c');
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("the notes first."));
+}
+
+/// A click on the link still opens it though a field held the keyboard.
+#[test]
+fn a_click_on_a_link_still_opens_it_though_a_field_held_the_keyboard() {
+    let mut rt = noted_runtime();
+    let link = link_rect(&rt);
+    let at = (link[0] + link[2] / 2.0, link[1] + link[3] / 2.0);
+    rt.pointer_move(at.0, at.1);
+    tick(&mut rt);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    tick(&mut rt);
+    assert_eq!(rt.state.opened, [NOTES]);
+    assert_eq!(rt.selected_text(), None);
 }

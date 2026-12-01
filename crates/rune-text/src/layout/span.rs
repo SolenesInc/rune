@@ -637,6 +637,8 @@ pub struct Link {
     pub focused: Option<LinkPaint>,
     #[doc(hidden)]
     pub help: Option<String>,
+    #[doc(hidden)]
+    pub part_of_text: bool,
 }
 
 impl Link {
@@ -653,7 +655,16 @@ impl Link {
             pressed: None,
             focused: None,
             help: None,
+            part_of_text: false,
         }
+    }
+    /// In selectable text, a press on the link moves the focus as a press on the text around
+    /// it does, so a field gives up the keyboard and the copy chord copies what a drag from the
+    /// link selects; a click still activates it. Without it a click on a link leaves the focus
+    /// where it is, so a composer keeps typing.
+    pub fn part_of_text(mut self) -> Self {
+        self.part_of_text = true;
+        self
     }
     /// Real address behind this link (such as an `http:`, `https:` or `mailto:` URL) when `id`
     /// is an internal key rather than a URL. Used by Rune's default link context menu

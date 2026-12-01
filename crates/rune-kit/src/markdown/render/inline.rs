@@ -277,9 +277,10 @@ impl Renderer {
     }
 }
 
-/// A highlight's button over `range`, a [`Markdown::on_highlight`] press as link `id`.
+/// A highlight's button over `range`, a [`Markdown::on_highlight`] press as link `id`: part of
+/// its text, so a press there focuses as a press on the passage does.
 pub(super) fn press_link(range: Range<usize>, id: &str) -> Link {
-    Link::new(range, id).role("button").hover(LinkPaint::new())
+    Link::new(range, id).role("button").hover(LinkPaint::new()).part_of_text()
 }
 
 /// `range` less the parts `links` cover, in order.

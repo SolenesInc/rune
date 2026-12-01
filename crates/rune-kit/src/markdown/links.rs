@@ -274,7 +274,11 @@ impl Renderer {
             Some(c) => LinkPaint::new().underline(c.alpha(0.4)),
             None => hover(url),
         };
-        let e = inl.links.iter().fold(e, |e, (a, b, url)| e.link(Link::new(*a..*b, url.clone()).hover(hover_at(*a, *b, url)).help(help(url))));
+        let link = |a: usize, b: usize, url: &str| {
+            let link = Link::new(a..b, url).hover(hover_at(a, b, url)).help(help(url));
+            if self.selectable { link.part_of_text() } else { link }
+        };
+        let e = inl.links.iter().fold(e, |e, (a, b, url)| e.link(link(*a, *b, url)));
         let e = if self.link_menu { e } else { e.link_menu(false) };
         let e = match &self.on_link { Some((f, _)) => f(e), None => e };
         let e = match &self.on_link_secondary { Some((f, _)) => f(e), None => e };

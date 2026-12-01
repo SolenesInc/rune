@@ -431,6 +431,11 @@ impl RuntimeCore {
         None
     }
 
+    /// Node `i`'s link `k` is part of its text for focus ([`crate::Link::part_of_text`]).
+    pub(in crate::runtime) fn link_part_of_text(&self, i: usize, k: usize) -> bool {
+        self.tree.nodes[i].text.as_ref().and_then(|t| t.cold.links.get(k)).is_some_and(|l| l.part_of_text)
+    }
+
     /// The link of node `i` under window point (x, y).
     pub(in crate::runtime) fn link_at(&self, i: usize, x: f32, y: f32) -> Option<usize> {
         if self.node_disabled(i) { return None; }

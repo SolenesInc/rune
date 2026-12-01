@@ -28,7 +28,8 @@ impl RuntimeCore {
     pub(in crate::runtime) fn apply_press_focus(&mut self, ti: usize, x: f32, y: f32, on_link: bool) {
         let n = &self.tree.nodes[ti];
         // Clicking a link leaves focus where it is (a composer keeps typing). Selectable text
-        // off its links isn't a control: the press blurs, as a click on plain content does.
+        // off its links, or on a link that is part of it (`Link::part_of_text`), isn't a
+        // control: the press blurs, as a click on plain content does.
         // Inside a control that owns its keyboard (`El::on_key`), a click on any part of it
         // focuses it, as a click on a table view's row focuses the table.
         // So does a click on plain content in a focusable scroll region, as a web page focuses a
@@ -146,7 +147,7 @@ impl RuntimeCore {
             return true;
         };
         let link = self.link_at(ti, x, y).filter(|_| !self.edit.selectable.phase.dragging());
-        let on_link = link.is_some();
+        let on_link = link.is_some_and(|k| !(self.is_selectable(ti) && self.link_part_of_text(ti, k)));
         // Any press breaks a pending pair unless it's the second press of it.
         let pending = self.pointer.press.take_first();
         if self.bare_drag_region(ti) {
