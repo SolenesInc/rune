@@ -310,3 +310,22 @@ fn boxed_text_input_and_text_field_neighbor_chrome_unchanged() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.copied, 1, "disabled TextField copy button ignores presses");
 }
+
+#[test]
+fn a_plain_field_s_text_starts_two_points_in_and_a_boxed_field_s_eight() {
+    struct S {
+        plain: TextEdit,
+        boxed: TextEdit,
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let k = Kit::neutral(true);
+        col()
+            .padding(20.0)
+            .child(TextInput::new(&s.plain).key("plain").plain().on_edit(|s: &mut S| &mut s.plain).build(&k))
+            .child(TextInput::new(&s.boxed).key("boxed").on_edit(|s: &mut S| &mut s.boxed).build(&k))
+    }
+    let s = S { plain: TextEdit::new(""), boxed: TextEdit::new("") };
+    let mut rt = Runtime::new(s, view, (600.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!((find(&rt, "plain").rect[0], find(&rt, "boxed").rect[0]), (22.0, 28.0));
+}
