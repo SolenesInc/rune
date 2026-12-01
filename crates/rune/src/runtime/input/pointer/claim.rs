@@ -158,7 +158,7 @@ impl RuntimeCore {
         while let Some(a) = p {
             if !self.subtree_exiting(a)
                 && !self.subtree_unmounted(a)
-                && self.pointer_allowed(a)
+                && self.allowed(a)
                 && self.drags_with(a, crate::PointerButton::Primary)
                 && let Some(axis) = self.tree.nodes[a].handlers.claims_drag_axis
             {
@@ -204,7 +204,7 @@ impl RuntimeCore {
         while let Some(a) = p {
             if !self.subtree_exiting(a)
                 && !self.subtree_unmounted(a)
-                && self.pointer_allowed(a)
+                && self.allowed(a)
                 && self.drags_with(a, crate::PointerButton::Primary)
                 && self.tree.nodes[a].handlers.claims_drag_axis == Some(horizontal)
             {
@@ -225,7 +225,7 @@ impl RuntimeCore {
         let Some(&ai) = self.tree.node_index.get(&node) else { return false };
         if self.subtree_exiting(ai)
             || self.subtree_unmounted(ai)
-            || !self.pointer_allowed(ai)
+            || !self.allowed(ai)
             || !self.drags_with(ai, crate::PointerButton::Primary)
             || self.tree.nodes[ai].handlers.claims_drag_axis != Some(horizontal)
         {

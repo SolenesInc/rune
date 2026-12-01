@@ -198,6 +198,10 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   element path, and the fork's test that each wide block keeps its own bar passes without it.
 - The block margins of fork main's row 95 (`paragraph_margin`, `list_margin`,
   `quote_margin`, `rule_margin`): upstream's margin builders, which take a top and a bottom.
+- The modal press-through of fork main's row 33 in upstream's `pointer/claim.rs`, which the
+  merge of upstream `7515dc393` extended there: no app or kit element combines
+  `claims_drag_axis` with `modal_press_through`, and the row's
+  `runtime::tests::modal_press_through` tests pass with upstream's `allowed`.
 - Left: `list_tabular_figures` (fork main's row 95). Upstream always sets ordered list
   numbers in tabular figures, so nothing turns it on, and the fork's test of it is not ported.
 - Left: an alert's bar running the whole height of its box (fork main's row 92). Upstream
