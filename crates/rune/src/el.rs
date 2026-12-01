@@ -54,6 +54,8 @@ pub(crate) mod virtual_list;
 pub(crate) mod virtual_rows;
 mod visual;
 mod visuals;
+mod window_layer;
+pub(crate) use window_layer::holds_window_layer;
 
 pub use a11y::{AutoComplete, Current, DrawnText, HasPopup, LiveRegion, Orientation};
 pub(crate) use a11y::{A11y, Checked};

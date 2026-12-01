@@ -173,7 +173,7 @@ impl ModalScope {
         // frame's resize edges (`titlebar::linux`).
         let caption = |n: &Node| matches!(n.key.as_deref(), Some(crate::titlebar::BUTTONS_KEY | crate::titlebar::EDGES_KEY))
             && n.parent.is_some_and(|p| nodes[p].key.as_deref() == Some(crate::titlebar::FRAME_KEY));
-        let mut members: Vec<bool> = nodes.iter().enumerate().map(|(i, n)| i == index || caption(n)).collect();
+        let mut members: Vec<bool> = nodes.iter().enumerate().map(|(i, n)| i == index || caption(n) || crate::el::holds_window_layer(&n.data)).collect();
         // Portals are root siblings. Follow their anchor ownership, including chained
         // popovers, rather than requiring their layout parent to be the modal.
         loop {
