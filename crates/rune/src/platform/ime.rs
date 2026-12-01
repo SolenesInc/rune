@@ -198,6 +198,7 @@ pub(crate) fn cancel(_window: &winit::window::Window) {}
 /// the character it types alone. While the input method is on, winit reports such a press
 /// only as the composition it opens.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub(crate) fn dead_key_press() -> Option<(crate::PhysicalKeyCode, crate::Mods, Option<char>)> {
     use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
     use winit::platform::scancode::PhysicalKeyExtScancode;
@@ -208,11 +209,11 @@ pub(crate) fn dead_key_press() -> Option<(crate::PhysicalKeyCode, crate::Mods, O
         (event.modifierFlags(), event.characters().is_some_and(|c| c.length() == 0), event.keyCode(),
             event.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next()))
     };
-    let option_only = flags.contains(NSEventModifierFlags::NSEventModifierFlagOption)
-        && !flags.intersects(NSEventModifierFlags::NSEventModifierFlagCommand | NSEventModifierFlags::NSEventModifierFlagControl);
+    let option_only = flags.contains(NSEventModifierFlags::Option)
+        && !flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
     if !option_only || !dead { return None; }
     let winit::keyboard::PhysicalKey::Code(key) = crate::PhysicalKeyCode::from_scancode(code.into()) else { return None };
-    let shift = flags.contains(NSEventModifierFlags::NSEventModifierFlagShift);
+    let shift = flags.contains(NSEventModifierFlags::Shift);
     Some((key, crate::Mods { alt: true, shift, ..crate::Mods::default() }, base))
 }
 
