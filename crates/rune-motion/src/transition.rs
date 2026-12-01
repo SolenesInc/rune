@@ -78,6 +78,9 @@ pub struct Effect {
     /// (`opacity`) and present (`1.0`). Defaults to `(0.0, 1.0)` (linear with presence).
     #[cfg_attr(feature = "serde", serde(default = "full_window"))]
     pub opacity_window: (f32, f32),
+    /// A removal that travels keeps its opacity instead of fading ([`Transition::leaves_opaque`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opaque: bool,
 }
 
 #[cfg(feature = "serde")]
@@ -116,6 +119,7 @@ impl Effect {
         small_scale: false,
         draw: 1.0,
         opacity_window: (0.0, 1.0),
+        opaque: false,
     };
 
     pub fn opacity(opacity: f32) -> Effect {
@@ -145,6 +149,7 @@ impl Effect {
             small_scale: self.small_scale || o.small_scale,
             draw: self.draw * o.draw,
             opacity_window: if self.opacity_window != (0.0, 1.0) { self.opacity_window } else { o.opacity_window },
+            opaque: self.opaque || o.opaque,
         }
     }
 
@@ -157,14 +162,15 @@ impl Effect {
     pub fn shows_nothing(&self) -> bool {
         // A fade window changes nothing when there is no fade.
         let opacity_window = if self.opacity == 1.0 { (0.0, 1.0) } else { self.opacity_window };
-        Effect { anchor: Effect::IDENTITY.anchor, small_scale: false, opacity_window, ..*self } == Effect::IDENTITY
+        Effect { anchor: Effect::IDENTITY.anchor, small_scale: false, opacity_window, opaque: false, ..*self } == Effect::IDENTITY
     }
 
     /// Kit's rules, enforced: scale in [0.9, 1.1] (never to or from 0; down to
     /// [`SMALL_SCALE_FLOOR`] with `small_scale`), blur sigma ≤ 4 pt, no blur on anything that
     /// travels (sliding content stays sharp), and nothing leaves at full opacity (removals force
     /// `opacity = 0.0`, following `opacity_window`; use [`Transition::fade_last`] to hold a
-    /// travelling exit's fade until the end of its travel).
+    /// travelling exit's fade until the end of its travel) unless it travels and asked to
+    /// ([`Transition::leaves_opaque`]).
     pub fn kit_rules(mut self, removal: bool) -> Effect {
         let floor = if self.small_scale { SMALL_SCALE_FLOOR } else { 0.9 };
         self.scale = self.scale.clamp(floor, 1.1);
@@ -176,7 +182,7 @@ impl Effect {
         let lo = lo.clamp(0.0, 1.0);
         let hi = hi.clamp(lo, 1.0);
         self.opacity_window = if hi - lo < MIN_OPACITY_WINDOW { (0.0, 1.0) } else { (lo, hi) };
-        if removal {
+        if removal && !(self.opaque && self.travels()) {
             self.opacity = 0.0;
         }
         self
@@ -326,6 +332,15 @@ impl Transition {
         self.pop_layout = false;
         self
     }
+    /// A removal that travels leaves at the opacity it sets rather than fading: content that
+    /// slides out of a clipped area with its neighbours, as a carousel's page or a row of
+    /// tiles scrolling past, which a fade would dim while it is still in view, however far it
+    /// travels. A removal that stays in place still fades.
+    pub fn leaves_opaque(mut self) -> Transition {
+        self.removal.opaque = true;
+        self
+    }
+
     /// Hold the removal's exit fade until the final `fraction` of presence (`0.001..=1.0`).
     ///
     /// Sets `removal.opacity_window` to `(0.0, hi)`, clamping `fraction` to `[0.001, 1.0]`
