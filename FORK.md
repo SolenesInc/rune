@@ -1,16 +1,26 @@
 # SolenesInc/rune
 
-This fork carries the patches attn's native app needs on top of upstream
-[anomalyco/rune](https://github.com/anomalyco/rune). The `attn` branch is
-upstream's `dev` with these patches; upstream is merged into it weekly and it is
-never rebased. attn's `docs/internal/rune-fork.md` has the rules.
+This is attn's own Rune: upstream [anomalyco/rune](https://github.com/anomalyco/rune)'s
+`dev` with the changes attn needs. Apps pin revisions of `main`, which is never
+rebased or force-pushed. Upstream's `dev` reaches `main` by a merge through a
+branch, and the merge base of the two says what has been taken. attn's
+`docs/internal/rune-fork.md` has the rules.
 
-A patch belongs here only when an app cannot do the job through Rune's public
-API or the raw window handle. Each line says what the patch changes, why the app
-cannot do it, and its test. Remove a line, and its patch, once upstream makes
-the patch unneeded.
+This file is the ledger. attn's `scripts/rune-bump` runs every test it names and
+fails when a commit it brings to `main`, other than a merge or a commit of
+upstream's `dev`, does not record itself here: the commit adds or extends its
+row. The script pushes a new `main` only once attn's native suite passes against
+it.
 
-| Patch | Why the app cannot do it | Test |
+## Our changes
+
+A change belongs here only when an app cannot do the job through Rune's public
+API or the raw window handle. Each row says what the change does, why it lives
+in Rune rather than in the app, and the tests that fail without it. Name each
+test by its path in backticks, followed by `(macOS)` or `(Linux)` when it runs
+only there. Remove a row, and its change, once upstream makes it unneeded.
+
+| Change | Why it lives in Rune | Test |
 |---|---|---|
 | A press that reaches a just-shown overlay before its first frame lays out the view first, so the press and its drag reach the element under the pointer (`overlay/input.rs`, `overlay/lifetime.rs`) | The overlay's event order is inside Rune; the app sees no press at all | `overlay::fork_tests::a_press_before_the_first_frame_after_show_reaches_the_view` |
 | An overlay that gives its GPU back when hidden removes its CAMetalLayer from the view, which otherwise keeps the last drawable (macOS, `overlay/surface.rs`, `platform/macos/surface.rs`) | The surface and its layer are Rune's | `platform::macos::surface::tests::a_released_surface_leaves_no_layer_in_its_view` (macOS) |
@@ -118,6 +128,18 @@ the patch unneeded.
 | `El::window_layer` marks an element as the window's, as the caption buttons are: an open modal leaves it and its subtree live to Tab, the pointer and assistive technology (`el/window_layer.rs`, `runtime/input/focus/mod.rs`). attn draws its notice, whose action reopens or retries, its chord labels and the leader's status over whatever view shows, and each must stay usable under every modal, rune-kit's menus and selects among them | Upstream's modal scope (#1550) keeps only the modal's subtree, the popovers anchored inside it and the caption buttons live, so a window-wide layer drawn after a modal went inert: its action took no press and assistive technology lost it | `el::window_layer::tests::a_window_layer_stays_live_over_an_open_modal_while_the_rest_of_the_view_goes_inert` |
 | winit's Wayland window decorations draw from one pool reserved up front instead of one that grows as they draw (`vendor/sctk-adwaita.patch`'s `POOL_SIZE`, re-made by `scripts/vendor-sctk-adwaita.sh`). WSLg's compositor, Weston 9 with its pixman renderer, reads a buffer it holds through the mapping its pool had at attach, so a pool that grew under the decorations' buffers moved that mapping and crashed the compositor about 2 s after a window opened, or on a resize. attn's app opens on WSLg's Wayland | winit builds the decorations from sctk-adwaita inside its own window, so an app can't reach their pool; an app that builds Rune repeats Rune's `[patch.crates-io]`, `sctk-adwaita` among it | `crates/rune/tests/wayland_decorations.rs` (Linux) |
 
+Four commits made before this file record themselves by hash: `94fb9287d`,
+`151c66df6` and `b69f3649d` carry the first three rows, and `52b61dfd1` reads a
+painted glyph's kind from `rune::render::KIND_GLYPH` in two kit tests.
+
+## Not carried over
+
+`main` was rebuilt on upstream's `dev` at `13a562d91`, taking only the rows
+attn's build and tests asked for. The ledger before the rebuild, with every row
+it lists, and each row's code, stay at `356148e63`, the first parent of the
+rebuild's merge. When attn needs one of those rows again, port its final form
+from there.
+
 Dropped when the fork moved to upstream `f3ab74c1`:
 
 - `RUNE_DESKTOP_FRAME_LOG` from `lens-fixes`: upstream's `--desktop --trace FILE`
@@ -183,5 +205,6 @@ Dropped when the fork was rebuilt on upstream `13a562d91`:
   `a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_it_committed`
   passes against it with `read_elements` for `find_elements` (`runtime/tests/pick_reads.rs`).
 
-The `fork macOS tests` workflow (`.github/workflows/fork-macos.yml`) runs the
-patched areas' tests on macOS for each push to `attn`.
+The `fork tests` workflow (`.github/workflows/fork-tests.yml`) runs the whole
+suite on Linux and macOS for each push to `main` and on request. It is the only
+run of a row whose test is marked `(macOS)`.
