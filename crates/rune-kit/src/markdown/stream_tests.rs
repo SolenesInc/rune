@@ -59,6 +59,7 @@ fn an_open_span_never_shows_its_markers() {
         "| a | **b** |\n|---|---|\n| `c` | *d* |",
         "See [the **docs**](https://example.com/a_b \"t\") and ![a chart](x.png), then *[more](y)*.",
         "- [ ] todo\n- [x] done",
+        "A claim [^1] and another[^note], then [a link](https://example.com).",
     ] {
         // An image becomes its own block when its URL arrives; compare the characters,
         // not the whitespace around that block.
