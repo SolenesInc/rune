@@ -12,7 +12,7 @@ use crate::fonts::{language, system_weight};
 use crate::raster::synthetic_bold;
 use crate::{
     Entry, HIDDEN_SIZE, INLINE_BOX, InlineAlign, InlineBoxRun, Ink, Keep, PILL_BARE, PILL_BOX, PillChip, PillMetrics, SPAN_BOX, Span, SpanBoxRun, TextInput, TextSystem, Trak,
-    family_list, font_trak, mono_tab_stops, named_list, shape_key,
+    family_list, font_trak, mono_tab_stops, shape_key,
 };
 use rune_core::tok::{Family, OpticalSize, TextStyle};
 
@@ -353,7 +353,7 @@ impl TextSystem {
             Family::Mono => with_symbols(self.mono.as_str(), mono_scripts),
             Family::Named(list) => {
                 let mut families = with_symbols(self.sans.as_str(), &[]);
-                families.splice(0..0, named_list(list));
+                families.splice(0..0, crate::fonts::generic_mono::named_families(list, system));
                 families
             }
             Family::SystemMono => {

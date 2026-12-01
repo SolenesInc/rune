@@ -6,6 +6,7 @@ pub(crate) mod default_fonts;
 pub mod face_weights;
 pub(crate) mod fallback;
 pub(crate) mod families;
+pub(crate) mod generic_mono;
 #[doc(hidden)]
 pub mod full_faces;
 pub(crate) mod hidden_axes;

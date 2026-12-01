@@ -6,7 +6,7 @@ use parley::{FontFamilyName, Layout, PositionedLayoutItem};
 use rune_core::tok::Family;
 use swash::FontRef;
 
-use crate::{Ink, TextLayout, TextSystem, family_list, is_hidden_size, measure, named_list, names_system_mono};
+use crate::{Ink, TextLayout, TextSystem, family_list, is_hidden_size, measure, names_system_mono};
 
 #[derive(Default)]
 struct Chosen {
@@ -185,6 +185,7 @@ impl TextSystem {
         family == rune_core::tok::Family::SystemMono
             || (self.slot_system_mono[1] && (family == rune_core::tok::Family::Mono || has_mono_span))
             || (self.slot_system_mono[0] && matches!(family, rune_core::tok::Family::Sans | rune_core::tok::Family::Named(_)))
+            || matches!(family, rune_core::tok::Family::Named(list) if crate::fonts::generic_mono::names_generic_mono(list))
     }
 
     /// Drops every layout, run and measurement shaped so far, for new families or a new
@@ -250,7 +251,7 @@ impl TextSystem {
         match family {
             Family::Sans => family_list(&self.sans, system, &self.sans).into_iter().find_map(&mut find),
             Family::Mono => family_list(&self.mono, system, &self.sans).into_iter().find_map(&mut find),
-            Family::Named(list) => named_list(list)
+            Family::Named(list) => crate::fonts::generic_mono::named_families(list, system)
                 .into_iter()
                 .chain(family_list(&self.sans, system, &self.sans))
                 .find_map(&mut find),
