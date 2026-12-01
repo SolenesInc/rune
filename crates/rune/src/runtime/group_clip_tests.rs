@@ -50,25 +50,18 @@ fn hovering_moves_the_clip_in_on_the_hover_frame_with_its_fade() {
 }
 
 #[test]
-fn leaving_moves_the_clip_back_to_the_box_with_the_groups_hover() {
+fn leaving_puts_the_clip_back_at_the_box_on_the_first_frame() {
     let mut rt = runtime(Direction::Ltr, 1.0);
     rt.pointer_move(20.0, 30.0);
     rt.frame(1.0 / 120.0);
     rt.pointer_move(250.0, 90.0);
     rt.frame(1.0 / 120.0);
-    let mut end = words(&rt).0[2];
-    assert!(end > 140.0, "the clip starts back on the first frame off the hover: {end}");
-    for _ in 0..240 {
-        if !rt.animating {
-            break;
-        }
+    assert_eq!(words(&rt).0, [0.0, 20.0, 200.0, 48.0], "the clip moves after the pointer left");
+    for _ in 0..60 {
         rt.frame(1.0 / 120.0);
-        let now = words(&rt).0[2];
-        assert!(now >= end, "the clip only moves back out: {end} then {now}");
-        end = now;
+        assert_eq!(words(&rt).0, [0.0, 20.0, 200.0, 48.0], "the clip moves after the pointer left");
     }
-    assert!(!rt.animating, "the group's hover lands");
-    assert_eq!(words(&rt).0, [0.0, 20.0, 200.0, 48.0], "the clip is back at the box");
+    assert!(!rt.animating);
 }
 
 #[test]
