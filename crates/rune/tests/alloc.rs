@@ -163,8 +163,8 @@ fn scroll_edge_fades_allocate_nothing_per_frame() {
     let (faded, faded_steady) = gliding(true);
     let (plain, plain_steady) = gliding(false);
     assert_eq!(faded, plain, "edge fades add no per-frame allocations while scrolling");
-    assert!(faded <= 2, "faded gliding scroll allocated {faded} times across 30 frames (at most one-time twin buffer growth)");
-    assert!(plain <= 2, "plain gliding scroll allocated {plain} times across 30 frames (at most one-time twin buffer growth)");
+    assert!(faded <= 3, "faded gliding scroll allocated {faded} times across 30 frames (at most one-time growth of the twin buffers and the kept paint's copy)");
+    assert!(plain <= 3, "plain gliding scroll allocated {plain} times across 30 frames (at most one-time growth of the twin buffers and the kept paint's copy)");
     assert_eq!(faded_steady, 0, "faded gliding scroll allocates nothing per steady-state frame");
     assert_eq!(plain_steady, 0, "plain gliding scroll allocates nothing per steady-state frame");
 }
