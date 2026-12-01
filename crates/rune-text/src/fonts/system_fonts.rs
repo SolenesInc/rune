@@ -22,6 +22,7 @@ mod coverage;
 mod direct_write;
 mod dirs;
 mod dispatch;
+mod fork;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
 mod installed;
@@ -46,6 +47,7 @@ mod platform {
     pub(super) fn prewarm() {}
 }
 pub use dirs::system_font_files;
+pub use fork::forget_script_matches_for_test;
 pub use installed::{InstalledFamily, installed_families};
 pub use switch::{set_system_fonts, system_fonts_enabled, without_system_fonts};
 pub(crate) use switch::replacement_mono_if_set;

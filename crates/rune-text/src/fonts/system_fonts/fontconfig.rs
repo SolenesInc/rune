@@ -87,6 +87,10 @@ fn script_cache() -> &'static Mutex<PathCache<([u8; 4], Option<Language>)>> {
     CACHE.get_or_init(|| Mutex::new(PathCache::new(MAX_SCRIPT_CACHE_ENTRIES, MAX_PATH_CACHE_BYTES)))
 }
 
+pub(super) fn forget_script_paths() {
+    *script_cache().lock().unwrap_or_else(|e| e.into_inner()) = PathCache::new(MAX_SCRIPT_CACHE_ENTRIES, MAX_PATH_CACHE_BYTES);
+}
+
 static EMOJI_CACHE: OnceLock<Option<(String, Vec<PathBuf>)>> = OnceLock::new();
 static MONO_CACHE: OnceLock<Option<(String, Vec<PathBuf>)>> = OnceLock::new();
 

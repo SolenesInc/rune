@@ -21,6 +21,7 @@ fn headless_runtimes_keep_async_system_fallbacks_disabled_and_deterministic() {
 
 #[test]
 fn live_runtime_async_system_fallbacks_wake_relayout_and_preserve_waker_on_replace() {
+    rune_text::fonts::system_fonts::forget_script_matches_for_test();
     let mut rt = Runtime::new(
         (),
         |_: &(), _| col().child(text("han \u{6F22}")),
