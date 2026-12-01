@@ -101,6 +101,7 @@ impl RuntimeCore {
             self.clear_text_selection();
         }
         let mut changed = moved && self.physical_focus_lost(app);
+        if moved { self.kbd.focus_lost_sent = false; }
         let prev = self.kbd.focus.path();
         let next = path.as_deref();
         if sync_all { self.kbd.synced_inputs_gen = self.kbd.synced_inputs_gen.wrapping_add(1); }
