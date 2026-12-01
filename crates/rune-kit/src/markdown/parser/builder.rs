@@ -65,6 +65,19 @@ pub(super) enum Container {
     /// A `<details>` block: its summary and the summary's map, whether it says `open`, and the
     /// source byte its tag starts at.
     Details(Inline, SpanMap, bool, usize),
+    /// A footnote's definition: its label, and the document's code sources and list items
+    /// read before it, set aside while it gathers its own.
+    Footnote(String, Vec<Source>, Vec<Option<(TaskState, usize)>>),
+}
+
+/// A footnote's definition (`[^label]: text`): what it says, with the code sources and list
+/// items inside it, which are drawn after the document's own.
+pub(super) struct Footnote {
+    pub(super) label: String,
+    pub(super) blocks: Vec<Block>,
+    pub(super) maps: Vec<BlockMap>,
+    pub(super) sources: Vec<Source>,
+    pub(super) tasks: Vec<Option<(TaskState, usize)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +120,11 @@ pub(super) struct Builder {
     pub(super) image_dests: Vec<(String, String)>,
     pub(super) skip_cell: bool,
     pub(super) tail: Tail,
+    /// The footnotes defined so far, in the source's order.
+    pub(super) footnotes: Vec<Footnote>,
+    /// The labels of the footnotes referred to, in the order of their first marks: a
+    /// footnote's number is its place here.
+    pub(super) noted: Vec<String>,
 }
 
 impl Builder {
@@ -135,6 +153,8 @@ impl Builder {
             image_dests: Vec::new(),
             skip_cell: false,
             tail: Tail::None,
+            footnotes: Vec::new(),
+            noted: Vec::new(),
         }
     }
 
@@ -177,6 +197,7 @@ impl Builder {
                     Container::Item(_) => 2,
                     Container::Table(..) => 2,
                     Container::Details(..) => 2,
+                    Container::Footnote(..) => 2,
                     Container::Root => 0,
                 })
                 .sum();
@@ -380,6 +401,10 @@ impl Builder {
                     rows.push(cell_maps);
                 }
                 self.push(Block::Table(t), BlockMap::Table { head, rows });
+            }
+            Container::Footnote(label, sources, tasks) => {
+                let (sources, tasks) = (std::mem::replace(&mut self.sources, sources), std::mem::replace(&mut self.tasks, tasks));
+                self.footnotes.push(Footnote { label, blocks, maps, sources, tasks });
             }
             Container::Root => {}
         }

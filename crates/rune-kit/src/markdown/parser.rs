@@ -11,7 +11,7 @@ mod math;
 mod table;
 
 use builder::{
-    Builder, Container, Fence, InlineKind, ListSlot, MAX_ELEMENT_DEPTH, MAX_FLATTENED_TAIL_ITEMS, MAX_TABLE_COLUMNS, QuoteSlot, close, open,
+    Builder, Container, Fence, Footnote, InlineKind, ListSlot, MAX_ELEMENT_DEPTH, MAX_FLATTENED_TAIL_ITEMS, MAX_TABLE_COLUMNS, QuoteSlot, close, open,
 };
 use map::{code_span_content_range, map_code_span};
 use table::pending_table;
@@ -94,6 +94,11 @@ pub(super) fn unpadded(text: &str) -> String {
         .replace(LINK_CLOSE, "")
 }
 
+/// `n` in superscript digits, a footnote's mark.
+fn superscript(n: usize) -> String {
+    n.to_string().bytes().map(|d| ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][usize::from(d - b'0')]).collect()
+}
+
 /// Parses `src` into blocks. Unclosed constructs are closed at the end of input.
 pub fn parse(src: &str) -> Vec<Block> {
     parse_doc(src, true).0
@@ -115,7 +120,7 @@ enum SkipMode {
 /// [`parse_doc_with`], and what the source ends inside.
 pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
     let mut b = Builder::new(how);
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_FOOTNOTES;
     #[cfg(feature = "math")]
     let (parse_src, mut math) = math::Math::prepare(src, opts);
     #[cfg(not(feature = "math"))]
@@ -277,6 +282,11 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                         b.quote_slots.push(QuoteSlot::Merged { stack_len: b.stack.len(), list_slots_len: b.list_slots.len() });
                     }
                 }
+                Tag::FootnoteDefinition(label) => {
+                    b.flush_inline();
+                    let (sources, tasks) = (std::mem::take(&mut b.sources), std::mem::take(&mut b.tasks));
+                    b.stack.push((Container::Footnote(label.into_string(), sources, tasks), Vec::new(), Vec::new()));
+                }
                 Tag::List(start) => {
                     b.flush_inline();
                     if (b.depth() + 2 <= MAX_ELEMENT_DEPTH && b.layout_fits(3))
@@ -417,7 +427,7 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                         }
                     }
                 },
-                TagEnd::Table => b.pop_container(),
+                TagEnd::Table | TagEnd::FootnoteDefinition => b.pop_container(),
                 TagEnd::Strikethrough if b.skip_strike_end => b.skip_strike_end = false,
                 TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => close(&mut b),
                 TagEnd::Image => {
@@ -515,6 +525,16 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
                 inl.1.text.push('\n');
                 inl.3.push(range, start..inl.1.text.len());
             }
+            Event::FootnoteReference(label) => {
+                let n = b.noted.iter().position(|l| **l == *label).unwrap_or_else(|| {
+                    b.noted.push(label.into_string());
+                    b.noted.len() - 1
+                });
+                let inl = b.inline();
+                let start = inl.1.text.len();
+                inl.1.text.push_str(&superscript(n + 1));
+                inl.3.push(range, start..inl.1.text.len());
+            }
             Event::TaskListMarker(checked) => {
                 if let Some((Container::Item(idx), _, _)) = b.stack.last() {
                     b.tasks[*idx] = Some((TaskState::from_checked(checked), range.start));
@@ -556,6 +576,27 @@ pub(super) fn parse_doc_tail(src: &str, how: Reading) -> (ParsedDoc, Tail) {
     {
         *blocks.last_mut().unwrap() = Block::Table(t);
         *maps.last_mut().unwrap() = map;
+    }
+    // Footnotes stand under a rule at the end, numbered by their first marks; one nothing
+    // refers to comes after those.
+    if !b.footnotes.is_empty() {
+        let place = |f: &Footnote| b.noted.iter().position(|l| *l == f.label).unwrap_or(usize::MAX);
+        let mut notes = std::mem::take(&mut b.footnotes);
+        notes.sort_by_key(place);
+        let (mut items, mut item_maps) = (Vec::new(), Vec::new());
+        for f in notes {
+            // A list item takes a place among the tasks, as `Tag::Item` gives each.
+            b.tasks.push(None);
+            b.tasks.extend(f.tasks);
+            b.sources.extend(f.sources);
+            items.push(f.blocks);
+            item_maps.push(f.maps);
+        }
+        for (block, map) in [(Block::Rule, BlockMap::None), (Block::List { start: Some(1), items }, BlockMap::List(item_maps))] {
+            blocks.push(block);
+            maps.push(map);
+            b.block_starts.push(src.len());
+        }
     }
     // Front matter that has not closed yet would read as a rule and text from any later cut.
     if src.lines().next().is_some_and(|l| l.trim_end() == "---") && !matches!(blocks.first(), Some(Block::FrontMatter(_))) {

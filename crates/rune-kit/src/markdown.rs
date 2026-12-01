@@ -41,6 +41,12 @@
 //! should link with at least `-C link-arg=-zstack-size=2097152` (`2 MiB`), and native targets
 //! without `stacker` should reserve at least `4 MiB` of UI-thread stack.
 //!
+//! **Footnotes.** A mark (`[^label]`) draws as its number in superscript digits, numbered by
+//! where each footnote is first referred to, and the definitions (`[^label]: text`) parse to
+//! a [`Block::Rule`] and a numbered [`Block::List`] at the end of the document, wherever the
+//! source has them. A mark with no definition stays as written. A source with a footnote
+//! parses whole each time it grows, as one with a reference definition does.
+//!
 //! **Keys.** Top-level blocks are keyed `b{index}` (or by [`Markdown::block_keys`]), list items
 //! `i{index}` and their blocks by `b{index}` inside the item. Appending to a stream only ever
 //! changes the last block or adds blocks after it, so earlier blocks keep their keys and never
