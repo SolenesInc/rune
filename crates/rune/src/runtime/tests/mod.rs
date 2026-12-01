@@ -7,6 +7,7 @@ mod app_input;
 mod person_acts;
 mod context_menu_key;
 mod controls_keep_focus;
+mod focus_leaves_with_its_control;
 mod disabled_builder_order;
 mod draw_on;
 mod edit;

@@ -30,6 +30,8 @@ pub(crate) struct ViewDefaults {
     pub(crate) web_focus: bool,
     /// [`Cx::controls_keep_focus`].
     pub(crate) controls_keep_focus: bool,
+    /// [`Cx::focus_leaves_with_its_control`].
+    pub(crate) focus_leaves_with_its_control: bool,
     /// [`Cx::press_on_return`].
     pub(crate) press_on_return: bool,
     /// [`Cx::force_focus_rings`].
@@ -179,6 +181,7 @@ impl CxCore {
     pub(crate) fn force_focus_rings(&mut self) { self.defaults.force_focus_rings = true; }
     pub(crate) fn web_focus(&mut self) { self.defaults.web_focus = true; }
     pub(crate) fn controls_keep_focus(&mut self) { self.defaults.controls_keep_focus = true; }
+    pub(crate) fn focus_leaves_with_its_control(&mut self) { self.defaults.focus_leaves_with_its_control = true; }
     pub(crate) fn press_on_return(&mut self) { self.defaults.press_on_return = true; }
     pub(crate) fn titlebar_height(&mut self, points: f32) { self.titlebar.height = Some(points.max(1.0)); }
     pub(crate) fn set_titlebar(&mut self, titlebar: crate::Titlebar) { self.titlebar.titlebar = Some(titlebar); }
@@ -620,6 +623,13 @@ impl<S> Cx<S> {
     /// every run of the view.
     #[inline(always)]
     pub fn controls_keep_focus(&mut self) { self.core.controls_keep_focus(); }
+    /// A focused control that leaves the view, or can no longer hold focus (disabled while
+    /// focused), takes focus with it: nothing is focused after, where Rune otherwise hands focus
+    /// to its neighbour so that it never falls to the window. For an app whose own keyboard
+    /// target, such as a terminal it draws, holds the keys while nothing is focused. A closing
+    /// modal still returns focus to its opener. Set it on every run of the view.
+    #[inline(always)]
+    pub fn focus_leaves_with_its_control(&mut self) { self.core.focus_leaves_with_its_control(); }
     /// Unmodified Return activates any focused focusable control with `on_press` (matching
     /// [`El::press_on_return`](crate::El::press_on_return) window-wide, including internal
     /// `rune-kit` buttons such as `Dialog` and `Popover` close buttons), without enabling

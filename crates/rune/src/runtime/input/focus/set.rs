@@ -218,6 +218,7 @@ impl RuntimeCore {
     /// started over at its top. A modal's own focus is left to the modal machine, which returns
     /// it where it was.
     pub(super) fn focus_fallback(&self, nodes: &[Node]) -> Option<String> {
+        if self.commit.defaults.focus_leaves_with_its_control { return None; }
         // A field that Escape blurred and that then closed (a comment box cancelled, gone once
         // its exit ends) counts as focused: the keyboard was on it, and nothing took focus since.
         let gone = self.kbd.focus.path().or_else(|| self.kbd.focus.now_or_blurred().or(self.kbd.focus.tab_start()).filter(|_| self.kbd.focus.keyboard()))?;
