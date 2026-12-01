@@ -12,10 +12,11 @@ fn within(path: &str, scope: &str) -> bool {
 }
 
 impl RuntimeCore {
-    /// Whether node `i` is a live, reachable scroll viewport on the horizontal or vertical axis.
+    /// Whether node `i` is a live scroll viewport on the horizontal or vertical axis that the
+    /// pointer reaches, as it does one behind a press-through modal (`El::modal_press_through`).
     pub(in crate::runtime) fn is_scroll_viewport(&self, i: usize, horizontal: bool) -> bool {
         let n = &self.tree.nodes[i];
-        n.scroll.is_some() && n.scroll_axes.has(horizontal) && !self.subtree_exiting(i) && self.allowed(i)
+        n.scroll.is_some() && n.scroll_axes.has(horizontal) && !self.subtree_exiting(i) && self.pointer_allowed(i)
     }
 
     /// Walks up from `start` through ancestors to the first live, reachable scroll viewport on
@@ -51,7 +52,7 @@ impl RuntimeCore {
         while let Some(a) = at {
             let scope = &self.tree.nodes[a].path;
             if let Some(i) = self.tree.nodes.iter().position(|n| n.named(key) && within(&n.path, scope)) {
-                return (!self.subtree_exiting(i) && self.allowed(i)).then_some(i);
+                return (!self.subtree_exiting(i) && self.pointer_allowed(i)).then_some(i);
             }
             at = self.tree.nodes[a].parent;
         }
