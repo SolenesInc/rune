@@ -8,12 +8,13 @@
 
 mod gpu;
 mod scenes;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use rune::compose::{Compositor, Frame, is_glyph};
-use rune::render::{Instance, KIND_GRADIENT, KIND_LAYER, KIND_LAYER_END, KIND_RECT};
+use rune::render::{Instance, KIND_LAYER, KIND_LAYER_END, KIND_RECT};
 use rune_fx::{BlurMode, Fx, FxFrame, FxLayer, MotionBlurParams, MotionSamples, Pose, Rect, Shape};
 use rune_light::{Light, LightRenderer, Prim, Scene as LightScene, Settings};
 use rune_motion::Vec2;
@@ -25,7 +26,7 @@ use crate::{Grab, Lab};
 use gpu::{HDR, Res, Timer, pass, pass_ts};
 use scenes::{Live, PrimCx, prim};
 
-pub(self) const SRC_MASK: u32 = 0;
+ const SRC_MASK: u32 = 0;
 const SRC_NODE: u32 = 1;
 
 #[derive(Clone, Copy)]
@@ -93,6 +94,15 @@ impl Cv<'_> {
     }
 }
 
+/// Applies flattened `KIND_LAYER` opacity to `ins` without corrupting non-colour `border` payloads
+/// (Windfoil outline glyphs store their GPU outline record metadata in `border`, wrapped images
+/// store their placed rect in `border`, and layer headers store rotation/pivot in `border`).
+ fn apply_opacity(ins: &Instance, opacity: f32) -> Instance {
+    let mut out = *ins;
+    out.scale_opacity(opacity);
+    out
+}
+
 #[derive(Default)]
 pub struct LabGfx {
     res: Option<Res>,
@@ -116,6 +126,10 @@ impl Compositor<Lab> for LabGfx {
         self.animating || self.view_pending
     }
 
+    fn release_gpu(&mut self) {
+        self.res = None;
+    }
+
     fn summary(&mut self, _device: &wgpu::Device) -> Option<String> {
         let (sum, n) = self.total_gpu;
         Some(if n > 0 {
@@ -126,13 +140,15 @@ impl Compositor<Lab> for LabGfx {
     }
 
     fn render(&mut self, f: &mut Frame<'_, Lab>) {
-        let started = Instant::now();
-        let rebuilt = self.res.as_ref().is_none_or(|r| r.size != f.size || r.format != f.format);
+        let started = rune::time::now();
+        let device_key = f.device_key();
+        let rebuilt = self.res.as_ref().is_none_or(|r| r.device_key != device_key || r.size != f.size || r.format != f.format);
         if rebuilt {
-            self.res = Some(Res::new(f.device, f.queue, f.size, f.format, f.ui));
+            self.res = None;
+            self.res = Some(Res::new(f.device, f.queue, device_key, f.size, f.format, f.ui));
         }
         self.view_pending = false;
-        let _ = f.device.poll(wgpu::PollType::Poll);
+        f.device.poll(wgpu::PollType::Poll).ok();
         let res = self.res.as_mut().unwrap();
         let gpu_ms = res.timer.as_mut().and_then(|t| t.begin(f.encoder));
         let rt = &mut *f.rt;
@@ -149,7 +165,7 @@ impl Compositor<Lab> for LabGfx {
             .filter_map(|sc| rt.presented(&format!("canvas-{}", sc.id())).map(|(r, a)| (*sc, [r[0], r[1]], a)))
             .filter(|c| c.2 > 0.001)
             .collect();
-        let s = &rt.state();
+        let s = &rt.state;
         let mut anim = false;
 
         // ---- lights and effect layers per visible canvas
@@ -250,10 +266,7 @@ impl Compositor<Lab> for LabGfx {
                 opacity = opacity_stack.pop().expect("balanced Rune layer scopes");
                 continue;
             }
-            let mut flattened = *ins;
-            flattened.fill = flattened.fill.map(|v| v * opacity);
-            flattened.border = flattened.border.map(|v| v * opacity);
-            if flattened.params[1] == KIND_GRADIENT { flattened.uv = flattened.uv.map(|v| v * opacity); }
+            let flattened = apply_opacity(ins, opacity);
             let ins = &flattened;
             let m = marks.get(i).copied().unwrap_or(0);
             if m == stage::STAGE_MARK && ins.params[1] == KIND_RECT {
@@ -335,12 +348,14 @@ impl Compositor<Lab> for LabGfx {
         let clear = rt.clear_color();
         let ranges = f.ui.prepare_lists(f.device, f.queue, &mut rt.text.atlas, &[&main, &base, &text, &nodel, &mask], f.size);
         let sources = [&res.pyramid.view, &res.node.view];
-        let stats = res.fx.prepare(
+        let enc = &mut *f.encoder;
+        let stats = res.fx.prepare_with_encoder(
             f.device,
             f.queue,
+            enc,
             &FxFrame { viewport: [w, h], scale, layers: &layers, backdrop: Some(&res.backdrop.view), sources: &sources },
+            &[],
         );
-        let enc = &mut *f.encoder;
         // GPU time spans the first pass the compositor records through the end of the resolve pass.
         let tq = res.timer.as_ref().and_then(Timer::query);
         let mut began = false;
@@ -466,11 +481,11 @@ impl Compositor<Lab> for LabGfx {
         let due = self.last_push.is_none_or(|p| now - p >= 0.25);
         let live_flip = self.shown.is_some_and(|(_, _, l)| l != anim);
         if due && (anim || moved) || live_flip {
-            let c = if self.cpu.1 > 0 { (self.cpu.0 / self.cpu.1 as f64) as f32 } else { rt.state().perf.cpu_ms };
-            let g = (self.gpu.1 > 0).then(|| (self.gpu.0 / self.gpu.1 as f64) as f32).or(rt.state().perf.gpu_ms);
+            let c = if self.cpu.1 > 0 { (self.cpu.0 / self.cpu.1 as f64) as f32 } else { rt.state.perf.cpu_ms };
+            let g = (self.gpu.1 > 0).then(|| (self.gpu.0 / self.gpu.1 as f64) as f32).or(rt.state.perf.gpu_ms);
             let key = ((c * 100.0).round() as i32, g.map(|g| (g * 100.0).round() as i32), anim);
             if self.shown != Some(key) {
-                rt.state_mut().perf = crate::Perf { cpu_ms: c, gpu_ms: g, draws: stats.drawn, live: anim };
+                rt.state.perf = crate::Perf { cpu_ms: c, gpu_ms: g, draws: stats.drawn, live: anim };
                 rt.invalidate();
                 self.view_pending = true;
                 self.shown = Some(key);
@@ -479,6 +494,6 @@ impl Compositor<Lab> for LabGfx {
             self.gpu = (0.0, 0);
             self.last_push = Some(now);
         }
-        rt.state_mut().now = now;
+        rt.state.now = now;
     }
 }

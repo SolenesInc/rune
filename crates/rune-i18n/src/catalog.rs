@@ -2,6 +2,7 @@
 //! locales, and one text blob plus span table per locale.
 
 use core::cmp::Ordering;
+use std::sync::OnceLock;
 
 /// One supported locale: the app's id for it (`zht`), its BCP 47 tag (`zh-Hant`), the name it
 /// shows in a language picker, in its own language (`繁體中文`), and whether it reads right to left.
@@ -38,31 +39,80 @@ impl LocaleInfo {
 /// One locale's messages: every present message concatenated into `text`, and `spans` holding
 /// a little-endian `(start, len)` pair of `u32`s per key, `start = u32::MAX` where the locale has
 /// no message for the key.
-#[derive(Clone, Copy, Debug)]
+///
+/// A locale's messages are in the program ([`Messages::new`]) or come at run time
+/// ([`Messages::later`], [`Catalog::load_json`]): a web build keeps only the source locale's in
+/// its module and fetches the one a page shows.
+#[derive(Debug)]
 pub struct Messages {
-    text: &'static str,
-    spans: &'static [u8],
+    embedded: Option<(&'static str, &'static [u8])>,
+    loaded: OnceLock<(&'static str, &'static [u8])>,
 }
 
 impl Messages {
     pub const fn new(text: &'static str, spans: &'static [u8]) -> Self {
-        Self { text, spans }
+        Self { embedded: Some((text, spans)), loaded: OnceLock::new() }
+    }
+
+    /// A locale whose messages come at run time: until then it has none, so every lookup falls
+    /// back to the source locale.
+    pub const fn later() -> Self {
+        Self { embedded: None, loaded: OnceLock::new() }
+    }
+
+    /// Whether the messages are here: in the program, or loaded.
+    pub fn present(&self) -> bool {
+        self.embedded.is_some() || self.loaded.get().is_some()
     }
 
     /// The message for key index `key`, or `None` when this locale lacks it.
     pub fn get(&self, key: usize) -> Option<&'static str> {
-        let at = key * 8;
-        let span = self.spans.get(at..at + 8)?;
+        let (text, spans) = self.embedded.or_else(|| self.loaded.get().copied())?;
+        let at = key.checked_mul(8)?;
+        let end = at.checked_add(8)?;
+        let span = spans.get(at..end)?;
+
         let start = u32::from_le_bytes([span[0], span[1], span[2], span[3]]);
         if start == u32::MAX {
             return None;
         }
         let len = u32::from_le_bytes([span[4], span[5], span[6], span[7]]);
-        self.text.get(start as usize..(start + len) as usize)
+        let text_end = start.checked_add(len)?;
+        text.get(start as usize..text_end as usize)
     }
 }
 
-/// Everything [`crate::codegen::generate`] emits, in one static.
+/// A locale's message for a key, borrowed from its blob.
+pub(crate) type Isolate<'f, 's> = dyn Fn(&str) -> Option<&'s str> + 'f;
+
+/// The messages for `keys` concatenated, and a `(start, len)` little-endian `u32` pair per key,
+/// `start = u32::MAX` for a key `message` has none for: a locale's blob, made the same way at
+/// build time (`codegen`) and at run time (`Catalog::load_json`). With `isolate`, a key the
+/// locale lacks takes that locale's message between LRI and PDI instead: the message the lookup
+/// falls back to (a missing plural category included, which `I18n::plural_form` takes from the
+/// source before the locale's `other`).
+pub(crate) fn blob<'m, 's>(keys: &[&str], message: impl Fn(&str) -> Option<&'m str>,
+    isolate: Option<&Isolate<'_, 's>>) -> (String, Vec<u8>) {
+    let mut text = String::new();
+    let mut spans = Vec::with_capacity(keys.len() * 8);
+    for key in keys {
+        let own = message(key);
+        let isolated = isolate.filter(|_| own.is_none()).and_then(|source| source(key)).map(|m| format!("\u{2066}{m}\u{2069}"));
+        let (start, len) = match own.or(isolated.as_deref()) {
+            Some(message) => {
+                let start = text.len() as u32;
+                text.push_str(message);
+                (start, message.len() as u32)
+            }
+            None => (u32::MAX, 0),
+        };
+        spans.extend_from_slice(&start.to_le_bytes());
+        spans.extend_from_slice(&len.to_le_bytes());
+    }
+    (text, spans)
+}
+
+/// Everything `codegen::generate` emits, in one static.
 #[derive(Debug)]
 pub struct Catalog {
     keys: &'static [&'static str],
@@ -93,6 +143,46 @@ impl Catalog {
 
     pub(crate) fn messages(&self, locale: usize) -> Option<&'static Messages> {
         self.messages.get(locale)
+    }
+
+    /// Whether `locale`'s messages are here (in the program, or loaded).
+    pub fn present(&self, locale: usize) -> bool {
+        self.messages.get(locale).is_some_and(Messages::present)
+    }
+
+    /// Fills a locale the build left for run time (`Messages::later`) from its messages as one
+    /// JSON object of key to message (the locale's layers merged, a later layer winning). Keys
+    /// the program doesn't have are skipped, and a key the object lacks falls back to the source
+    /// locale as ever. A locale that's here already is left as it is.
+    pub fn load_json(&self, locale: usize, json: &str) -> Result<(), String> {
+        let Some(messages) = self.messages.get(locale) else { return Err(format!("no locale {locale}")) };
+        if messages.present() { return Ok(()); }
+        let serde_json::Value::Object(map) = serde_json::from_str(json).map_err(|e| e.to_string())? else {
+            return Err("not a JSON object".into());
+        };
+        // As the build makes a right-to-left locale's blob: its missing messages are the
+        // source's, isolated.
+        let source = |key: &str| find(self.keys, key).and_then(|k| self.messages.first()?.get(k));
+        let rtl = self.locales.get(locale).is_some_and(LocaleInfo::rtl) && !self.locales.first().is_some_and(LocaleInfo::rtl);
+        let isolate: Option<&Isolate<'_, 'static>> = if rtl { Some(&source) } else { None };
+        let (text, spans) = blob(self.keys, |key| map.get(key).and_then(serde_json::Value::as_str), isolate);
+        messages.loaded.set((Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice()))).ok();
+        Ok(())
+    }
+
+    /// Fills a locale the build left for run time (`Messages::later`) from the blob the build
+    /// wrote for it (`codegen::generate_later`: `<id>.txt` and `<id>.spans`), with nothing to
+    /// parse. The blob must come from the same build as the program: its span table has one
+    /// entry per key, and one of another length is refused. A locale that's here already is left
+    /// as it is.
+    pub fn load_blob(&self, locale: usize, text: &'static str, spans: &'static [u8]) -> Result<(), String> {
+        let Some(messages) = self.messages.get(locale) else { return Err(format!("no locale {locale}")) };
+        if messages.present() { return Ok(()); }
+        if spans.len() != self.keys.len() * 8 {
+            return Err(format!("the span table has {} bytes, the catalog has {} keys", spans.len(), self.keys.len()));
+        }
+        messages.loaded.set((text, spans)).ok();
+        Ok(())
     }
 
     /// The key index for each CLDR category of a plural base, in [`crate::PluralCategory`] order.
@@ -174,3 +264,7 @@ const fn compare(a: &[u8], b: &[u8]) -> Ordering {
     }
     Ordering::Equal
 }
+
+#[cfg(test)]
+#[path = "catalog_tests.rs"]
+mod tests;

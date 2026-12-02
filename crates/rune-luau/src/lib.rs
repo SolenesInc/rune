@@ -26,11 +26,11 @@
 //!   `poll` receives; an idle script never enters its VM. A host's **`Signal`** has `Connect`,
 //!   `Once` and `Wait`; a `ScriptSignal` adds `Fire` and `Version`. Connections run as tasks.
 //! - **Errors never panic**: a failed render shows an error card, a failed task is logged, and a
-//!   watchdog stops any entry that runs past 250 ms.
+//!   watchdog stops any entry that uses more than 250 ms of its thread's CPU time.
 //! - **Hot reload**: [`Script::reload`] (or `Script::watch` with the `watch` feature) swaps the
 //!   VM, carrying `saveHotState()` into `loadHotState(state)`.
 //!
-//! Luau runs with native code generation on Linux (x86-64, arm64), and as its
+//! Luau runs with native code generation on Windows and Linux (x86-64, arm64), and as its
 //! interpreter on macOS, iOS and the web. On `wasm32-unknown-unknown`, Luau's C++ builds with
 //! WASI SDK: `scripts/web-build.sh` sets that up when `WASI_SDK_PATH` is set.
 
@@ -41,6 +41,7 @@ mod functions;
 mod options;
 mod require;
 mod script;
+mod scroll;
 mod sources;
 mod task;
 mod ui;
@@ -80,5 +81,5 @@ pub use workers::Completer;
 pub use workers::spawn_blocking;
 
 /// Whether this build compiles `--!native` modules to native code (the `native-code` feature, on
-/// Linux) rather than interpreting them.
+/// Windows and Linux) rather than interpreting them.
 pub const NATIVE_CODE: bool = cfg!(luau_jit);

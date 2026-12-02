@@ -59,7 +59,7 @@ fn per_corner_video_clip_matches_the_primitive_mask() {
     let surface = NativeSurface::new();
     surface.push_bytes(ByteFrame { width: 1, height: 1, format: Format::Bgra, color: ColorInfo::default(),
         planes: [vec![255; 4], vec![]] }, 1).unwrap();
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     // Compare mask coverage directly, without sRGB amplification of near-zero AA residuals.
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&gpu.device, format);
@@ -69,8 +69,7 @@ fn per_corner_video_clip_matches_the_primitive_mask() {
         for video in [false, true] {
             let mut rt = Runtime::new((surface.clone(), video, continuous), view, (64.0, 48.0), Env::new(true, 1.0));
             rt.frame(0.0);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 48));
             renderer.prepare_surfaces(&gpu.device, &gpu.queue, &rt.surfaces, (64, 48));
             outs.push(pixels(&gpu, &renderer, &target));
         }
@@ -121,14 +120,13 @@ fn rounded_clip_direct_nested_and_rectangular_intersections() {
         } else { el().child(capsule) }
     }
     assert_eq!(std::mem::size_of::<Instance>(), 128);
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 64, 48);
     for mode in 0..3 {
         let mut rt = Runtime::new(mode, view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
         rt.frame(0.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 48));
         if mode == 0 { assert_eq!(renderer.layer_stats().extra_passes, 0, "ordinary rounded clip stays direct"); }
         let out = pixels(&gpu, &renderer, &target);
         for y in 0..48 { for x in 0..64 {
@@ -153,7 +151,7 @@ fn rounded_clip_blurred_exiting_chip_stays_inside_capsule() {
             .fill(Color { r: 0.06, g: 0.32, b: 1.0, a: 1.0 })
             .child(crate::text("Leaving").color(Color::WHITE).absolute(8.0, 6.0))))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 896, 176);
     let mut plain = Runtime::new((false, Live::new([0.0; 2])), view, (448.0, 88.0), Env { scale: 2.0, system_dark: true });
@@ -162,9 +160,8 @@ fn rounded_clip_blurred_exiting_chip_stays_inside_capsule() {
     for (row, offset) in [0.0, 26.0, 32.0].into_iter().enumerate() {
         let mut outputs = Vec::new();
         for rt in [&mut plain, &mut clipped] {
-            rt.state().1.set([offset, 0.0]); rt.frame(0.0);
-            let core = &mut **rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (896, 176));
+            rt.state.1.set([offset, 0.0]); rt.frame(0.0);
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (896, 176));
             outputs.push(pixels(&gpu, &renderer, &target));
         }
         let mut retained = false;
@@ -203,11 +200,12 @@ fn rounded_clip_blurred_exiting_chip_stays_inside_capsule() {
 
 #[test]
 fn rounded_clip_preserves_every_primitive_lane_and_feathers() {
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&gpu.device, format);
     let target = Offscreen::with_format(&gpu.device, 64, 48, format);
     let mut atlas = crate::text::TextSystem::default().atlas;
+    atlas.data.resize(crate::text::ATLAS_SIZE.pow(2) as usize, 0);
     for y in 0..48 { atlas.data[y * crate::text::ATLAS_SIZE as usize..y * crate::text::ATLAS_SIZE as usize + 64].fill(128); }
     atlas.dirty = Some((0, 48));
     let mut images = crate::pixels::ImageAtlas::default();
@@ -255,7 +253,7 @@ fn rounded_clip_native_video_inherits_capsule_without_a_layer() {
         el().child(el().size(48.0, 32.0).absolute(8.0, 8.0).clip_rounded(16.0)
             .child(el().size(64.0, 48.0).absolute(-8.0, -8.0).native_surface(surface, SurfaceFit::Fill)))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 64, 48);
     let surface = NativeSurface::new();
@@ -263,8 +261,7 @@ fn rounded_clip_native_video_inherits_capsule_without_a_layer() {
         planes: [vec![255; 4], vec![]] }, 1).unwrap();
     let mut rt = Runtime::new(surface, view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 48));
     renderer.prepare_surfaces(&gpu.device, &gpu.queue, &rt.surfaces, (64, 48));
     assert_eq!(renderer.layer_stats().extra_passes, 0);
     let out = pixels(&gpu, &renderer, &target);
@@ -285,7 +282,7 @@ fn rounded_clip_live_truncated_text_preserves_corner_centres() {
         if s.2 { label = label.truncate_fade(); }
         el().child(capsule.child(label))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     for scale in [1.0, 2.0] { for truncate in [false, true] {
         let size = ((64.0 * scale) as u32, (48.0 * scale) as u32);
         let target = Offscreen::new(&gpu.device, size.0, size.1);
@@ -298,8 +295,7 @@ fn rounded_clip_live_truncated_text_preserves_corner_centres() {
             let mut outputs = Vec::new();
             for rt in [&mut plain, &mut clipped] {
                 rt.frame(0.0);
-                let core = &mut **rt;
-                renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, size);
+                renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
                 outputs.push(pixels(&gpu, &renderer, &target));
             }
             let mut cut = false;
@@ -329,7 +325,7 @@ fn live_text_clear_of_rounded_corners_draws_without_a_layer() {
             .absolute(10.0, 8.0).font(crate::TextStyle::new(20.0, 700.0)).color(Color::WHITE);
         el().child(card.child(label))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     for scale in [1.0, 2.0] {
         let size = ((136.0 * scale) as u32, (80.0 * scale) as u32);
         let target = Offscreen::new(&gpu.device, size.0, size.1);
@@ -343,8 +339,7 @@ fn live_text_clear_of_rounded_corners_draws_without_a_layer() {
             for rt in [&mut plain, &mut clipped] {
                 rt.frame(0.0);
                 assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER), "scale={scale} words={words}: no layer");
-                let core = &mut **rt;
-                renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, size);
+                renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
                 outputs.push(pixels(&gpu, &renderer, &target));
             }
             // The glyphs match; the card's own edge differs, a hard clip over its feathered fill.
@@ -370,7 +365,7 @@ fn rounded_clip_and_dissolve_follow_retained_presence() {
     let mut rt = Runtime::new(true, view, (80.0, 40.0), Env { scale: 2.0, system_dark: true });
     rt.frame(0.0);
     assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER));
-    *rt.state_mut() = false; rt.invalidate(); rt.frame(0.0); rt.frame(0.04);
+    rt.state = false; rt.invalidate(); rt.frame(0.0); rt.frame(0.04);
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[0] == 1.0 && f32::from_bits(i.fade[3]) == 40.0));
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[2] > 0.0));
     for _ in 0..120 { rt.frame(1.0 / 120.0); }
@@ -387,7 +382,7 @@ fn rounded_clip_leaves_central_scroll_rectangles_on_the_direct_path() {
         el().child(capsule.child(el().absolute(x, y).size(w, h).scroll(crate::ScrollSpec { stick_bottom: false })
             .child(el().size(120.0, 120.0).fill(Color::WHITE))))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 96, 64);
     for horizontal in [false, true] {
@@ -395,8 +390,7 @@ fn rounded_clip_leaves_central_scroll_rectangles_on_the_direct_path() {
         for rounded in [false, true] {
             let mut rt = Runtime::new((rounded, horizontal), view, (96.0, 64.0), Env::new(true, 1.0));
             rt.frame(0.0);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (96, 64));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (96, 64));
             assert_eq!(renderer.layer_stats().targets, 0);
             frames.push(pixels(&gpu, &renderer, &target));
         }
@@ -413,7 +407,7 @@ fn rounded_clip_single_line_input_keeps_the_original_mask() {
         el().child(capsule.child(crate::text_input(&s.1, crate::TextStyle::new(28.0, 700.0))
             .single_line().size(64.0, 40.0).absolute(8.0, 0.0)))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     for scale in [1.0, 2.0] {
         let size = ((96.0 * scale) as u32, (56.0 * scale) as u32);
         let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
@@ -423,11 +417,10 @@ fn rounded_clip_single_line_input_keeps_the_original_mask() {
             let mut rt = Runtime::new((rounded, crate::TextEdit::new("MMMMMMMMMMMM")), view,
                 (96.0, 56.0), Env::new(true, scale));
             rt.frame(0.0);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, size);
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
             frames.push(pixels(&gpu, &renderer, &target));
         }
-        assert!(frames[0].chunks_exact(4).any(|p| p[3] > 0));
+        assert!(frames[0].as_chunks::<4>().0.iter().any(|p| p[3] > 0));
         for y in 0..size.1 { for x in 0..size.0 {
             let a = mask(x as f32 + 0.5, y as f32 + 0.5,
                 [8.0, 8.0, 88.0, 48.0].map(|v| v * scale), 20.0 * scale);
@@ -440,7 +433,7 @@ fn rounded_clip_single_line_input_keeps_the_original_mask() {
 
 #[test]
 fn per_corner_continuous_card_clips_image_child_and_nested_layers() {
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 128, 96);
 
@@ -532,8 +525,7 @@ fn per_corner_continuous_card_clips_image_child_and_nested_layers() {
             );
             rt.frame(0.0);
             renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (128, 96));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (128, 96));
             if mode == 1 {
                 assert_eq!(renderer.layer_stats().extra_passes, 0, "mixed continuous clip stays on the direct path");
             } else if mode == 2 {
@@ -578,8 +570,7 @@ fn per_corner_continuous_card_clips_image_child_and_nested_layers() {
     let mut rt = Runtime::new(card_img, nested, (128.0, 96.0), Env::new(true, 1.0));
     rt.frame(0.0);
     renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (128, 96));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (128, 96));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "nested distinct per-corner clips open one outer layer");
     let out = pixels(&gpu, &renderer, &target);
     for (x, y) in [(24, 20), (103, 20), (103, 75), (24, 75)] {

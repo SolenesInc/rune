@@ -9,8 +9,22 @@ use smithay_client_toolkit::{
     subcompositor::{SubcompositorState, SubsurfaceData},
 };
 
-use crate::theme::{BORDER_SIZE, HEADER_SIZE, RESIZE_HANDLE_SIZE};
+use crate::theme::{BORDER_SIZE, CORNER_RADIUS, HEADER_SIZE, RESIZE_HANDLE_SIZE};
 use crate::{pointer::Location, wl_typed::WlTyped};
+
+/// The bottom part's input zone, which is its resize handle: it starts at the window's bottom
+/// edge, not at the part's top, since the part reaches a corner radius above the edge and must not
+/// take input there from the content.
+pub(crate) fn bottom_input_rect(surface_width: u32) -> Rect {
+    Rect {
+        x: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
+        y: CORNER_RADIUS as i32,
+        width: surface_width
+            .saturating_sub(BORDER_SIZE * 2)
+            .saturating_add(RESIZE_HANDLE_SIZE * 2),
+        height: RESIZE_HANDLE_SIZE,
+    }
+}
 
 /// The decoration's 'parts'.
 #[derive(Debug)]
@@ -101,14 +115,11 @@ impl DecorationParts {
                     x: -(BORDER_SIZE as i32),
                     y: 0,     // Defined by `Self::resize`.
                     width: 0, // Defined by `Self::resize`.
-                    height: BORDER_SIZE,
+                    // Reaches above the window's bottom edge, so the visible border can follow the
+                    // rounded corners the content leaves it (`Self::resize`).
+                    height: BORDER_SIZE + CORNER_RADIUS,
                 },
-                Some(Rect {
-                    x: BORDER_SIZE as i32 - RESIZE_HANDLE_SIZE as i32,
-                    y: 0,
-                    width: 0, // Defined by `Self::resize`,
-                    height: RESIZE_HANDLE_SIZE,
-                }),
+                Some(bottom_input_rect(0)),
             ),
             // Header.
             Part::new(
@@ -154,10 +165,11 @@ impl DecorationParts {
         self.parts[Self::HEADER].surface_rect.width = width;
 
         self.parts[Self::BOTTOM].surface_rect.width = width + 2 * BORDER_SIZE;
-        self.parts[Self::BOTTOM].surface_rect.y = height as i32;
-        self.parts[Self::BOTTOM].input_rect.as_mut().unwrap().width =
-            self.parts[Self::BOTTOM].surface_rect.width - (BORDER_SIZE * 2)
-                + (RESIZE_HANDLE_SIZE * 2);
+        // `CORNER_RADIUS` above the window's bottom edge, where its rounded corners are: the
+        // visible border is drawn in that part of it.
+        self.parts[Self::BOTTOM].surface_rect.y = height as i32 - CORNER_RADIUS as i32;
+        *self.parts[Self::BOTTOM].input_rect.as_mut().unwrap() =
+            bottom_input_rect(self.parts[Self::BOTTOM].surface_rect.width);
 
         self.parts[Self::TOP].surface_rect.width = self.parts[Self::BOTTOM].surface_rect.width;
         self.parts[Self::TOP].input_rect.as_mut().unwrap().width =

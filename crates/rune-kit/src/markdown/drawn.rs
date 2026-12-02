@@ -24,8 +24,8 @@ pub struct DrawnText {
 }
 
 /// Where a [`DrawnText`] sits, one step down from the document: the [`Block`]s it is in, by
-/// index among their siblings, and the item, table row and cell, diff line, `<details>`
-/// summary or group of a code block's lines that holds it.
+/// index among their siblings, and the item, table row and cell, diff line or `<details>`
+/// summary that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawnStep {
     Block(usize),
@@ -35,9 +35,6 @@ pub enum DrawnStep {
     Cell(usize),
     Line(usize),
     Summary,
-    /// The `k`th text of a code block longer than one text holds: its lines from `k` times
-    /// the group's length on, as the block draws them.
-    Group(usize),
 }
 
 use DrawnStep as Step;
@@ -72,7 +69,6 @@ impl Drawn {
                 Some(b'r') => seg[1..].parse().ok().map(Step::Row),
                 Some(b'c') => seg[1..].parse().ok().map(Step::Cell),
                 Some(b'l') => seg[1..].parse().ok().map(Step::Line),
-                Some(b'g') => seg[1..].parse().ok().map(Step::Group),
                 _ if seg == "th" => Some(Step::Head),
                 _ if seg == "summary" => Some(Step::Summary),
                 _ => None,
@@ -83,10 +79,6 @@ impl Drawn {
             if candidates(&deeper) > 0 {
                 at = deeper;
             }
-        }
-        let first_group = [at.as_slice(), &[Step::Group(0)]].concat();
-        if candidates(&at) > 1 && candidates(&first_group) > 0 {
-            at = first_group;
         }
         let mut found = self.texts.iter().enumerate().filter(|(_, t)| t.at.starts_with(&at));
         let (i, _) = found.next()?;
@@ -130,8 +122,8 @@ impl Markdown {
     /// takes back. A diagram drawn as a picture has no text.
     pub fn drawn(&self, k: &Kit) -> Drawn {
         let style = self.style.clone().unwrap_or_else(|| MarkdownStyle::from_kit(k));
-        let how = Reading { autolink: self.autolink, smart: self.smart };
-        let (blocks, _, _, starts, maps) = cache::doc_as(&self.src, how, false);
+        let how = Reading { autolink: self.autolink, hard_breaks: self.hard_breaks, smart: self.smart };
+        let ((blocks, _, _, starts, maps), _) = doc_cached_with_meta(&self.src, how);
         let keys = if self.block_keys.is_empty() { Vec::new() } else {
             starts.iter().map(|at| self.block_keys.iter().find(|(offset, _)| offset == at)
                 .map_or_else(String::new, |(_, key)| key.clone())).collect::<Vec<_>>()
@@ -150,10 +142,10 @@ fn collect(blocks: &[Block], maps: &[BlockMap], at: &mut Vec<Step>, code_style: 
         at.push(Step::Block(i));
         match (b, map) {
             (Block::Para(inl) | Block::Heading(_, inl), m) => push(out, at, &inl.text, inline_map(m)),
-            (Block::Code(code), m) => push_code_block(out, at, code, inline_map(m), code_style),
+            (Block::Code(code), m) => push_code(out, at, code, inline_map(m), code_style),
             #[cfg(feature = "mermaid")]
-            (Block::Mermaid(code), _) if crate::mermaid::supported(code) => {}
-            (Block::Mermaid(code), m) => push_code_block(out, at, code, inline_map(m), code_style),
+            (Block::Mermaid(code), _) if super::find::mermaid_supported(code) => {}
+            (Block::Mermaid(code), m) => push_code(out, at, code, inline_map(m), code_style),
             (Block::Diff(code), m) => {
                 let map = inline_map(m);
                 let mut start = 0;
@@ -168,14 +160,12 @@ fn collect(blocks: &[Block], maps: &[BlockMap], at: &mut Vec<Step>, code_style: 
             }
             (Block::Table(t), BlockMap::Table { head, rows }) => {
                 for (j, cell) in t.head.iter().enumerate() {
-                    if t.pictures.iter().any(|p| p.row.is_none() && p.column == j) { continue; }
                     at.extend([Step::Head, Step::Cell(j)]);
                     push(out, at, &cell.text, head.get(j).map(|m| m.0.clone()).unwrap_or_default());
                     at.truncate(at.len() - 2);
                 }
                 for (r, row) in t.rows.iter().enumerate() {
                     for (j, cell) in row.iter().enumerate() {
-                        if t.pictures.iter().any(|p| p.row == Some(r) && p.column == j) { continue; }
                         at.extend([Step::Row(r), Step::Cell(j)]);
                         push(out, at, &cell.text, rows.get(r).and_then(|m| m.get(j)).map(|m| m.0.clone()).unwrap_or_default());
                         at.truncate(at.len() - 2);
@@ -209,7 +199,7 @@ fn collect(blocks: &[Block], maps: &[BlockMap], at: &mut Vec<Step>, code_style: 
 
 fn inline_map(m: &BlockMap) -> Vec<(Range<usize>, Range<usize>)> {
     match m {
-        BlockMap::Inline(m) | BlockMap::Code(m) => m.0.clone(),
+        BlockMap::Inline(m) | BlockMap::Code(m) | BlockMap::Diff { map: m, .. } => m.0.clone(),
         _ => Vec::new(),
     }
 }
@@ -218,28 +208,12 @@ fn push(out: &mut Vec<DrawnText>, at: &[Step], text: &str, map: Vec<(Range<usize
     out.push(DrawnText { at: at.to_vec(), text: text.to_owned(), map });
 }
 
-/// A code text as [`tabbed`](super::render) draws it in `style`, its map moved past the
-/// padding the tabs gain.
+/// A code text as the renderer draws it in `style`, its map moved past the padding the tabs
+/// gain.
 fn push_code(out: &mut Vec<DrawnText>, at: &[Step], code: &str, map: Vec<(Range<usize>, Range<usize>)>, style: TextStyle) {
     let (shown, shift) = render::tab_shown(code, style);
     let map = map.into_iter().map(|(src, text)| (src, shift(text.start)..shift(text.end))).collect();
     out.push(DrawnText { at: at.to_vec(), text: shown, map });
-}
-
-/// A code block's texts as the renderer draws them: one, or for a block longer than
-/// [`render::CODE_GROUP_LINES`] lines, one per group of that many lines, each a
-/// [`Step::Group`].
-fn push_code_block(out: &mut Vec<DrawnText>, at: &[Step], code: &str, map: Vec<(Range<usize>, Range<usize>)>, style: TextStyle) {
-    push_code(out, at, code, map, style);
-    let groups = El::line_group_bytes(&out.last().expect("the block's text").text, render::CODE_GROUP_LINES);
-    if groups.len() == 1 {
-        return;
-    }
-    let whole = out.pop().expect("the block's text");
-    for (k, g) in groups.into_iter().enumerate() {
-        let map = map_within(&whole.map, g.clone());
-        out.push(DrawnText { at: [at, &[Step::Group(k)]].concat(), text: whole.text[g].to_owned(), map });
-    }
 }
 
 /// The pairs of `map` over text bytes `range`, as bytes from its start.

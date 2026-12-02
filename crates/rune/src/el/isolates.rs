@@ -8,7 +8,7 @@ use super::*;
 const MARK: u32 = 3;
 
 impl El {
-    /// Lays bytes `range` of a [`text`](crate::text) or [`rich`](crate::rich) element out as an
+    /// Lays bytes `range` of a [`text`](crate::text()) or [`rich`] element out as an
     /// isolate (UAX #9 LRI, RLI or FSI .. PDI): it reads in `dir` (`Auto` from its own first
     /// strong character) and the text around it reads as if it were one neutral character, so
     /// `src/app.ts`, `-v` or `npm install` in an Arabic sentence keeps its own order, and an
@@ -20,14 +20,17 @@ impl El {
     /// ([`El::pill`]) is an `Auto` isolate unless one is set over it. On a field this does
     /// nothing: a field isolates its own pills.
     ///
-    /// ```ignore
+    /// ```
+    /// # use rune::{Direction, Span, rich};
+    /// # let text = "run npm install now";
+    /// # let spans: Vec<Span> = Vec::new();
+    /// # let code = 4..15;
+    /// # let _ =
     /// rich(text, spans).isolate(code.clone(), Direction::Ltr)
+    /// # ;
     /// ```
     pub fn isolate(mut self, range: Range<usize>, dir: Direction) -> Self {
-        if self.cold.input.is_some() {
-            return self;
-        }
-        let Some(t) = &mut self.text else { return self };
+        let Some(t) = self.static_text_mut() else { return self };
         let ok = range.start < range.end && range.end <= t.content.len() && t.content.is_char_boundary(range.start) && t.content.is_char_boundary(range.end);
         let (a, b) = (range.start as u32, range.end as u32);
         if !ok || t.cold.isolates.iter().any(|&(s, e, _)| s < b && a < e) {
@@ -49,6 +52,16 @@ impl TextSpec {
             return;
         }
         let mut isolates = std::mem::take(&mut self.cold.isolates);
+        // A range that no longer fits the string (a template that took new words) can't slice it.
+        let len = self.content.len() as u32;
+        let mut end = 0;
+        isolates.retain(|&(a, b, _)| {
+            let fits = a >= end && a < b && b <= len
+                && self.content.is_char_boundary(a as usize)
+                && self.content.is_char_boundary(b as usize);
+            if fits { end = b; }
+            fits
+        });
         // A text laid out again keeps the marks it has.
         let marked_pill = |p: &crate::text::PillChip| {
             self.content[..p.start as usize].ends_with(['\u{2066}', '\u{2067}', '\u{2068}']) && self.content[p.end as usize..].starts_with('\u{2069}')
@@ -93,8 +106,23 @@ impl TextSpec {
         for r in &mut cold.strikes {
             (r.0, r.1) = marked.range(r.0, r.1);
         }
+        for r in &mut cold.overlines {
+            (r.0, r.1) = marked.range(r.0, r.1);
+        }
+        for b in &mut cold.span_boxes {
+            (b.start, b.end) = marked.range(b.start, b.end);
+        }
+        for r in &mut cold.no_wrap_ranges {
+            *r = marked.range(r.0, r.1);
+        }
+        for b in &mut cold.inline_boxes {
+            b.at = marked.range(b.at, b.at).0;
+        }
         for h in &mut cold.highlights {
             (h.start, h.end) = marked.range(h.start, h.end);
+        }
+        for f in &mut cold.line_fills {
+            (f.start, f.end) = marked.range(f.start, f.end);
         }
         for p in &mut cold.pills {
             (p.start, p.end) = marked.range(p.start, p.end);

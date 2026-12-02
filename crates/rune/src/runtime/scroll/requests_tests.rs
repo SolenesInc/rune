@@ -12,13 +12,9 @@ enum Input {
     FoldOpen { viewport: &'static str, mounted: Option<&'static str>, end: usize },
     Place { viewport: &'static str, first: bool, to: f64, at_end: bool }, Tail,
     EndGives { header: &'static str, pinned: &'static str }, EndClamp(Scene),
-    Frame { glide: &'static str, moving: &'static str, mounted: bool }, InputScroll, Destination,
+    Frame { glide: &'static str, moving: &'static str, mounted: bool }, Scrolled, Destination,
 }
 use Input::*;
-
-fn landing_of(viewport: &str) -> Landing {
-    if viewport == "a" { Landing::Center } else { Landing::Nearest }
-}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Old {
@@ -28,7 +24,7 @@ struct Old {
 #[derive(Clone, Debug, PartialEq)]
 struct OldKeep { path: String, viewport: String, was: f32, virtual_row: Option<(String, String, f32)>, hold: Option<(String, f32)> }
 #[derive(Clone, Debug, PartialEq)]
-struct OldReveal { viewport: String, scope: Option<String>, key: String, landing: Landing, at_end: bool }
+struct OldReveal { viewport: String, scope: Option<String>, key: String, center: bool, at_end: bool }
 
 #[derive(Debug, PartialEq)]
 enum Placement { None, Rest, Move(f64) }
@@ -58,7 +54,7 @@ impl Old {
                 if first {
                     self.scroll_reveals.retain(|r| r.viewport != viewport);
                     self.scroll_reveals.push(OldReveal { viewport: viewport.into(), scope: Some("scope".into()),
-                        key: "mark".into(), landing: landing_of(viewport), at_end });
+                        key: "mark".into(), center: viewport == "a", at_end });
                 } else if let Some(r) = self.scroll_reveals.iter_mut().find(|r| r.viewport == viewport) {
                     r.at_end |= at_end;
                 }
@@ -103,7 +99,7 @@ impl Old {
                 self.keeps.retain(|k| animating(&k.viewport));
                 self.scroll_reveals.retain(|r| gliding(&r.viewport) || (animating(&r.viewport) && mounted));
             }
-            InputScroll => { self.keeps.clear(); self.scroll_reveals.clear(); }
+            Scrolled => { self.keeps.clear(); self.scroll_reveals.clear(); }
             Destination => self.scroll_reveals.clear(),
         }
         Placement::None
@@ -112,7 +108,7 @@ impl Old {
 
 fn drive(requests: &mut Requests, input: Input) -> Placement {
     let anchor = |v: &str, p: &str, header: Option<&str>| Keep { path: p.into(), viewport: v.into(), was: 7.0, on_screen: None, virtual_row: None,
-        hold: header.map(|h| Hold { path: h.into(), inset: 1.0 }) };
+        hold: header.map(|h| Hold { path: h.into(), inset: 1.0 }), fallbacks: Vec::new() };
     let effects = match input {
         CaptureKey { viewport, virtualized, header } => requests.step(Event::Arrive(Request::Capture(Keep { virtual_row:
             virtualized.then(|| ("list".into(), "row".into(), 3.0)), ..anchor(viewport, "item", header) }))),
@@ -120,7 +116,7 @@ fn drive(requests: &mut Requests, input: Input) -> Placement {
         FoldOpen { viewport, mounted, end } => requests.step(FoldOpens { viewport, end,
             index: |path: &str| (Some(path) == mounted).then_some(1) }),
         Place { viewport, first, to, at_end } => requests.step(Event::Place { viewport, scope: Some("scope"),
-            key: "mark", landing: landing_of(viewport), first, at_end, from: 5.0, to }),
+            key: "mark", landing: if viewport == "a" { Landing::Center } else { Landing::Nearest }, first, at_end, from: 5.0, to }),
         Tail => requests.step(Event::NewTail { viewport: "a", key: "new" }),
         EndGives { header, pinned } => requests.step(EndTakesOver { giving: &[&header.to_string()],
             pinned: |v: &str| v == pinned }),
@@ -132,7 +128,7 @@ fn drive(requests: &mut Requests, input: Input) -> Placement {
         } }),
         Frame { glide, moving, mounted } => requests.step(Finish { gliding: |v: &str| v == glide,
             animating: |v: &str| v == moving, mounted: |_: &Reveal| mounted }),
-        InputScroll => requests.step(Event::Cancel),
+        Scrolled => requests.step(Event::Cancel),
         Destination => requests.step(Event::Destination),
     };
     match effects {
@@ -150,7 +146,7 @@ fn walk(inputs: &[Input], old: &Old, real: &Requests, sequence: &mut Vec<Input>)
         let snapshot = Old { keeps: real.keeps().map(|k| OldKeep { path: k.path.clone(), viewport: k.viewport.clone(),
             was: k.was, virtual_row: k.virtual_row.clone(), hold: k.hold.as_ref().map(|h| (h.path.clone(), h.inset)) }).collect(),
             scroll_reveals: real.reveals().map(|r| OldReveal { viewport: r.viewport.clone(), scope: r.scope.clone(),
-                key: r.key.clone(), landing: r.landing, at_end: r.at_end }).collect() };
+                key: r.key.clone(), center: r.landing == Landing::Center, at_end: r.at_end }).collect() };
         assert_eq!(snapshot, old, "{sequence:?}");
         walk(inputs, &old, &real, sequence);
         sequence.pop();
@@ -169,7 +165,7 @@ fn every_request_sequence_matches_the_separate_keep_and_reveal_lists() {
         EndGives { header: "header", pinned: "a" }, EndClamp(PINNED_PAST),
         Frame { glide: "b", moving: "", mounted: false }, Frame { glide: "", moving: "a", mounted: false },
         Frame { glide: "", moving: "a", mounted: true }, Frame { glide: "a", moving: "b", mounted: true },
-        InputScroll, Destination];
+        Scrolled, Destination];
     walk(INPUTS, &Old::default(), &Requests::default(), &mut Vec::new());
 }
 
@@ -191,4 +187,24 @@ fn every_keep_release_matches_the_old_conditions() {
         FoldOpen { viewport: "a", mounted: None, end: 2 },
         FoldOpen { viewport: "b", mounted: Some("item"), end: 2 }];
     walk(INPUTS, &Old::default(), &Requests::default(), &mut Vec::new());
+}
+
+#[test]
+fn stop_drops_only_the_target_viewports_reveals_and_keeps_holds() {
+    let mut reqs = Requests::default();
+    let anchor = |v: &str| Keep { path: "item".into(), viewport: v.into(), was: 7.0, on_screen: None, virtual_row: None, hold: None, fallbacks: Vec::new() };
+    reqs.step(Event::Arrive(Request::Capture(anchor("a"))));
+    reqs.step(Event::Arrive(Request::Capture(anchor("b"))));
+    reqs.step(Event::Place { first: true, scope: None, key: "r1", viewport: "a", landing: Landing::Center, at_end: false, from: 0.0, to: 100.0 });
+    reqs.step(Event::Place { first: true, scope: None, key: "r2", viewport: "b", landing: Landing::Center, at_end: false, from: 0.0, to: 100.0 });
+
+    reqs.step(Event::Stop { viewport: "missing" });
+    assert_eq!(reqs.reveals().count(), 2);
+    assert_eq!(reqs.keeps().count(), 2);
+
+    reqs.step(Event::Stop { viewport: "a" });
+    let reveals: Vec<&str> = reqs.reveals().map(|r| r.viewport.as_str()).collect();
+    let keeps: Vec<&str> = reqs.keeps().map(|k| k.viewport.as_str()).collect();
+    assert_eq!(reveals, vec!["b"], "only viewport a's reveal was dropped");
+    assert_eq!(keeps, vec!["a", "b"], "keep_on_screen holds stay intact");
 }

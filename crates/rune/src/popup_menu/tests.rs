@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Cx, El, Env, el};
+use crate::{Color, Cx, El, Env, el};
 
 #[derive(Default)]
 struct State { theme: String, picks: Vec<Option<String>>, anchor: Option<PopupAnchor>, hovers: Vec<bool>, extra: bool }
@@ -55,10 +55,10 @@ fn a_press_handler_asks_for_a_menu_that_opens_over_its_anchor() {
     assert_eq!(rt.take_popup(), None, "one menu at a time");
 
     rt.resolve_popup(Some("dark")).unwrap();
-    assert_eq!(rt.state().picks, [Some("dark".to_owned())]);
+    assert_eq!(rt.state.picks, [Some("dark".to_owned())]);
     assert_eq!(rt.popup_menu(), None);
     rt.frame(0.0);
-    assert_eq!(rt.state().theme, "dark");
+    assert_eq!(rt.state.theme, "dark");
 }
 
 #[test]
@@ -81,14 +81,14 @@ fn a_context_menu_opens_at_the_press() {
     assert_eq!(rt.resolve_popup(Some("nope")), Err(PopupMenuError::UnknownItem("nope".into())));
     assert!(rt.popup_menu().is_some(), "a refused answer leaves the menu open");
     rt.resolve_popup(Some("share")).unwrap();
-    assert_eq!(rt.state().picks, [Some("share".to_owned())], "submenu items answer too");
+    assert_eq!(rt.state.picks, [Some("share".to_owned())], "submenu items answer too");
     assert_eq!(rt.resolve_popup(None), Err(PopupMenuError::NotOpen));
 }
 
 #[test]
 fn a_point_anchor_with_a_selection_puts_that_item_under_the_point() {
     let mut rt = runtime();
-    rt.state_mut().anchor = Some((5.0, 6.0).into());
+    rt.state.anchor = Some((5.0, 6.0).into());
     click(&mut rt, "theme");
     let show = rt.take_popup().unwrap().unwrap();
     assert_eq!((show.at, show.positioned.as_deref(), show.min_width), ((5.0, 6.0), Some("system"), 0.0));
@@ -102,9 +102,9 @@ fn a_menu_that_cannot_open_answers_none() {
     rt.update(|_, tx| tx.popup_menu(PopupMenu::new().item(PopupItem::new("", "Blank")), "theme", record));
     rt.update(|_, tx| tx.popup_menu(theme_menu("light"), "theme", record));
     rt.open_popup_headless();
-    assert_eq!(rt.state().picks, [None, None, None], "a missing anchor, a repeated id and an empty id each answer None");
+    assert_eq!(rt.state.picks, [None, None, None], "a missing anchor, a repeated id and an empty id each answer None");
     assert_eq!(rt.popup_menu(), Some(&theme_menu("light")), "the next valid menu opens");
-    assert!(rt.popups.is_open());
+    assert!(rt.host.popup_is_open());
 }
 
 #[test]
@@ -117,10 +117,10 @@ fn menus_asked_for_together_open_one_after_another() {
     rt.open_popup_headless();
     rt.resolve_popup(None).unwrap();
     assert_eq!(rt.popup_menu(), Some(&theme_menu("dark")));
-    assert!(!rt.popups.is_open(), "the next waits for the host to open it");
+    assert!(!rt.host.popup_is_open(), "the next waits for the host to open it");
     rt.open_popup_headless();
     rt.resolve_popup(Some("light")).unwrap();
-    assert_eq!(rt.state().picks, [None, Some("light".to_owned())]);
+    assert_eq!(rt.state.picks, [None, Some("light".to_owned())]);
 }
 
 #[test]
@@ -140,8 +140,8 @@ fn clones_of_a_tx_share_one_request() {
     let mut tx = Tx::default();
     tx.popup_menu(theme_menu("system"), "theme", record);
     let clone = tx.clone();
-    assert!(clone.popups[0].take().is_some());
-    assert!(tx.popups[0].take().is_none(), "taken once, whichever clone the runtime reads");
+    assert!(clone.cold().unwrap().popups[0].take().is_some());
+    assert!(tx.cold().unwrap().popups[0].take().is_none(), "taken once, whichever clone the runtime reads");
 }
 
 #[test]
@@ -181,15 +181,15 @@ fn a_window_going_away_answers_every_waiting_menu_none_once() {
     let showing = Rc::new(Session::default());
     presenter.session = Some(showing.clone());
     presenter.cancel(&mut rt);
-    assert_eq!(rt.state().picks, [None, None, None]);
+    assert_eq!(rt.state.picks, [None, None, None]);
     assert_eq!(rt.popup_menu(), None);
-    assert!(!rt.popups.is_open());
+    assert!(!rt.host.popup_is_open());
     assert!(showing.is_cancelled(), "a tracking menu stops, and one not yet up never opens");
 
     showing.resolve(Some("dark".into()), None);
     assert!(!presenter.answer(&mut rt), "a late answer doesn't call back a second time");
     presenter.cancel(&mut rt);
-    assert_eq!(rt.state().picks, [None, None, None]);
+    assert_eq!(rt.state.picks, [None, None, None]);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_callback_that_always_asks_again_cannot_hold_a_closing_window() {
     let mut rt = runtime();
     rt.update(|_, tx| tx.popup_menu(theme_menu("system"), "theme", again));
     rt.cancel_popups();
-    assert_eq!(rt.state().picks.len(), 64);
+    assert_eq!(rt.state.picks.len(), 64);
     assert_eq!(rt.popup_menu(), None);
 }
 
@@ -211,12 +211,12 @@ fn a_menu_from_a_press_ends_the_hover_in_that_frame() {
     let (x, y) = rt.find("theme").unwrap();
     rt.pointer_move(x, y);
     rt.frame(0.0);
-    assert_eq!(rt.state().hovers, [true]);
+    assert_eq!(rt.state.hovers, [true]);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(rt.popup_menu().is_some());
-    assert_eq!(rt.state().hovers, [true, false], "the hover ends with the frame that asked for the menu");
+    assert_eq!(rt.state.hovers, [true, false], "the hover ends with the frame that asked for the menu");
     assert_eq!((rt.pointer(), rt.pressing()), (None, false), "nothing draws hovered or pressed under the menu");
 }
 
@@ -230,7 +230,7 @@ fn a_menu_from_an_update_ends_the_hover_when_it_opens() {
     rt.open_popup_headless();
     assert_eq!(rt.pointer(), None);
     rt.frame(0.0);
-    assert_eq!(rt.state().hovers, [true, false]);
+    assert_eq!(rt.state.hovers, [true, false]);
 }
 
 #[test]
@@ -250,12 +250,12 @@ fn a_menu_a_pick_asks_for_waits_for_the_element_the_pick_mounts() {
     assert!(!rt.popup_waits_for_layout());
     let show = rt.take_popup().unwrap().unwrap();
     assert_eq!((show.at, show.min_width), ((150.0, 5.0), 30.0));
-    assert_eq!(rt.state().picks, [Some("dark".to_owned())]);
+    assert_eq!(rt.state.picks, [Some("dark".to_owned())]);
 }
 
 #[test]
-fn support_is_macos() {
-    assert_eq!(popup_menu_supported(), cfg!(target_os = "macos"));
+fn support_is_macos_and_windows() {
+    assert_eq!(popup_menu_supported(), cfg!(any(target_os = "macos", target_os = "windows")));
 }
 
 #[test]
@@ -278,4 +278,111 @@ fn a_resolved_session_hands_over_its_answer_and_pointer_once() {
     assert_eq!(session.take_answer(), Some((Some("dark".into()), Some((3.0, 4.0)))));
     assert!(session.take_answer().is_none() && session.is_cancelled());
     assert!(session.cancel().is_none(), "a closed menu has nothing to stop");
+}
+
+#[test]
+fn entries_and_selected_id_expose_items_separators_submenus_and_metadata() {
+    let empty = PopupMenu::new();
+    assert!(empty.entries().is_empty());
+    assert_eq!(empty.selected_id(), None);
+
+    let shortcut: Shortcut = "mod+c".parse().unwrap();
+    let nested = PopupMenu::new().item(PopupItem::new("deep", "Deep"));
+    let menu = PopupMenu::new()
+        .items([PopupItem::new("copy", "Copy").checked(true).key_equivalent(shortcut.clone()).symbol("doc.on.doc")])
+        .separator()
+        .item(PopupItem::new("paste", "Paste").enabled(false))
+        .submenu("More", PopupMenu::new().item(PopupItem::new("share", "Share")).submenu("Nested", nested))
+        .submenu_enabled("Disabled", PopupMenu::new().item(PopupItem::new("hidden", "Hidden")), false)
+        .selected("copy");
+
+    assert_eq!(menu.selected_id(), Some("copy"));
+    assert_eq!(menu.entries().len(), 5);
+    match &menu.entries()[0] {
+        PopupEntry::Item(item) => {
+            assert_eq!(item.id(), "copy");
+            assert_eq!(item.title(), "Copy");
+            assert!(item.is_enabled());
+            assert!(item.is_checked());
+            assert_eq!(item.key_equivalent_shortcut(), Some(&shortcut));
+            assert_eq!(item.symbol_name(), Some("doc.on.doc"));
+        }
+        other => panic!("expected item at index 0, got {other:?}"),
+    }
+    assert_eq!(menu.entries()[1], PopupEntry::Separator);
+    match &menu.entries()[2] {
+        PopupEntry::Item(item) => {
+            assert_eq!(item.id(), "paste");
+            assert!(!item.is_enabled());
+            assert!(!item.is_checked());
+            assert_eq!(item.key_equivalent_shortcut(), None);
+            assert_eq!(item.symbol_name(), None);
+        }
+        other => panic!("expected item at index 2, got {other:?}"),
+    }
+    match &menu.entries()[3] {
+        PopupEntry::Submenu { title, menu: sub, enabled } => {
+            assert_eq!(title, "More");
+            assert!(*enabled);
+            assert_eq!(sub.entries().len(), 2);
+            assert!(matches!(&sub.entries()[0], PopupEntry::Item(i) if i.id() == "share"));
+            assert!(matches!(&sub.entries()[1], PopupEntry::Submenu { title, menu, enabled: true } if title == "Nested" && menu.entries().len() == 1));
+        }
+        other => panic!("expected enabled submenu at index 3, got {other:?}"),
+    }
+    match &menu.entries()[4] {
+        PopupEntry::Submenu { title, menu: sub, enabled } => {
+            assert_eq!(title, "Disabled");
+            assert!(!*enabled);
+            assert_eq!(sub.entries().len(), 1);
+        }
+        other => panic!("expected disabled submenu at index 4, got {other:?}"),
+    }
+}
+
+#[test]
+fn headless_runtime_can_inspect_open_popup_menu_entries_and_selected_id() {
+    let mut rt = runtime();
+    click(&mut rt, "theme");
+    let picker = rt.popup_menu().expect("picker menu open");
+    assert_eq!(picker.selected_id(), Some("system"));
+    let picker_items: Vec<(&str, &str, bool, bool)> = picker.entries().iter().filter_map(|e| match e {
+        PopupEntry::Item(i) => Some((i.id(), i.title(), i.is_enabled(), i.is_checked())),
+        _ => None,
+    }).collect();
+    assert_eq!(picker_items, [
+        ("system", "System", true, true),
+        ("light", "Light", true, false),
+        ("dark", "Dark", true, false),
+    ]);
+    rt.resolve_popup(None).unwrap();
+
+    rt.secondary_down(30.0, 70.0);
+    rt.secondary_up(30.0, 70.0);
+    rt.frame(0.0);
+    let ctx = rt.popup_menu().expect("context menu open");
+    assert_eq!(ctx.selected_id(), None);
+    assert_eq!(ctx.entries().len(), 4);
+    assert!(matches!(&ctx.entries()[0], PopupEntry::Item(i) if i.id() == "copy" && i.is_enabled()));
+    assert!(matches!(&ctx.entries()[1], PopupEntry::Separator));
+    assert!(matches!(&ctx.entries()[2], PopupEntry::Item(i) if i.id() == "paste" && !i.is_enabled()));
+    assert!(matches!(&ctx.entries()[3], PopupEntry::Submenu { title, menu, enabled: true }
+        if title == "More" && matches!(menu.entries(), [PopupEntry::Item(i)] if i.id() == "share")));
+    rt.resolve_popup(Some("copy")).unwrap();
+    assert!(rt.popup_menu().is_none());
+}
+
+#[test]
+fn a_style_reaches_the_menu_json_with_only_what_it_sets() {
+    let plain = PopupMenu::new().item(PopupItem::new("open", "Open"));
+    assert!(plain.to_json().get("style").is_none());
+    let style = PopupMenuStyle::new().background(Color::BLACK).highlight(Color::WHITE.alpha(0.5))
+        .font_family("  \"Inter, sans-serif ").corner_radius(0.0).padding(-2.0).font_size(f32::NAN).line_height(0.0);
+    let inner = PopupMenu::new().item(PopupItem::new("share", "Share")).style(PopupMenuStyle::new().text(Color::BLACK));
+    let v = plain.submenu("More", inner).style(style).to_json();
+    assert_eq!(v["style"], serde_json::json!({
+        "bg": "#000000ff", "hover": "#ffffff80", "fontFamily": "\"Inter, sans-serif", "radius": 0.0, "padding": 0.0,
+    }));
+    // A submenu draws with the top menu's style, so its own isn't sent.
+    assert!(v["items"][1]["menu"].get("style").is_none());
 }

@@ -54,21 +54,21 @@ fn climb(at: &[f64], width: f32) -> (Vec<f32>, Vec<f32>) {
     rt.frame(0.0);
     for _ in 0..60 { rt.frame(1.0 / 120.0); }
     let top = |rt: &Runtime<Chat>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("r0")).unwrap().rect[1];
-    let reply = rt.nodes.iter().find(|n| n.key.as_deref() == Some("reply")).unwrap().id;
+    let reply = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("reply")).unwrap().id;
     let (mut ys, mut lags, mut next, mut t) = (Vec::new(), Vec::new(), 0, 0.0);
     let end = at.last().copied().unwrap_or(0.0) + 1.5;
     while t < end {
         t += 1.0 / 120.0;
         while next < at.len() && at[next] <= t {
-            if !rt.state().text.is_empty() { rt.state_mut().text.push(' '); }
-            rt.state_mut().text.push_str(WORDS[next % WORDS.len()]);
+            if !rt.state.text.is_empty() { rt.state.text.push(' '); }
+            rt.state.text.push_str(WORDS[next % WORDS.len()]);
             next += 1;
-            rt.state_mut().streaming = next < at.len();
+            rt.state.streaming = next < at.len();
             rt.invalidate();
         }
         rt.frame(1.0 / 120.0);
         ys.push(top(&rt));
-        lags.push(rt.grows.get(&reply).map_or(0.0, |g| g.target - g.h));
+        lags.push(rt.motion.grows.get(&reply).map_or(0.0, |g| g.target - g.h));
     }
     (ys, lags)
 }

@@ -8,7 +8,9 @@ pub const SHADOW_SIZE: u32 = 43;
 const SHADOW_PARAMS_ACTIVE: (f32, f32, f32) = (0.206_505_5, 0.104_617_53, -0.000_542_446_2);
 const SHADOW_PARAMS_INACTIVE: (f32, f32, f32) = (0.168_297_29, 0.204_299_8, 0.001_769_798_6);
 
-fn shadow(pixel_dist: f32, scale: u32, active: bool) -> f32 {
+/// The shadow's alpha at `pixel_dist` from the window's outline: the frame's own model of it,
+/// which `tests` reads as its reference.
+pub(crate) fn shadow(pixel_dist: f32, scale: u32, active: bool) -> f32 {
     let (a, b, c) = if active {
         SHADOW_PARAMS_ACTIVE
     } else {
@@ -146,7 +148,7 @@ impl RenderedShadow {
         }
     }
 
-    fn draw(&self, dst_pixmap: &mut PixmapMut, scale: u32, part_idx: usize) {
+    fn draw(&self, dst_pixmap: &mut PixmapMut, scale: u32, part_idx: usize, corners: f32) {
         let shadow_size = (SHADOW_SIZE * scale) as usize;
         let visible_border_size = (theme::VISIBLE_BORDER_SIZE * scale) as usize;
         let corner_radius = (theme::CORNER_RADIUS * scale) as usize;
@@ -211,13 +213,16 @@ impl RenderedShadow {
 
                 self.side_draw(true, false, side_height, dst_pixmap, 0, top_edge_height);
 
+                // The bottom corner's piece reaches the border's own column: below the arc's
+                // tangent the side part draws no border there, and the shadow continues to the
+                // window's edge (`draw_side`).
                 self.edges_draw(
                     0,
                     edges_half as isize,
                     dst_pixmap,
                     0,
                     top_edge_height + side_height,
-                    dst_width.saturating_sub(visible_border_size),
+                    dst_width,
                     bottom_edge_height,
                 );
             }
@@ -247,13 +252,17 @@ impl RenderedShadow {
                     top_edge_height,
                 );
 
+                // The bottom corner's piece reaches the border's own column, where the side part
+                // draws no border below the arc's tangent: its source keeps the disc's centre where
+                // the top piece puts it (a corner radius outside this part, so `+ corner_radius`,
+                // less the column the piece now starts at).
                 self.edges_draw(
-                    edges_half as isize + corner_radius as isize,
+                    edges_half as isize + (corner_radius - visible_border_size) as isize,
                     edges_half as isize,
                     dst_pixmap,
-                    visible_border_size,
+                    0,
                     top_edge_height + side_height,
-                    dst_width.saturating_sub(visible_border_size),
+                    dst_width,
                     bottom_edge_height,
                 );
             }
@@ -264,12 +273,17 @@ impl RenderedShadow {
                     .saturating_sub(left_edge_width)
                     .saturating_sub(right_edge_width);
 
+                // Below the window's bottom edge the shadow is a square frame's, whatever the
+                // corners, and the discs sit `visible_border_size` up from that edge: the source
+                // row puts them on the same pixel here and in the square part.
+                let corner_src_y =
+                    edges_half as isize + (corner_radius - visible_border_size) as isize;
                 self.edges_draw(
                     0,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
+                    corner_src_y,
                     dst_pixmap,
                     0,
-                    0,
+                    corner_radius,
                     left_edge_width,
                     dst_height,
                 );
@@ -280,18 +294,36 @@ impl RenderedShadow {
                     side_width,
                     dst_pixmap,
                     left_edge_width,
-                    visible_border_size,
+                    corner_radius + visible_border_size,
                 );
 
                 self.edges_draw(
                     edges_half as isize,
-                    edges_half as isize + (corner_radius - visible_border_size) as isize,
+                    corner_src_y,
                     dst_pixmap,
                     left_edge_width + side_width,
-                    0,
+                    corner_radius,
                     right_edge_width,
                     dst_height,
                 );
+
+                if corners > 0. {
+                    // The band above that edge carries the crescents the arcs cut out of the
+                    // shadow, and only inside the content's own corner squares: outside them the
+                    // side parts already draw the shadow down to the edge, and a second copy here
+                    // would composite over theirs (the parts stack) and double it.
+                    //
+                    // The band's source keeps the disc's centre where the corner piece above puts
+                    // it: `edges_half` in the image, `centre_x` in the part.
+                    let band_src_y = edges_half as isize - visible_border_size as isize;
+                    let margin = theme::BORDER_SIZE as usize * scale as usize;
+                    let centres = [edges_half, dst_width.saturating_sub(edges_half)];
+                    let bands = [margin, dst_width.saturating_sub(margin + corner_radius)];
+                    for (centre_x, band_left) in centres.into_iter().zip(bands) {
+                        let src_x = band_left as isize - centre_x as isize + edges_half as isize;
+                        self.edges_draw(src_x, band_src_y, dst_pixmap, band_left, 0, corner_radius, corner_radius);
+                    }
+                }
             }
             DecorationParts::HEADER => {
                 self.edges_draw(
@@ -324,6 +356,8 @@ struct CachedPart {
     pixmap: Pixmap,
     scale: u32,
     active: bool,
+    /// Whether it was drawn for round bottom corners, whose shadow reaches over the window.
+    corners: bool,
 }
 
 impl CachedPart {
@@ -333,23 +367,26 @@ impl CachedPart {
         scale: u32,
         active: bool,
         part_idx: usize,
+        corners: f32,
     ) -> CachedPart {
         #[allow(clippy::unwrap_used)]
         let mut pixmap = Pixmap::new(dst_pixmap.width(), dst_pixmap.height()).unwrap();
-        rendered.draw(&mut pixmap.as_mut(), scale, part_idx);
+        rendered.draw(&mut pixmap.as_mut(), scale, part_idx, corners);
 
         CachedPart {
             pixmap,
             scale,
             active,
+            corners: corners > 0.,
         }
     }
 
-    fn matches(&self, dst_pixmap: &PixmapRef, dst_scale: u32, dst_active: bool) -> bool {
+    fn matches(&self, dst_pixmap: &PixmapRef, dst_scale: u32, dst_active: bool, corners: bool) -> bool {
         self.pixmap.width() == dst_pixmap.width()
             && self.pixmap.height() == dst_pixmap.height()
             && self.scale == dst_scale
             && self.active == dst_active
+            && self.corners == corners
     }
 
     fn draw(&self, dst_pixmap: &mut PixmapMut) {
@@ -366,11 +403,15 @@ pub struct Shadow {
 }
 
 impl Shadow {
-    pub fn draw(&mut self, pixmap: &mut PixmapMut, scale: u32, active: bool, part_idx: usize) {
+    /// Draws part `part_idx`'s shadow. `corners` is the radius, in the part's pixels, of the round
+    /// bottom corners it is drawn for (zero for square ones): the bottom part reaches that far
+    /// above the window's bottom edge, so with round corners its shadow starts at the part's top.
+    pub fn draw(&mut self, pixmap: &mut PixmapMut, scale: u32, active: bool, part_idx: usize, corners: f32) {
         let cache = &mut self.part_cache[part_idx];
+        let round = corners > 0.;
 
         if let Some(cache_value) = cache {
-            if !cache_value.matches(&pixmap.as_ref(), scale, active) {
+            if !cache_value.matches(&pixmap.as_ref(), scale, active, round) {
                 *cache = None;
             }
         }
@@ -387,6 +428,7 @@ impl Shadow {
                 scale,
                 active,
                 part_idx,
+                corners,
             ));
         }
 

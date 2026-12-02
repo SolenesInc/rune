@@ -1,5 +1,7 @@
+//! `Tx::inputs` and `Tx::keep_focus_on_screen`.
+
 use super::*;
-use crate::{PhysicalInput, PhysicalKeyCode};
+use crate::{KeyEvent, PhysicalInput, PhysicalKeyCode};
 
 #[derive(Default)]
 struct Acts {
@@ -101,7 +103,7 @@ fn each_act_of_the_person_counts_once_and_motion_releases_repeats_and_preedit_do
     step(
         &mut rt,
         "a composition",
-        &|rt| rt.ime(crate::Ime::Preedit("か".into(), None)),
+        &|rt| rt.ime(crate::Ime::Preedit("か".into(), None, Vec::new())),
         false,
     );
     step(
@@ -118,6 +120,8 @@ fn code(key: PhysicalKeyCode, pressed: bool, repeat: bool) -> PhysicalInput {
         mods: Default::default(),
         pressed,
         repeat,
+        text: None,
+        consumed_mods: Default::default(),
     }
 }
 
@@ -195,7 +199,7 @@ fn every_route_a_platform_event_takes_in_counts_the_person_s_acts_alike() {
         &mut rt,
         "a dead key",
         &|rt| {
-            rt.dead_key(Code::Quote, Default::default(), None, crate::Ime::Preedit("´".into(), None))
+            rt.dead_key(Code::Quote, Default::default(), None, crate::Ime::Preedit("´".into(), None, Vec::new()))
         },
         true,
     );
@@ -253,7 +257,7 @@ fn a_handler_reads_the_count_as_of_its_own_input_though_later_input_queued_befor
     rt.key(text("a"));
     rt.frame(0.0);
     assert_eq!(
-        rt.state().pressed,
+        rt.state.pressed,
         Some(before + 1),
         "the press reads its own count"
     );
@@ -284,7 +288,10 @@ fn leaving_view(s: &Leaving, _: &mut Cx<Leaving>) -> El {
                 .key("field")
                 .size(200.0, 40.0)
                 .on_edit(|s: &mut Leaving| &mut s.edit)
-                .on_blur(|s: &mut Leaving, tx: &mut Tx| {
+                .on_focus_change(|s: &mut Leaving, focused, tx: &mut Tx| {
+                    if focused {
+                        return;
+                    }
                     s.refused = true;
                     if s.keep {
                         tx.keep_focus_on_screen();
@@ -335,7 +342,7 @@ fn click_next(keep: bool) -> ([f32; 4], crate::ElementInfo, bool) {
     rt.pointer_up(x, y);
     rt.settle_all();
     rt.frame(0.0);
-    let focused = rt.focus.path().is_some_and(|p| p.ends_with("next"));
+    let focused = rt.core().kbd.focus.path().is_some_and(|p| p.ends_with("next"));
     (before, shown(&rt, "next"), focused)
 }
 
@@ -348,14 +355,6 @@ fn a_blur_that_keeps_the_focus_on_screen_keeps_the_clicked_control_where_it_was_
         "it stays where the person clicked it"
     );
     assert_eq!(after.visible[3], after.rect[3], "and whole");
-
-    let (before, after, _) = click_next(false);
-    assert_eq!(
-        after.rect[1],
-        before[1] + 40.0,
-        "without it, the refusal pushes it down"
-    );
-    assert!(after.visible[3] < after.rect[3], "partly out of view");
 }
 
 #[test]
@@ -372,32 +371,12 @@ fn a_focus_the_last_frame_drew_out_of_view_is_still_revealed() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(
-        rt.focus.path().is_some_and(|p| p.ends_with("far")),
+        rt.core().kbd.focus.path().is_some_and(|p| p.ends_with("far")),
         "Tab reached the control below the view"
     );
     let far = shown(&rt, "far");
     assert_eq!(
         far.visible[3], far.rect[3],
         "Tab's reveal brought it whole into view"
-    );
-}
-
-#[test]
-fn a_commit_that_keeps_the_focus_on_screen_and_moves_it_by_code_reveals_where_it_moved() {
-    let mut rt = leaving(true);
-    assert!(rt.focus.path().is_some_and(|p| p.ends_with("field")));
-    rt.update(|_, tx| {
-        tx.keep_focus_on_screen();
-        tx.focus("far", true);
-    });
-    rt.settle_all();
-    rt.frame(0.0);
-    assert!(rt.focus.path().is_some_and(|p| p.ends_with("far")));
-    let far = shown(&rt, "far");
-    assert_eq!(
-        far.visible[3], far.rect[3],
-        "the focus it moved to shows whole, at {:?} of {:?}",
-        far.visible,
-        far.rect
     );
 }

@@ -25,7 +25,6 @@
 //! `rows_settled` after the frames that follow.
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::time::Instant;
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::text::TextSystem;
@@ -184,8 +183,7 @@ struct Draw { gpu: Gpu, renderer: Renderer, out: Offscreen }
 impl Draw {
     fn draw(&mut self, rt: &mut Runtime<State>) {
         self.renderer.upload_images(&self.gpu.device, &self.gpu.queue, &mut rt.images);
-        let core = &mut **rt;
-        self.renderer.prepare(&self.gpu.device, &self.gpu.queue, &mut core.text.atlas, &core.instances, (self.out.width, self.out.height));
+        self.renderer.prepare(&self.gpu.device, &self.gpu.queue, &mut rt.text.atlas, &rt.instances, (self.out.width, self.out.height));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.renderer.draw(&mut encoder, &self.out.view, rt.clear_color());
         self.renderer.submit(&self.gpu.queue, encoder);
@@ -208,9 +206,9 @@ const METRICS: &[&str] = &["cpu_ms", "frame_ms", "encode_ms", "view_ms", "commit
 
 /// How many of the shown list's rows are laid out.
 fn mounted(rt: &Runtime<State>) -> f64 {
-    let (list, keys) = match rt.state().mode {
-        Mode::List => ("list", &rt.state().keys),
-        Mode::Grid => ("grid", &rt.state().row_keys),
+    let (list, keys) = match rt.state.mode {
+        Mode::List => ("list", &rt.state.keys),
+        Mode::Grid => ("grid", &rt.state.row_keys),
     };
     keys.iter().filter(|k| rt.find(&format!("#0/{list}/rows/{k}")).is_some()).count() as f64
 }
@@ -226,7 +224,7 @@ fn sample(d: &mut Draw, from: Mode, case: &str, lazy_grid: bool, eager: bool, ce
     for _ in 0..3 { text.end_commit(); }
     let start = if case == "first" { from } else { to };
     let mut rt = Runtime::with_text(State::new(start, lazy_grid, eager, cells), view, SIZE, Env::new(true, 2.0), text);
-    rt.app_mut().on_key = Some(on_key);
+    rt.on_key = Some(on_key);
     rt.frame(0.0);
     settle(&mut rt, d);
     if case == "quick" {
@@ -246,13 +244,13 @@ fn sample(d: &mut Draw, from: Mode, case: &str, lazy_grid: bool, eager: bool, ce
     }
     rune::take_frame_phases();
     BUILT.set(0);
-    let (alloc0, cpu0, wall0) = (procwatch::alloc::thread_allocations(), rune::thread_cpu_ms(), Instant::now());
+    let (alloc0, cpu0, wall0) = (procwatch::alloc::thread_allocations(), rune::thread_cpu_ms(), rune::time::now());
     press(&mut rt, key(to));
     rt.frame(1.0 / 120.0);
     let (cpu, frame) = (rune::thread_cpu_ms() - cpu0, wall0.elapsed().as_secs_f64() * 1000.0);
     let allocations = (procwatch::alloc::thread_allocations() - alloc0) as f64;
     let phases = rune::take_frame_phases();
-    let encode0 = Instant::now();
+    let encode0 = rune::time::now();
     d.draw(&mut rt);
     let encode = encode0.elapsed().as_secs_f64() * 1000.0;
     d.wait();

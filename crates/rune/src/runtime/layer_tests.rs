@@ -17,14 +17,14 @@ fn raised_children_of_cached_clipped_groups_stay_visible_and_clipped() {
         el().size(32.0, 32.0).child(el().size(16.0, 16.0).clip_rounded(8.0).cache().opacity(0.5)
             .child(el().size(24.0, 24.0).raise().fill(Color::WHITE)))
     }
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 32, 32);
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT_LINEAR);
+    let target = Offscreen::with_format(&gpu.device, 32, 32, OFFSCREEN_FORMAT_LINEAR);
     let mut rt = Runtime::new((), view, (32.0, 32.0), Env::new(true, 1.0));
+    rt.set_srgb_blend(false);
     for _ in 0..3 {
         rt.frame(0.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
         let out = pixels(&gpu, &renderer, &target);
         near(&out[(8 * 32 + 8) * 4..(8 * 32 + 9) * 4], rgba([0.5; 4]));
         near(&out[(8 * 32 + 20) * 4..(8 * 32 + 21) * 4], [0; 4]);
@@ -54,9 +54,9 @@ pub(super) fn near(got: &[u8], want: [u8; 4]) {
 
 #[test]
 fn isolated_layers_match_scalar_overlap_crossfade_and_nesting() {
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 32, 16);
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT_LINEAR);
+    let target = Offscreen::with_format(&gpu.device, 32, 16, OFFSCREEN_FORMAT_LINEAR);
     let mut atlas = crate::text::TextSystem::default().atlas;
     let bounds = [4.0, 4.0, 24.0, 8.0];
     let mut instances = group(bounds, 0.5, [1.0; 4]);
@@ -122,14 +122,14 @@ fn leaf_dimming_keeps_container_opacity_isolated() {
             .child(el().size(12.0, 8.0).absolute(10.0, 4.0).fill(Color::WHITE))
             .dim(0.5)
     }
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 32, 16);
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT_LINEAR);
+    let target = Offscreen::with_format(&gpu.device, 32, 16, OFFSCREEN_FORMAT_LINEAR);
     let mut rt = Runtime::new(Live::new(0.5), view, (32.0, 16.0), Env { scale: 1.0, system_dark: true });
+    rt.set_srgb_blend(false);
     for (alpha, targets) in [(0.5, 1), (1.0, 0)] {
-        rt.state().set(alpha); rt.frame(0.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 16));
+        rt.state.set(alpha); rt.frame(0.0);
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 16));
         assert_eq!(renderer.layer_stats().targets, targets);
         let out = pixels(&gpu, &renderer, &target);
         near(&out[(8*32+6)*4..(8*32+7)*4], rgba([0.5 * alpha; 4]));
@@ -150,16 +150,15 @@ fn dissolve_keeps_opaque_coverage_and_isolates_each_state() {
             .child(state(&s.0, Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }))
             .child(state(&s.1, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     // Linear destination makes the exact colour-average assertion independent of sRGB encoding.
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&gpu.device, format);
     let target = Offscreen::with_format(&gpu.device, 32, 16, format);
     let mut rt = Runtime::new((Live::new(0.5), Live::new(0.5)), view, (32.0, 16.0), Env { scale: 1.0, system_dark: true });
     for t in [0.5, 0.0, 0.25, 0.75, 1.0] {
-        rt.state().0.set(1.0 - t); rt.state().1.set(t); rt.frame(0.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 16));
+        rt.state.0.set(1.0 - t); rt.state.1.set(t); rt.frame(0.0);
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 16));
         if t == 0.0 || t == 1.0 {
             assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER), "no dissolve scope at rest");
             assert_eq!(renderer.layer_stats().extra_passes, 0);
@@ -179,9 +178,8 @@ fn dissolve_keeps_opaque_coverage_and_isolates_each_state() {
     for (rest, moving) in [(0.0, 0.00001), (1.0, 0.99999)] {
         let mut frames = Vec::new();
         for t in [rest, moving] {
-            rt.state().0.set(1.0 - t); rt.state().1.set(t); rt.frame(0.0);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 16));
+            rt.state.0.set(1.0 - t); rt.state.1.set(t); rt.frame(0.0);
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 16));
             assert_eq!(renderer.layer_stats().targets > 0, t == moving);
             frames.push(pixels(&gpu, &renderer, &target));
         }
@@ -217,24 +215,23 @@ fn dissolve_samples_sequence_opacity_before_selecting_scopes() {
             .child(el().size(32.0, 16.0).absolute(0.0, 0.0).fill(Color::WHITE).sequence(crate::Sequence::new(OUT)))
             .child(el().size(32.0, 16.0).absolute(0.0, 0.0).fill(Color::WHITE).sequence(crate::Sequence::new(IN)))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 32, 16);
     let mut rt = Runtime::new((), view, (32.0, 16.0), Env::new(true, 1.0));
     for (dt, active) in [(0.0, false), (0.5, true), (0.5, false)] {
         rt.frame(dt);
         assert_eq!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER), active);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 16));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 16));
         let out = pixels(&gpu, &renderer, &target);
-        assert!(out.chunks_exact(4).all(|p| p[3] == 255), "complementary sequences retain opaque coverage");
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "complementary sequences retain opaque coverage");
     }
 }
 
 #[test]
 fn dissolve_adds_direct_primitives_and_native_surfaces_then_clamps_before_opacity() {
     use crate::native_surface::{ByteFrame, ColorInfo, Format, NativeSurface, SurfaceDraw, SurfaceFit};
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&gpu.device, format);
     let target = Offscreen::with_format(&gpu.device, 32, 16, format);
@@ -264,23 +261,22 @@ fn scale_and_fade_reuse_bucket_for_sixty_growing_frames() {
             .child(el().size(180.0, 180.0).fill(Color::WHITE))
             .child(el().size(90.0, 90.0).fill(Color::WHITE)))
     }
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 256, 256);
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT_LINEAR);
+    let target = Offscreen::with_format(&gpu.device, 256, 256, OFFSCREEN_FORMAT_LINEAR);
     let mut rt = Runtime::new((Live::new(0.9), Live::new(0.1)), view, (256.0, 256.0), Env { scale: 1.0, system_dark: true });
+    rt.set_srgb_blend(false);
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (256, 256));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (256, 256));
     let allocations = renderer.layer_stats().allocations;
     let first_bounds = renderer.layers.planner.dispositions[0].rect();
     assert_eq!(allocations, 1);
     for frame in 1..=60 {
         let t = frame as f32 / 60.0;
-        rt.state().0.set(0.9 + 0.1 * t);
-        rt.state().1.set(0.1 + 0.8 * t);
+        rt.state.0.set(0.9 + 0.1 * t);
+        rt.state.1.set(0.1 + 0.8 * t);
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (256, 256));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (256, 256));
         let out = pixels(&gpu, &renderer, &target);
         near(&out[(90 * 256 + 90) * 4..(90 * 256 + 91) * 4], rgba([0.1 + 0.8 * t; 4]));
         assert_eq!(renderer.layer_stats().allocations, allocations, "frame {frame}");
@@ -335,8 +331,9 @@ fn isolated_exit_descendants_stay_inside_their_fading_parent() {
             .child(el().key("sibling").size(8.0, 16.0).pin(Some(24.0), Some(0.0), None, None).fill(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }))
     }
     let mut rt = Runtime::new(true, view, (32.0, 16.0), Env { scale: 1.0, system_dark: true });
+    rt.set_srgb_blend(false);
     rt.frame(0.0);
-    *rt.state_mut() = false; rt.invalidate(); rt.frame(0.0);
+    rt.state = false; rt.invalidate(); rt.frame(0.0);
     let start = rt.instances.iter().position(|i| i.params[1] == KIND_LAYER).unwrap();
     let end = rt.instances.iter().position(|i| i.params[1] == KIND_LAYER_END).unwrap();
     assert_eq!(end - start, 3, "both retained descendants share the scope");
@@ -389,7 +386,7 @@ fn clipped_single_draw_fades_do_not_allocate_targets() {
         };
         el().child(clip.child(el().size(48.0, 32.0).opacity(0.5).child(child)))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 64, 48);
     let surface = NativeSurface::new();
@@ -401,19 +398,21 @@ fn clipped_single_draw_fades_do_not_allocate_targets() {
             let mut rt = Runtime::new((video.then(|| surface.clone()), mode), view, (64.0, 48.0), Env::new(true, 1.0));
             rt.frame(0.0);
             assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER));
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 48));
             renderer.prepare_surfaces(&gpu.device, &gpu.queue, &rt.surfaces, (64, 48));
             assert_eq!(renderer.layer_stats().targets, 0, "mode={mode} video={video}");
             let out = pixels(&gpu, &renderer, &target);
-            // Half of 255 is 127.5, which a GPU may round either way.
-            assert!((127..=128).contains(&out[(24 * 64 + 32) * 4 + 3]), "mode={mode} video={video}");
+            // 0.5 * 255 = 127.5 is a rounding tie: D3D12 allows either neighbour (NVIDIA gives 127).
+            assert!(out[(24 * 64 + 32) * 4 + 3].abs_diff(128) <= 1, "mode={mode} video={video}");
             assert_eq!(out[(24 * 64 + 4) * 4 + 3], 0);
             if mode == 1 { assert!(out[(24 * 64 + 8) * 4 + 3] < 32); }
             frames.push(out);
         }
-        let differ = frames[0].iter().zip(&frames[1]).position(|(a, b)| a.abs_diff(*b) > 1);
-        assert_eq!(differ, None, "mode={mode}: primitive and video inherit identical clips/fades, to a rounding");
+        // On D3D12, `shader.wgsl`'s interpolated `i.p` across a viewport-clipped quad can differ
+        // from `video.wgsl`'s `@builtin(position)` by a fraction of a thousandth of a pixel along
+        // a hard clip edge, shifting those boundary pixels by at most 1 LSB.
+        let max_diff = frames[0].iter().zip(&frames[1]).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(max_diff <= 1, "primitive and video inherit identical clips/fades (mode={mode}, max_diff={max_diff})");
     }
 }
 
@@ -427,7 +426,7 @@ fn opacity_motion_samples_group_alpha_until_the_terminal_frame() {
     }
     let mut rt = Runtime::new(true, view, (32.0, 16.0), Env { scale: 1.0, system_dark: true });
     rt.frame(0.0);
-    *rt.state_mut() = false; rt.invalidate(); rt.frame(0.0);
+    rt.state = false; rt.invalidate(); rt.frame(0.0);
     let commits = rt.stats.commits;
     rt.frame(0.05);
     let first = rt.instances[0].fill[3];
@@ -445,12 +444,13 @@ fn isolated_layers_preserve_image_video_spring_and_list_order() {
     use crate::native_surface::{ByteFrame, ColorInfo, Format, NativeSurface, SurfaceDraw, SurfaceFit};
     use crate::gpu::springs::{Node, Track};
     use crate::pixels::Pixels;
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let bounds = [4.0, 4.0, 24.0, 8.0];
     let mut content = group(bounds, 0.5, [1.0, 0.0, 0.0, 1.0]);
     // A glyph, a vector and a page-1 image inside the nonzero-origin layer. Absolute spring
     // indices differ from local draw indices, so a shifted subrange would use the wrong node.
     let mut atlas = crate::text::TextSystem::default().atlas;
+    atlas.data.resize(crate::text::ATLAS_SIZE.pow(2) as usize, 0);
     atlas.data[0] = 255; atlas.dirty = Some((0, 1));
     content.insert(3, Instance { rect: [9.0, 6.0, 1.0, 1.0], fill: [1.0; 4], clip: NO_CLIP,
         params: [0.0, KIND_GLYPH, 0.0, 1.0], ..Instance::zeroed() });
@@ -473,7 +473,7 @@ fn isolated_layers_preserve_image_video_spring_and_list_order() {
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let surface = NativeSurface::new();
     surface.push_bytes(ByteFrame { width: 2, height: 2, format: Format::Bgra, color: ColorInfo::default(),
-        planes: [vec![255, 0, 0, 255].repeat(4), vec![]] }, 1).unwrap();
+        planes: [[255, 0, 0, 255].repeat(4), vec![]] }, 1).unwrap();
     renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { surface, fit: SurfaceFit::Fill,
         before_instance: 4, rect: [22.0, 6.0, 2.0, 2.0], radii: [0.0; 4], clip: NO_CLIP, fade: [0; 4], opacity: 1.0 }], (32, 16));
     let format = wgpu::TextureFormat::Rgba8Unorm;

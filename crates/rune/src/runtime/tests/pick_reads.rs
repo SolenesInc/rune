@@ -21,41 +21,9 @@ fn a_pick_read_callback_runs_on_the_frame_clock_its_handler_saw() {
     rt.pointer_down(20.0, 20.0);
     rt.pointer_up(20.0, 20.0);
     rt.frame(1.0);
-    assert!(rt.state().pressed_at >= 100.0, "the press ran after the clock moved: {}", rt.state().pressed_at);
-    assert_eq!(rt.state().picked_at, Some(rt.state().pressed_at), "the callback reads the clock its handler read");
-    assert_eq!(rt.wake_deadline(), Some(rt.state().due), "a deadline the handler stamped wakes when it is due");
-}
-
-#[test]
-fn find_elements_answers_where_the_last_frame_showed_each_key_after_the_handler() {
-    #[derive(Default)]
-    struct S { asked: bool, found: Vec<Option<([f32; 4], [f32; 4])>> }
-    fn view(_: &S, _: &mut Cx<S>) -> El {
-        col().w_full().h_full()
-            .child(el().key("ask").size(40.0, 40.0).on_press_tx(|s: &mut S, tx| {
-                s.asked = true;
-                tx.find_elements(vec!["shown".into(), "clipped".into(), "absent".into()], |s: &mut S, found, _| {
-                    s.found = found.into_iter().map(|e| e.map(|e| (e.rect, e.visible))).collect();
-                });
-                assert!(s.found.is_empty(), "the answer comes after the handler");
-            }))
-            .child(el().key("shown").size(30.0, 20.0))
-            .child(col().w(50.0).h(10.0).scroll(crate::ScrollSpec { stick_bottom: false }).child(el().key("clipped").size(50.0, 30.0)))
-    }
-    let mut rt = Runtime::new(S::default(), view, (100.0, 200.0), Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.pointer_move(20.0, 20.0);
-    rt.pointer_down(20.0, 20.0);
-    rt.pointer_up(20.0, 20.0);
-    rt.frame(1.0);
-    assert!(rt.state().asked);
-    let shown = rt.state().found[0].expect("shown is on screen");
-    assert_eq!(shown.0, [0.0, 40.0, 30.0, 20.0]);
-    assert_eq!(shown.1, shown.0);
-    let clipped = rt.state().found[1].expect("clipped is laid out");
-    assert_eq!(clipped.0[3], 30.0);
-    assert_eq!(clipped.1[3], 10.0, "its parent's clip leaves 10 points of it visible");
-    assert_eq!(rt.state().found[2], None);
+    assert!(rt.state.pressed_at >= 100.0, "the press ran after the clock moved: {}", rt.state.pressed_at);
+    assert_eq!(rt.state.picked_at, Some(rt.state.pressed_at), "the callback reads the clock its handler read");
+    assert_eq!(rt.wake_deadline(), Some(rt.state.due), "a deadline the handler stamped wakes when it is due");
 }
 
 #[test]
@@ -94,7 +62,7 @@ fn find_links_answers_where_the_last_frame_showed_each_link_of_a_prefix_line_by_
         rt.pointer_down(20.0, 20.0);
         rt.pointer_up(20.0, 20.0);
         rt.frame(1.0);
-        std::mem::take(&mut rt.state_mut().found)
+        std::mem::take(&mut rt.state.found)
     };
     let found = ask(&mut rt);
     let ids: Vec<&str> = found.iter().map(|l| l.id.as_str()).collect();
@@ -112,13 +80,13 @@ fn find_links_answers_where_the_last_frame_showed_each_link_of_a_prefix_line_by_
     let hovered = |rt: &Runtime<S>| rt.links("id:").iter().filter(|l| l.hovered).map(|l| l.id.clone()).collect::<Vec<_>>();
     assert_eq!(hovered(&rt), ["id:shown"]);
 
-    rt.state_mut().lidded = true;
+    rt.state.lidded = true;
     rt.invalidate();
     rt.frame(3.0);
     let found = ask(&mut rt);
     assert_eq!(found.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["id:clipped"], "what takes the press over a link hides it");
 
-    rt.state_mut().covered = true;
+    rt.state.covered = true;
     rt.invalidate();
     rt.frame(3.0);
     assert_eq!(ask(&mut rt), [], "a modal over the links keeps input from them");
@@ -133,7 +101,7 @@ fn a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_it_co
             .on_key(|s: &mut S, _, tx| {
                 s.ran.push("key");
                 tx.find_links("id:", |s: &mut S, found, _| { s.found = found; s.ran.push("answer"); });
-                tx.find_elements(vec!["words".into()], |s: &mut S, found, _| s.rect = found[0].as_ref().map(|e| e.rect));
+                tx.read_elements(|s: &mut S, all: &[crate::ElementInfo], _| s.rect = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("words")).map(|e| e.rect));
                 true
             })
             .child(el().key("grow").size(40.0, 40.0).on_press(|s: &mut S| { s.rows = 3; s.ran.push("press"); }))
@@ -153,8 +121,8 @@ fn a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_it_co
     rt.frame(1.0);
     rt.key(crate::KeyEvent { key: crate::Key::Enter, mods: crate::Mods::default() });
     for _ in 0..3 { rt.frame(1.0); }
-    assert_eq!(rt.state().ran, ["press", "key", "answer", "key", "answer"]);
-    assert_eq!(rt.state().rect.map(|r| r[1]), Some(70.0));
-    assert_eq!(rt.state().found, rt.links("id:"));
-    assert_eq!(rt.state().found[0].lines[0][1], 70.0);
+    assert_eq!(rt.state.ran, ["press", "key", "answer", "key", "answer"]);
+    assert_eq!(rt.state.rect.map(|r| r[1]), Some(70.0));
+    assert_eq!(rt.state.found, rt.links("id:"));
+    assert_eq!(rt.state.found[0].lines[0][1], 70.0);
 }

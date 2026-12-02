@@ -1,5 +1,5 @@
 use super::*;
-use crate::el::ScrollSpec;
+use crate::ScrollSpec;
 
 /// Twenty 30 pt rows in a viewport under a band `band` points tall, in a 300 pt window.
 fn under_a_band(band: &f32, _: &mut Cx<f32>) -> El {
@@ -23,7 +23,7 @@ fn top(rt: &Runtime<f32>, key: &str) -> f32 {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect[1]
 }
 
-fn offset(rt: &Runtime<f32>) -> f64 { rt.scrolls.values().next().unwrap().offset }
+fn offset(rt: &Runtime<f32>) -> f64 { rt.scroll.scrolls.values().next().unwrap().offset }
 
 /// The rows scrolled 200 pt down, under no band.
 fn scrolled(view: fn(&f32, &mut Cx<f32>) -> El) -> Runtime<f32> {

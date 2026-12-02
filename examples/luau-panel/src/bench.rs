@@ -4,7 +4,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune::time::now;
 use rune::{Env, Runtime};
 use rune_luau::{Data, Script, Sources};
 
@@ -50,7 +50,7 @@ pub struct Report {
     /// `Script::view` on a view rebuilt by host state only, and the VM entries those calls made.
     pub memo_hit: (Stat, u64),
     /// Wall time, and the time the thread ran (Windows).
-    pub rebuild20: Stat,
+    pub rebuild20: (Stat, Option<Stat>),
     /// Script time per 120 fps scroll frame, whole frame time, rows `renderRow` built.
     pub scroll: (Stat, Stat, u64),
     /// Compile + swap, compile, swap; whether hot state survived every reload.
@@ -95,7 +95,7 @@ fn runtime() -> (Runtime<State>, f64) {
 
 fn idle() -> (usize, usize, u64) {
     let (mut rt, mut now) = runtime();
-    let before = rt.state().script.metrics().vm_calls;
+    let before = rt.state.script.metrics().vm_calls;
     let frames = 1200;
     let mut asked = 0;
     for _ in 0..frames {
@@ -105,7 +105,7 @@ fn idle() -> (usize, usize, u64) {
             asked += 1;
         }
     }
-    (frames, asked, rt.state().script.metrics().vm_calls - before)
+    (frames, asked, rt.state.script.metrics().vm_calls - before)
 }
 
 fn memo_hit(n: usize) -> (Stat, u64) {
@@ -115,41 +115,80 @@ fn memo_hit(n: usize) -> (Stat, u64) {
     for _ in 0..n {
         rt.update(|s, _| s.host_ticks += 1);
         rt.frame(DT);
-        samples.push(us(rt.state().view_time.get()));
-        calls += rt.state().view_calls.get();
+        samples.push(us(rt.state.view_time.get()));
+        calls += rt.state.view_calls.get();
     }
     (Stat::of(samples), calls)
 }
 
-fn rebuild20(n: usize) -> Stat {
+/// Wall time, and (on Windows) the time the thread actually ran, which leaves out the time
+/// other processes on a busy machine held its core.
+fn rebuild20(n: usize) -> (Stat, Option<Stat>) {
     let script = Script::new("panel20", sources());
     for _ in 0..50 {
         drop(script.render_uncached::<State>("panel20", true));
     }
-    let mut wall = Vec::with_capacity(n);
+    let per_us = cpu::cycles_per_us();
+    let (mut wall, mut ran) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for _ in 0..n {
-        let start = Instant::now();
+        let (start, cycles) = (now(), cpu::cycles());
         let el = script.render_uncached::<State>("panel20", true);
         wall.push(us(start.elapsed()));
+        if let (Some(per_us), Some(a), Some(b)) = (per_us, cycles, cpu::cycles()) {
+            ran.push((b - a) as f64 / per_us);
+        }
         drop(el);
     }
-    Stat::of(wall)
+    (Stat::of(wall), (!ran.is_empty()).then(|| Stat::of(ran)))
+}
+
+/// The thread's cycle count (`QueryThreadCycleTime`), and its rate, measured against the clock.
+mod cpu {
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    pub fn cycles() -> Option<u64> {
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+        }
+        let mut c = 0;
+        // SAFETY: the pseudo-handle for this thread, and a valid out pointer.
+        (unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) } != 0).then_some(c)
+    }
+
+    #[cfg(not(windows))]
+    pub fn cycles() -> Option<u64> {
+        None
+    }
+
+    /// The fastest of a few 20 ms spins: a spin the scheduler interrupted reads slow.
+    pub fn cycles_per_us() -> Option<f64> {
+        (0..5)
+            .filter_map(|_| {
+                let (start, c0) = (rune::time::now(), cycles()?);
+                while start.elapsed().as_millis() < 20 {
+                    std::hint::spin_loop();
+                }
+                Some((cycles()? - c0) as f64 / (start.elapsed().as_secs_f64() * 1e6))
+            })
+            .reduce(f64::max)
+    }
 }
 
 fn scroll() -> (Stat, Stat, u64) {
     let (mut rt, _) = runtime();
-    let rows_before = rt.state().script.metrics().rows;
+    let rows_before = rt.state.script.metrics().rows;
     let (mut script, mut frame) = (Vec::new(), Vec::new());
     // 40 points a frame at 120 fps (4,800 pt/s): one or two new rows enter most frames.
     for _ in 0..360 {
-        let m = rt.state().script.metrics();
-        let start = Instant::now();
+        let m = rt.state.script.metrics();
+        let start = now();
         rt.wheel(360.0, 400.0, -40.0);
         rt.frame(DT);
         frame.push(us(start.elapsed()));
-        script.push(us(rt.state().script.metrics().vm_time - m.vm_time));
+        script.push(us(rt.state.script.metrics().vm_time - m.vm_time));
     }
-    (Stat::of(script), Stat::of(frame), rt.state().script.metrics().rows - rows_before)
+    (Stat::of(script), Stat::of(frame), rt.state.script.metrics().rows - rows_before)
 }
 
 fn reload(n: usize) -> (Stat, Stat, Stat, bool) {
@@ -182,7 +221,7 @@ impl Report {
         format!(
             concat!(
                 r#"{{"native_code":{},"idle":{{"frames":{},"frames_asked":{},"vm_calls":{}}},"#,
-                r#""memo_hit":{{"view":{},"vm_calls":{}}},"rebuild20":{},"#,
+                r#""memo_hit":{{"view":{},"vm_calls":{}}},"rebuild20":{},"rebuild20_thread_time":{},"#,
                 r#""scroll":{{"script_per_frame":{},"frame":{},"rows_built":{}}},"#,
                 r#""reload":{{"total":{},"compile":{},"swap":{},"state_kept":{}}},"checks":[{}]}}"#
             ),
@@ -192,7 +231,8 @@ impl Report {
             self.idle.2,
             self.memo_hit.0.json(),
             self.memo_hit.1,
-            self.rebuild20.json(),
+            self.rebuild20.0.json(),
+            self.rebuild20.1.map_or("null".to_owned(), |s| s.json()),
             self.scroll.0.json(),
             self.scroll.1.json(),
             self.scroll.2,
@@ -215,7 +255,10 @@ impl fmt::Display for Report {
         writeln!(f, "Luau {}", if self.native_code { "native code (luau-jit)" } else { "interpreter" })?;
         writeln!(f, "idle: {} frames polled, {} asked for a frame, {} VM calls (gate: 0)", self.idle.0, self.idle.1, self.idle.2)?;
         writeln!(f, "{}  VM calls {}", row("memo hit (Script::view)", &self.memo_hit.0, "≤ 5 µs"), self.memo_hit.1)?;
-        writeln!(f, "{}", row("20-row panel rebuild", &self.rebuild20, "≤ 120 µs"))?;
+        writeln!(f, "{}", row("20-row panel rebuild", &self.rebuild20.0, "≤ 120 µs"))?;
+        if let Some(s) = &self.rebuild20.1 {
+            writeln!(f, "{}", row("20-row panel rebuild, thread time", s, "≤ 120 µs"))?;
+        }
         writeln!(f, "{}", row("scroll frame, script time", &self.scroll.0, "≤ 300 µs"))?;
         writeln!(f, "{}  rows built {}", row("scroll frame, whole frame", &self.scroll.1, "—"), self.scroll.2)?;
         writeln!(f, "{}", row("hot reload, compile + swap", &self.reload.0, "≤ 5,000 µs"))?;

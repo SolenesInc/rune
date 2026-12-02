@@ -1,5 +1,6 @@
 //! `RUNE_PLATFORM=mac` makes a run act as a Mac on any host: its keymap, the title bar it
 //! reports without a window, its field menu, ⌘Y and the modifiers a script's `cmd` holds.
+#![allow(unsafe_code)]
 use std::sync::{Mutex, Once};
 
 use rune::*;
@@ -7,7 +8,7 @@ use rune::*;
 fn as_mac() {
     static SET: Once = Once::new();
     SET.call_once(|| unsafe { std::env::set_var("RUNE_PLATFORM", "mac") });
-    assert_eq!(Platform::current(), Platform::Mac);
+    assert_eq!(KeyPlatform::current(), KeyPlatform::Mac);
 }
 
 #[test]
@@ -88,7 +89,7 @@ fn command_y_is_no_redo_and_reaches_the_app() {
     let command_y = KeyEvent { key: Key::Command('y'), mods: Mods { cmd: true, ..Mods::default() } };
     rt.key(command_y.clone());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state().heard.contains(&command_y), "⌘Y is the app's on a Mac, not the field's redo");
+    assert!(rt.state.heard.contains(&command_y), "⌘Y is the app's on a Mac, not the field's redo");
 }
 
 static SCRIPT_MODS: Mutex<Vec<Mods>> = Mutex::new(Vec::new());

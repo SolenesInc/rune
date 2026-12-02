@@ -18,14 +18,23 @@ impl Markdown {
     }
 }
 
+/// Links what `f` finds in the prose of `blocks` and the blocks nested in them, walking them
+/// without recursing, as the parser builds them.
 pub(super) fn link_blocks(blocks: &mut [Block], f: &FindLinks) {
-    for block in blocks {
-        match block {
-            Block::Para(inl) | Block::Heading(_, inl) => link_inline(inl, f),
-            Block::List { items, .. } => items.iter_mut().for_each(|item| link_blocks(item, f)),
-            Block::Quote(inner) | Block::Alert(_, inner) | Block::Details { body: inner, .. } => link_blocks(inner, f),
-            Block::Table(table) => table.head.iter_mut().chain(table.rows.iter_mut().flatten()).for_each(|inl| link_inline(inl, f)),
-            Block::Code(_) | Block::FrontMatter(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+    let mut stack: Vec<&mut [Block]> = vec![blocks];
+    while let Some(blocks) = stack.pop() {
+        for block in blocks {
+            match block {
+                Block::Para(inl) | Block::Heading(_, inl) => link_inline(inl, f),
+                Block::List { items, .. } => stack.extend(items.iter_mut().map(Vec::as_mut_slice)),
+                Block::Quote(inner) | Block::Alert(_, inner) => stack.push(inner),
+                Block::Details { summary, body, .. } => {
+                    link_inline(summary, f);
+                    stack.push(body);
+                }
+                Block::Table(table) => table.head.iter_mut().chain(table.rows.iter_mut().flatten()).for_each(|inl| link_inline(inl, f)),
+                Block::Code(_) | Block::FrontMatter(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+            }
         }
     }
 }

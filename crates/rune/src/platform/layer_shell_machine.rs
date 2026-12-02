@@ -63,82 +63,193 @@ pub(crate) mod touch {
     }
 }
 
-/// How far the compositor has got with the surface. Nothing can be drawn before its first
-/// configure; the size it asks for and the buffer scale it prefers are each read once, by
-/// `dispatch`, in whatever order they arrive; and once it closes the surface it is final.
-pub(crate) mod readiness {
-    /// What the compositor said about the surface.
+/// Wayland reader watch loop (used by `wayland::drop`), kept cross-platform so its
+/// queue-draining, read-guard cancellation, wake gating and hangup/stop paths run tests on every
+/// host without a compositor.
+pub(crate) mod watch_loop {
+    /// Result of polling the Wayland display socket alongside the watch's stop signal.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Event {
-        /// The compositor's size for the surface; 0 on a side means the size asked for.
-        Configure { width: u32, height: u32 },
-        /// The buffer scale it prefers.
-        Scale(i32),
-        /// It destroyed the surface.
-        Closed,
+    pub(crate) enum Poll {
+        /// The watch was asked to stop.
+        Stop,
+        /// The display socket is readable or reported hangup/error; read events now.
+        Readable,
+        /// Interrupted by a signal (`EINTR`); cancel the prepared read and retry.
+        Interrupted,
+        /// Fatal poll error (`POLLNVAL` or unexpected `poll` failure).
+        Error,
     }
 
+    /// Result of reading the Wayland socket or draining the backend's inner queue.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum State {
-        /// No configure yet, so there is no size to draw at. A preferred buffer scale may have
-        /// arrived first; it is kept for the first read.
-        Configuring { scale: Option<i32> },
-        /// Configured. `size` and `scale` are what the compositor said that `dispatch` hasn't
-        /// read yet.
-        Ready { size: Option<(u32, u32)>, scale: Option<i32> },
-        /// Destroyed by the compositor: it says nothing more that counts.
-        Closed,
+    pub(crate) enum Dispatch {
+        /// Moved `usize` events into this surface's `EventQueue` (`0` means nothing for us).
+        Events(usize),
+        /// The socket read would block (`EAGAIN`/`EWOULDBLOCK`); retry from `prepare_read`.
+        WouldBlock,
+        /// The Wayland connection failed or hung up; exit the watch loop.
+        Error,
     }
 
-    impl Default for State {
-        fn default() -> Self { State::Configuring { scale: None } }
+    /// Platform operations needed by [`run`].
+    pub(crate) trait Driver {
+        /// Guard representing a prepared libwayland read. Dropping it without calling
+        /// [`Self::read`] cancels the read intent (`wl_display_cancel_read`).
+        type Guard;
+        /// Whether the watch has been stopped.
+        fn stopped(&self) -> bool;
+        /// Prepares a synchronized read on the layer's queue, or returns `None` when another
+        /// reader (winit or the GPU) already left events in that queue.
+        fn prepare_read(&mut self) -> Option<Self::Guard>;
+        /// Moves events waiting in libwayland's queue for this backend into the `EventQueue` and
+        /// returns how many arrived.
+        fn dispatch_inner_queue(&mut self) -> Dispatch;
+        /// Polls the display socket and stop signal without a timeout until one is ready.
+        fn poll(&mut self, guard: &Self::Guard) -> Poll;
+        /// Consumes the prepared-read guard to read the socket and dispatch this backend's queue.
+        fn read(&mut self, guard: Self::Guard) -> Dispatch;
+        /// Wakes the event loop and waits (holding no read guard) until the overlay turns, the
+        /// watch is stopped, or a short safety timeout passes.
+        fn wake_and_wait(&mut self);
     }
 
-    /// The surface after `event`. No effect: what it said is read with the accessors below.
-    pub(crate) fn step(state: &mut State, event: Event) {
-        match (&*state, event) {
-            (State::Closed, _) => {}
-            (_, Event::Closed) => *state = State::Closed,
-            (State::Configuring { scale }, Event::Configure { width, height }) => *state = State::Ready { size: Some((width, height)), scale: *scale },
-            (State::Ready { scale, .. }, Event::Configure { width, height }) => *state = State::Ready { size: Some((width, height)), scale: *scale },
-            (State::Configuring { .. }, Event::Scale(scale)) => *state = State::Configuring { scale: Some(scale) },
-            (State::Ready { size, .. }, Event::Scale(scale)) => *state = State::Ready { size: *size, scale: Some(scale) },
+    /// Runs the Wayland reader watch until stopped or the connection fails.
+    pub(crate) fn run<D: Driver>(driver: &mut D) {
+        while !driver.stopped() {
+            let outcome = match driver.prepare_read() {
+                None => driver.dispatch_inner_queue(),
+                Some(guard) => match driver.poll(&guard) {
+                    Poll::Stop | Poll::Error => {
+                        drop(guard);
+                        break;
+                    }
+                    Poll::Interrupted => {
+                        drop(guard);
+                        continue;
+                    }
+                    Poll::Readable => driver.read(guard),
+                },
+            };
+            match outcome {
+                Dispatch::Events(0) | Dispatch::WouldBlock => {}
+                Dispatch::Events(_) => driver.wake_and_wait(),
+                Dispatch::Error => break,
+            }
+        }
+    }
+}
+
+pub(crate) mod activation;
+pub(crate) mod compose_cache;
+pub(crate) mod frame_callback;
+pub(crate) mod globals_pool;
+pub(crate) mod idle_inhibit;
+pub(crate) mod keyboard;
+pub(crate) mod output;
+pub(crate) mod pointer;
+pub(crate) mod readiness;
+pub(crate) mod repeat;
+pub(crate) mod text_input;
+
+/// The `zwlr_layer_surface_v1.set_exclusive_zone` value for `placement`: `-1` lets a full-screen
+/// overlay cover bars and other surfaces that reserve space; other placements keep `0` so they
+/// neither reserve space nor ignore other surfaces' exclusive zones.
+pub(crate) fn exclusive_zone(placement: Option<crate::OverlayPlacement>) -> i32 {
+    match placement {
+        Some(crate::OverlayPlacement::FullScreen) => -1,
+        Some(crate::OverlayPlacement::Edge { .. } | crate::OverlayPlacement::Rect { .. }) | None => 0,
+    }
+}
+
+/// Dead-connection decisions for a Wayland layer surface and its socket watch thread, kept
+/// cross-platform so they compile and run tests on every host without a compositor.
+pub(crate) mod connection {
+    /// What one `poll(2)` call on a display socket saw.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum WatchPoll {
+        /// `poll` timed out without socket activity.
+        TimedOut,
+        /// `poll` failed with `EINTR`.
+        Interrupted,
+        /// `poll` failed with another OS error (for example `EBADF`).
+        Error,
+        /// `poll` reported socket flags (`readable`: `POLLIN`, `hangup_or_error`:
+        /// `POLLHUP | POLLERR`, `invalid`: `POLLNVAL`).
+        Ready { readable: bool, hangup_or_error: bool, invalid: bool },
+    }
+
+    /// What `Watch::spawn` does next after one `poll(2)` call.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum WatchAction {
+        /// Keep polling without waking the event loop.
+        Continue,
+        /// Wake the event loop, wait for a turn, and keep polling.
+        Wake,
+        /// Wake the event loop once so it observes the dead connection, then exit the thread.
+        WakeAndStop,
+        /// Exit the watch thread immediately without waking.
+        Stop,
+    }
+
+    pub(crate) fn watch_action(poll: WatchPoll) -> WatchAction {
+        match poll {
+            WatchPoll::TimedOut | WatchPoll::Interrupted => WatchAction::Continue,
+            WatchPoll::Error => WatchAction::Stop,
+            WatchPoll::Ready { invalid: true, .. } => WatchAction::Stop,
+            WatchPoll::Ready { hangup_or_error: true, .. } => WatchAction::WakeAndStop,
+            WatchPoll::Ready { readable: true, .. } => WatchAction::Wake,
+            WatchPoll::Ready { .. } => WatchAction::Continue,
         }
     }
 
-    impl State {
-        /// The compositor configured a size, so the surface can be drawn on.
-        pub(crate) fn configured(&self) -> bool { !matches!(self, State::Configuring { .. }) }
+    /// Platform-independent classification of a Wayland queue operation error.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum ErrorKind {
+        /// Transient `EAGAIN` / `WouldBlock` on a live socket.
+        WouldBlock,
+        /// Wayland protocol error (`wl_display.error`) or malformed message on the queue.
+        Protocol,
+        /// Fatal socket I/O error (peer closed, reset, broken pipe).
+        Io,
+    }
 
-        /// The compositor destroyed the surface.
-        pub(crate) fn closed(&self) -> bool { matches!(self, State::Closed) }
+    /// Whether `kind` means the Wayland display connection is permanently dead.
+    pub(crate) fn is_fatal(kind: ErrorKind) -> bool {
+        !matches!(kind, ErrorKind::WouldBlock)
+    }
 
-        /// The size the compositor asked for that `dispatch` hasn't read yet.
-        pub(crate) fn size(&self) -> Option<(u32, u32)> {
-            match self {
-                State::Ready { size, .. } => *size,
-                State::Configuring { .. } | State::Closed => None,
-            }
+    /// What a layer surface does after a queue turn (`dispatch_pending` + `flush`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum TurnAction {
+        /// Connection is live and the surface is still open: notify the watch that the loop turned.
+        Continue,
+        /// Compositor closed the surface cleanly: stop the watch without logging an error.
+        StopClosed,
+        /// Connection died for the first time on this surface: close readiness, stop repeat and
+        /// the watch, and report the cause once.
+        FailAndClose,
+        /// Surface was already closed before this turn: do nothing and do not log again.
+        AlreadyClosed,
+    }
+
+    pub(crate) fn turn_action(was_closed: bool, error: Option<ErrorKind>, now_closed: bool) -> TurnAction {
+        if was_closed {
+            return TurnAction::AlreadyClosed;
         }
-
-        /// Takes the newest size reported since the last read; readiness doesn't depend on it.
-        pub(crate) fn take_size(&mut self) -> Option<(u32, u32)> {
-            match self {
-                State::Ready { size, .. } => size.take(),
-                State::Configuring { .. } | State::Closed => None,
-            }
+        if error.is_some_and(is_fatal) {
+            return TurnAction::FailAndClose;
         }
-
-        /// Takes the newest buffer scale reported since the last read.
-        pub(crate) fn take_scale(&mut self) -> Option<i32> {
-            match self {
-                State::Configuring { scale } | State::Ready { scale, .. } => scale.take(),
-                State::Closed => None,
-            }
+        if now_closed {
+            return TurnAction::StopClosed;
         }
+        TurnAction::Continue
     }
 }
 
 #[cfg(test)]
 #[path = "layer_shell_machine_tests.rs"]
 mod tests;
+#[cfg(test)]
+mod connection_tests;
+#[cfg(test)]
+mod keyboard_tests;

@@ -9,21 +9,23 @@ use super::*;
 /// The last paint, what it was built from (`paint_inputs`), and whether it repeated the paint
 /// before it from the same inputs: state that settles a frame after a change has settled.
 pub(crate) struct LastPaint {
-    pub(super) inputs: Option<(u64, u64)>,
+    inputs: Option<(u64, u64)>,
+    /// The `paint_state_hash` the last build painted from, so a paint reads the selection once.
+    pub(in crate::runtime) built_state: u64,
     instances: Vec<Instance>,
-    pub(super) repeated: bool,
-    pub(super) checked: bool,
+    repeated: bool,
+    pub(in crate::runtime) checked: bool,
 }
 
 impl Default for LastPaint {
     fn default() -> Self {
-        let asked = cfg!(debug_assertions) && std::env::var_os("RUNE_KEPT_PAINT_CHECK").is_some_and(|v| v != "0");
-        LastPaint { inputs: None, instances: Vec::new(), repeated: false, checked: cfg!(test) || asked }
+        let asked = cfg!(debug_assertions) && rune_core::env::var("RUNE_KEPT_PAINT_CHECK").is_some_and(|v| v != "0");
+        LastPaint { inputs: None, built_state: 0, instances: Vec::new(), repeated: false, checked: cfg!(test) || asked }
     }
 }
 
 impl LastPaint {
-    pub(super) fn follow(&mut self, inputs: (u64, u64), instances: &[Instance]) {
+    pub(in crate::runtime) fn follow(&mut self, inputs: (u64, u64), instances: &[Instance]) {
         self.repeated = self.inputs == Some(inputs) && same(&self.instances, instances);
         self.inputs = Some(inputs);
         self.instances.clear();
@@ -35,7 +37,7 @@ fn same(a: &[Instance], b: &[Instance]) -> bool {
     bytemuck::cast_slice::<_, u8>(a) == bytemuck::cast_slice::<_, u8>(b)
 }
 
-pub(super) fn check(kept: &[Instance], painted: &[Instance], animating: bool, ime: (Option<[f32; 4]>, Option<[f32; 4]>)) {
+pub(in crate::runtime) fn check(kept: &[Instance], painted: &[Instance], animating: bool, ime: (Option<[f32; 4]>, Option<[f32; 4]>)) {
     assert_eq!(ime.0, ime.1, "rune: a frame kept its paint, but placed the input method's area apart from where painting it does");
     if same(kept, painted) && !animating { return; }
     let first = kept.iter().zip(painted).position(|(a, b)| bytemuck::bytes_of(a) != bytemuck::bytes_of(b));
@@ -44,4 +46,31 @@ pub(super) fn check(kept: &[Instance], painted: &[Instance], animating: bool, im
         painted.len(),
         kept.len(),
     );
+}
+
+impl RuntimeCore {
+    /// The last frame came to rest on a paint that repeated the one before it: nothing moves,
+    /// and no delayed start, tooltip, held hover or fling waits for a frame.
+    pub(in crate::runtime) fn rested(&self) -> bool {
+        self.paint.last.repeated && !self.animating && self.motion.loop_wake().is_none() && !self.commit.dirty && !self.commit.relayout
+            && !self.tooltip_unsettled() && !self.pointer.hover_held() && !self.scroll.scrolls.values().any(ScrollState::owes_motion)
+    }
+
+    /// Nothing the last paint was built from changed: no commit, no state outside commits that
+    /// paints (`paint_state_hash`), nothing hover follows (the pointer and what it holds), not
+    /// the page's scroll, and not the tooltip, which a wheel dismisses at once.
+    pub(in crate::runtime) fn paints_as_before(&self) -> bool {
+        self.paint.last.inputs == Some(self.paint_inputs(self.paint_state_hash(&self.selection_ranges(), &self.mark_ranges())))
+    }
+
+    /// What a paint under `paint_state` (`paint_state_hash`) is built from.
+    pub(in crate::runtime) fn paint_inputs(&self, paint_state: u64) -> (u64, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut h = rune_motion::Fx::default();
+        h.write_u64(paint_state);
+        self.pointer.hash_paint_inputs(&mut h);
+        self.host.page.map(|p| [p.scroll, p.top, p.band, p.view].map(f32::to_bits)).hash(&mut h);
+        self.help_tooltip().map(|(text, rect)| (text, rect.map(f32::to_bits))).hash(&mut h);
+        (self.commit.commit_gen(), h.finish())
+    }
 }

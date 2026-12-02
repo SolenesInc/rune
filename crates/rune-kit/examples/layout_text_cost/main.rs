@@ -23,16 +23,11 @@
 //!   notes sit next to a scrolling list.
 //! - `tree`: 80 keyed groups of 20 keyed rows (about 5,000 layout nodes) in a scroll view with
 //!   one layout read; each frame bumps one row's count and keeps that row on screen.
-//! - `memo-chat`: a three-pane workspace — a sidebar of 300 memo'd rows, an item page of memo'd
+//! - `memo-chat`: a three-pane workspace - a sidebar of 300 memo'd rows, an item page of memo'd
 //!   Markdown sections, and a chat of memo'd `virtual_rows` whose composer input changes per keystroke.
-//! - `md-stream`: the Markdown note arriving 256 bytes a frame, as a reply streams
-//!   (`Markdown::streaming`, word reveal on, the scroll view stuck to its end).
-//!   `md-stream-para` is one paragraph of `--kb`, `md-stream-fence` one open Rust fence, and
-//!   `md-stream-colon` the note after a fence whose code holds `]:`. `md-stream-parse` grows
-//!   the note through `parse_cached` alone, with no view, and `md-parse` parses the whole note
-//!   from nothing (`cpu_ms` per parse; `--kb` over it is the parser's throughput). Each also prints `case:first` and
-//!   `case:last`, the first and last quarter of its frames: a cost that grows with the document
-//!   shows as the gap between them.
+//! - `md-stream`: the `memo-chat` workspace with a reply streaming into the chat's last row (a
+//!   streaming `Markdown`, memo'd by its length); each frame appends 12 bytes of it, as a model's
+//!   text pieces arrive. Only that row changes.
 //!
 //! `--mode time` (default) prints `METRIC case=.. metric=.. median=.. p95=.. mean=..` per measurement,
 //! and again as `case=..:commit` over only the frames that committed when not all of them did;
@@ -46,9 +41,7 @@
 //!
 //! CARGO_PROFILE_PERF_DEBUG=limited cargo build --profile perf -p rune-kit \
 //!   --example layout_text_cost --features markdown,frame-profile
-//! target/perf/examples/layout_text_cost [--case stack,list] [--kb 50] [--file NOTE.md] [--mode time|sample|heap] [--out FILE] [--repeat N]
-//!
-//! `--file` gives the Markdown cases that document in place of the generated note.
+//! target/perf/examples/layout_text_cost [--case stack,list] [--kb 50] [--mode time|sample|heap] [--out FILE] [--repeat N]
 mod probe;
 
 use std::borrow::Cow;
@@ -61,8 +54,7 @@ use rune_kit::{Badge, Button, ButtonVariant, Card, Kit, Markdown, MarkdownStyle,
 #[global_allocator]
 static ALLOC: probe::Probe = probe::Probe;
 
-const CASES: &[&str] = &["stack", "stack-same", "list", "edit", "md-resize", "md-resize-live", "md-same", "md-open", "md-virtual", "md-beside", "tree", "vlist-resize", "vlist-resize-live", "memo-chat",
-    "md-stream", "md-stream-para", "md-stream-fence", "md-stream-colon", "md-stream-parse", "md-parse",
+const CASES: &[&str] = &["stack", "stack-same", "list", "edit", "md-resize", "md-resize-live", "md-same", "md-open", "md-virtual", "md-beside", "tree", "vlist-resize", "vlist-resize-live", "memo-chat", "md-stream",
     "groups-at-threshold", "rows-at-threshold"];
 const METRICS: &[&str] = &["cpu_ms", "view_ms", "commit_ms", "layout_ms", "text_ms", "paint_ms", "apply_ms", "allocs", "alloc_bytes", "shaped", "rebroken", "nodes", "view_runs"];
 thread_local! {
@@ -249,50 +241,6 @@ fn md_view(s: &Md, _: &mut Cx<Md>) -> El {
     scroller(col().w_full().px(32.0).py(24.0).child(Markdown::new(s.src.as_str()).render(&s.style)))
 }
 
-// md-stream*
-
-const CHUNK: usize = 256;
-
-struct Stream { src: String, shown: usize, style: MarkdownStyle }
-
-fn stream_view(s: &Stream, _: &mut Cx<Stream>) -> El {
-    view_ran();
-    let md = Markdown::new(&s.src[..s.shown]).streaming(true).reveal(0.18).render(&s.style);
-    col().w_full().h_full().fill(BG).child(
-        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true })
-            .child(col().w_full().px(32.0).py(24.0).child(md)),
-    )
-}
-
-/// What a `md-stream*` case streams, at least `bytes` long.
-fn stream_source(case: &str, bytes: usize) -> String {
-    let mut r = Rng(0x2545_f491_4f6c_dd1d);
-    match case {
-        "md-stream-para" => {
-            let mut out = String::new();
-            while out.len() < bytes { out += &r.words(12); out += " "; }
-            out
-        }
-        "md-stream-fence" => {
-            let mut out = String::from("```rust\n");
-            let mut i = 0;
-            while out.len() < bytes {
-                let (name, call) = (WORDS[r.next(WORDS.len())], WORDS[r.next(WORDS.len())]);
-                out += &format!("    let {name}_{i} = {call}(\"{}\");\n", r.words(2));
-                i += 1;
-            }
-            out
-        }
-        "md-stream-colon" => format!("```ts\nconst seen = {{ [key]: 1 }};\n```\n\n{}", note(bytes)),
-        _ => note(bytes),
-    }
-}
-
-/// The end of each chunk of `src`.
-fn chunks(src: &str) -> impl Iterator<Item = usize> + '_ {
-    (1..=src.len().div_ceil(CHUNK)).map(|i| src.floor_char_boundary((i * CHUNK).min(src.len())))
-}
-
 // md-virtual, md-beside
 
 struct MdRows { blocks: Vec<String>, keys: Vec<String>, side: Option<String>, style: MarkdownStyle }
@@ -388,6 +336,8 @@ struct MemoChat {
     chat_keys: Vec<String>,
     picked: usize,
     composer: TextEdit,
+    /// `md-stream`'s reply so far, shown as the chat's last row while it streams.
+    reply: Option<String>,
 }
 
 fn memo_side_row(r: &SideRow, i: usize, picked: bool, k: &Kit) -> El {
@@ -427,13 +377,22 @@ fn memo_chat_view(s: &MemoChat, _: &mut Cx<MemoChat>) -> El {
     let chat_list = col().key("chat-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(
         col().key("chat-rows").w_full().px(12.0).py(12.0).gap(10.0).growth(GrowthSpec::default())
             .virtual_rows(
-                s.chat.len(),
+                s.chat.len() + usize::from(s.reply.is_some()),
                 56.0,
-                |s: &MemoChat, i| Cow::Borrowed(s.chat_keys[i].as_str()),
-                |s: &MemoChat, i| rune::memo(s.chat_keys[i].as_str(), 0u64, || {
-                    col().w_full().padding(8.0).radius(8.0).fill(Color::WHITE.alpha(0.04))
-                        .child(Markdown::new(s.chat[i].as_str()).render(&s.md_style))
-                }),
+                |s: &MemoChat, i| Cow::Borrowed(s.chat_keys.get(i).map_or("reply", String::as_str)),
+                |s: &MemoChat, i| match (s.chat.get(i), &s.reply) {
+                    (Some(md), _) => rune::memo(s.chat_keys[i].as_str(), 0u64, || {
+                        col().w_full().padding(8.0).radius(8.0).fill(Color::WHITE.alpha(0.04))
+                            .child(Markdown::new(md.as_str()).render(&s.md_style))
+                    }),
+                    (None, reply) => {
+                        let reply = reply.as_deref().unwrap_or_default();
+                        rune::memo("reply", reply.len(), || {
+                            col().w_full().padding(8.0).radius(8.0).fill(Color::WHITE.alpha(0.04))
+                                .child(Markdown::new(reply).streaming(true).render(&s.md_style))
+                        })
+                    }
+                },
             )
             .virtual_rows_version(0u64),
     );
@@ -471,7 +430,7 @@ fn memo_chat_state(src: &str) -> MemoChat {
     let mut composer = TextEdit::new("Draft reply: ");
     composer.focused = true;
     composer.set_caret(composer.text.len());
-    MemoChat { kit: Kit::neutral(true), md_style: MarkdownStyle::neutral(true), side, notes, chat, chat_keys, picked: 0, composer }
+    MemoChat { kit: Kit::neutral(true), md_style: MarkdownStyle::neutral(true), side, notes, chat, chat_keys, picked: 0, composer, reply: None }
 }
 
 fn fonts() -> TextSystem {
@@ -535,9 +494,9 @@ fn census<S: 'static>(rt: &Runtime<S>, case: &str, heap0: i64) -> String {
     format!("case={case} nodes={} texts={texts} heap={}", rt.stats.layout_nodes, probe::live_bytes() - heap0)
 }
 
-fn run(case: &str, tag: u32, kb: usize, file: Option<&str>, meta: &mut Vec<String>) -> Vec<Vec<f64>> {
+fn run(case: &str, tag: u32, kb: usize, meta: &mut Vec<String>) -> Vec<Vec<f64>> {
     let heap0 = probe::live_bytes();
-    let src = file.map_or_else(|| note(kb * 1024), |f| std::fs::read_to_string(f).expect("--file FILE"));
+    let src = note(kb * 1024);
     match case {
         "groups-at-threshold" | "rows-at-threshold" => {
             let flagged = case == "groups-at-threshold";
@@ -557,7 +516,7 @@ fn run(case: &str, tag: u32, kb: usize, file: Option<&str>, meta: &mut Vec<Strin
             meta.push(census(&rt, case, heap0));
             let same = case == "stack-same";
             (0..240).map(|i| timed(&mut rt, tag, |rt| {
-                if !same { let n = rt.state().on.len(); rt.state_mut().on[(i * 37) % n] ^= true; }
+                if !same { let n = rt.state.on.len(); rt.state.on[(i * 37) % n] ^= true; }
                 rt.invalidate();
             })).collect()
         }
@@ -606,15 +565,14 @@ fn run(case: &str, tag: u32, kb: usize, file: Option<&str>, meta: &mut Vec<Strin
             let widths = (1..=300).map(|i| 900.0 - i as f32).chain((1..=300).map(|i| 600.0 + i as f32));
             widths.map(|w| timed(&mut rt, tag, |rt| rt.set_viewport((w, 900.0), 2.0))).collect()
         }
-        "md-open" => {
-            let rows = (0..10).map(|_| {
+        "md-open" => (0..10)
+            .map(|_| {
                 let fonts = fonts();
                 let state = Md { src: src.clone(), style: MarkdownStyle::neutral(true) };
                 let mut rt = Runtime::with_text(state, md_view, (900.0, 900.0), Env::new(true, 2.0), fonts);
                 timed(&mut rt, tag, |_| {})
-            }).collect();
-            rows
-        }
+            })
+            .collect(),
         "md-virtual" | "md-beside" => {
             let mut rt = runtime(md_rows_state(&src, case == "md-beside"), md_rows_view, (1100.0, 900.0));
             let x = if case == "md-beside" { 700.0 } else { 550.0 };
@@ -652,29 +610,18 @@ fn run(case: &str, tag: u32, kb: usize, file: Option<&str>, meta: &mut Vec<Strin
                 }
             })).collect()
         }
-        "md-parse" => (0..200).map(|_| {
-            let (allocs0, bytes0, cpu0) = (probe::allocations(), probe::allocated_bytes(), rune::thread_cpu_ms());
-            std::hint::black_box(rune_kit::markdown::parse(std::hint::black_box(&src)));
-            let mut v = vec![0.0; METRICS.len()];
-            (v[0], v[7], v[8]) = (rune::thread_cpu_ms() - cpu0, (probe::allocations() - allocs0) as f64, (probe::allocated_bytes() - bytes0) as f64);
-            v
-        }).collect(),
-        "md-stream-parse" => {
-            let mut row = |end: usize| {
-                let (allocs0, bytes0, cpu0) = (probe::allocations(), probe::allocated_bytes(), rune::thread_cpu_ms());
-                std::hint::black_box(rune_kit::markdown::parse_cached(&src[..end]));
-                let mut v = vec![0.0; METRICS.len()];
-                (v[0], v[7], v[8]) = (rune::thread_cpu_ms() - cpu0, (probe::allocations() - allocs0) as f64, (probe::allocated_bytes() - bytes0) as f64);
-                v
-            };
-            chunks(&src).map(&mut row).collect()
-        }
-        c if c.starts_with("md-stream") => {
-            let src = if file.is_some() { src } else { stream_source(c, kb * 1024) };
-            let mut rt = runtime(Stream { src: src.clone(), shown: 0, style: MarkdownStyle::neutral(true) }, stream_view, (900.0, 900.0));
-            let rows = chunks(&src).map(|end| timed(&mut rt, tag, |rt| rt.update(|s, _| s.shown = end))).collect();
+        "md-stream" => {
+            let mut rt = runtime(MemoChat { reply: Some(String::new()), ..memo_chat_state(&src) }, memo_chat_view, (1440.0, 860.0));
+            probe::snapshot(tag);
             meta.push(census(&rt, case, heap0));
-            rows
+            // 12 bytes a frame for 600 frames: about 7 KB of reply, its paragraphs, lists and code.
+            let mut at = 0;
+            (0..600).map(|_| timed(&mut rt, tag, |rt| {
+                let end = (at + 12..).find(|&e| src.is_char_boundary(e)).unwrap_or(src.len()).min(src.len());
+                let piece = &src[at..end];
+                at = end;
+                rt.update(|s, _| s.reply.get_or_insert_default().push_str(piece));
+            })).collect()
         }
         other => panic!("unknown case {other}; one of {CASES:?}"),
     }
@@ -687,7 +634,6 @@ fn main() {
     probe::init(mode == "heap");
     let repeat: usize = value("--repeat").map_or(1, |s| s.parse().expect("--repeat N"));
     let kb: usize = value("--kb").map_or(50, |s| s.parse().expect("--kb 50"));
-    let file = value("--file");
     let cases: Vec<String> = value("--case").map_or(CASES.iter().map(|c| c.to_string()).collect(), |c| c.split(',').map(String::from).collect());
     if cfg!(debug_assertions) { eprintln!("layout_text_cost: debug build; time a --profile perf build"); }
     let sampler = (mode == "sample").then(|| probe::Sampler::start(200));
@@ -696,16 +642,8 @@ fn main() {
     for (i, case) in cases.iter().enumerate() {
         let tag = i as u32 + 1;
         tags.push((tag, case.clone()));
-        let runs: Vec<_> = (0..repeat).map(|_| run(case, tag, kb, file.as_deref(), &mut meta)).collect();
-        report(case, &runs.concat());
-        if case.starts_with("md-stream") {
-            let quarter = |last: bool| runs.iter().flat_map(|r| {
-                let n = (r.len() / 4).max(1);
-                if last { r[r.len() - n..].to_vec() } else { r[..n].to_vec() }
-            }).collect::<Vec<_>>();
-            summarize(&format!("{case}:first"), &quarter(false));
-            summarize(&format!("{case}:last"), &quarter(true));
-        }
+        let rows: Vec<_> = (0..repeat).flat_map(|_| run(case, tag, kb, &mut meta)).collect();
+        report(case, &rows);
     }
     for m in &meta { println!("CENSUS {m}"); }
     // How often a word repeats: the ceiling on what a per-word shaping cache could reuse.

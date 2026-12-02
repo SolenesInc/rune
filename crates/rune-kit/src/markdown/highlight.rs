@@ -14,10 +14,11 @@ pub struct Highlight {
     pub(crate) bg: Option<Color>,
     pub(crate) fg: Option<Color>,
     pub(crate) ring: Option<(Color, f32)>,
-    pub(crate) key: Option<String>,
-    pub(crate) strike: bool,
     pub(crate) pad: Option<f32>,
     pub(crate) radius: Option<f32>,
+    pub(crate) vpad: Option<f32>,
+    pub(crate) key: Option<String>,
+    pub(crate) strike: bool,
 }
 
 impl Highlight {
@@ -58,14 +59,19 @@ impl Highlight {
         self.ring = (width > 0.0 && width.is_finite()).then_some((color, width));
         self
     }
-    /// Overrides how far the background reaches past the words on each side, in points.
+    /// Overrides the horizontal padding around each highlighted line, in points.
     pub fn pad(mut self, pad: f32) -> Self {
         self.pad = Some(pad);
         self
     }
-    /// Overrides the background's corner radius, in points; `0` paints square blocks.
+    /// Overrides the corner radius of each highlighted line, in points (`0.0` for CSS `::highlight`).
     pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = Some(radius);
+        self.radius = Some(radius.max(0.0));
+        self
+    }
+    /// Overrides the vertical padding above ascent and below descent on each line, in points.
+    pub fn vpad(mut self, vpad: f32) -> Self {
+        self.vpad = Some(vpad.max(0.0));
         self
     }
     /// Draws a line through the highlighted words, in their colour, as a deletion shows.
@@ -84,9 +90,9 @@ impl Highlight {
 
 impl std::hash::Hash for Highlight {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let Highlight { current, bg, fg, ring, key, strike, pad, radius } = self;
-        let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
-        (current, bg, fg, ring.map(|(c, w)| (c, bits(w))), key, strike, pad.map(bits), radius.map(bits)).hash(state);
+        let Highlight { current, bg, fg, ring, pad, radius, vpad, key, strike } = self;
+        let bits = |v: Option<f32>| v.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+        (current, bg, fg, ring.map(|(c, w)| (c, if w == 0.0 { 0 } else { w.to_bits() })), bits(*pad), bits(*radius), bits(*vpad), key, strike).hash(state);
     }
 }
 

@@ -36,20 +36,18 @@ fn cache_matches_uncached_at_rest_and_skips_rerasterize_on_ancestor_live_offset(
             .live_offset(&s.1)
             .child(card)
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 64, 48);
 
     // 1. Crisp card is byte-for-byte identical between cached and uncached at rest and under pan.
     let mut rt_u = Runtime::new((false, Live::new([0.0, 0.0])), crisp_view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
     let mut ren_u = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     rt_u.frame(0.0);
-    let core = &mut *rt_u;
-    ren_u.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+    ren_u.prepare(&gpu.device, &gpu.queue, &mut rt_u.text.atlas, &rt_u.instances, (64, 48));
     let mut rt_c = Runtime::new((true, Live::new([0.0, 0.0])), crisp_view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
     let mut ren_c = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     rt_c.frame(0.0);
-    let core = &mut *rt_c;
-    ren_c.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+    ren_c.prepare(&gpu.device, &gpu.queue, &mut rt_c.text.atlas, &rt_c.instances, (64, 48));
     assert_eq!(pixels(&gpu, &ren_c, &target), pixels(&gpu, &ren_u, &target), "cached vs uncached must be pixel-for-pixel identical at rest");
 
     // 2. Rich card with text and antialiased rounded corners under ancestor live_offset pan.
@@ -57,16 +55,14 @@ fn cache_matches_uncached_at_rest_and_skips_rerasterize_on_ancestor_live_offset(
     let mut rt_uncached = Runtime::new((false, off_uncached.clone()), view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
     let mut ren_uncached = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     rt_uncached.frame(0.0);
-    let core = &mut *rt_uncached;
-    ren_uncached.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+    ren_uncached.prepare(&gpu.device, &gpu.queue, &mut rt_uncached.text.atlas, &rt_uncached.instances, (64, 48));
     let px_uncached = pixels(&gpu, &ren_uncached, &target);
 
     let off_cached = Live::new([0.0, 0.0]);
     let mut rt_cached = Runtime::new((true, off_cached.clone()), view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
     let mut ren_cached = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     rt_cached.frame(0.0);
-    let core = &mut *rt_cached;
-    ren_cached.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+    ren_cached.prepare(&gpu.device, &gpu.queue, &mut rt_cached.text.atlas, &rt_cached.instances, (64, 48));
     assert_eq!(ren_cached.layer_stats().targets, 1);
     assert_eq!(ren_cached.layer_stats().extra_passes, 1, "initial frame rasterizes the cache");
     let px_cached = pixels(&gpu, &ren_cached, &target);
@@ -78,15 +74,13 @@ fn cache_matches_uncached_at_rest_and_skips_rerasterize_on_ancestor_live_offset(
     for delta in [[4.0, 2.0], [10.0, 6.0], [3.0, 8.0], [0.0, 0.0]] {
         off_uncached.set(delta);
         rt_uncached.frame(1.0 / 60.0);
-        let core = &mut *rt_uncached;
-        ren_uncached.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+        ren_uncached.prepare(&gpu.device, &gpu.queue, &mut rt_uncached.text.atlas, &rt_uncached.instances, (64, 48));
         let want = pixels(&gpu, &ren_uncached, &target);
 
         off_cached.set(delta);
         rt_cached.frame(1.0 / 60.0);
         assert_eq!(rt_cached.instances.len(), 2, "cached subtree elides to [KIND_LAYER, KIND_LAYER_END]");
-        let core = &mut *rt_cached;
-        ren_cached.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (64, 48));
+        ren_cached.prepare(&gpu.device, &gpu.queue, &mut rt_cached.text.atlas, &rt_cached.instances, (64, 48));
         assert_eq!(ren_cached.layer_stats().extra_passes, 0, "ancestor live_offset must not re-rasterize");
         assert_eq!(ren_cached.layer_stats().allocations, 1);
         let got = pixels(&gpu, &ren_cached, &target);
@@ -118,31 +112,28 @@ fn cache_invalidates_on_state_and_hover_changes() {
                 ),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 32, 32);
     let mut rt = Runtime::new(false, view, (32.0, 32.0), Env { scale: 1.0, system_dark: true });
 
     // Frame 1: initial rasterize (red).
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(12 * 32 + 12) * 4..(12 * 32 + 13) * 4], rgba([0.8, 0.1, 0.2, 1.0]));
 
     // Frame 2: steady at rest (cache hit).
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 0);
 
     // Frame 3: state change inside cached subtree invalidates and re-renders once settled (green).
-    *rt.state_mut() = true;
+    rt.state = true;
     rt.invalidate();
     rt.frame(1.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "state change must invalidate cache");
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(12 * 32 + 12) * 4..(12 * 32 + 13) * 4], rgba([0.1, 0.8, 0.2, 1.0]));
@@ -150,16 +141,14 @@ fn cache_invalidates_on_state_and_hover_changes() {
     // Frame 4: hover inside cached subtree invalidates immediately and re-renders (blue hover).
     rt.pointer_move(12.0, 12.0);
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "hover change must invalidate cache");
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(12 * 32 + 12) * 4..(12 * 32 + 13) * 4], rgba([0.1, 0.2, 0.9, 1.0]));
 
     // Frame 5: settled while hovered hits the cache again.
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "settled hover must hit cache");
 }
 
@@ -179,46 +168,41 @@ fn cache_draws_live_while_subtree_animates_and_recaches_when_settled() {
                 ),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 48, 24);
     let mut rt = Runtime::new(false, view, (48.0, 24.0), Env { scale: 1.0, system_dark: true });
 
     // Initial rest: cached.
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (48, 24));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
     assert_eq!(renderer.layer_stats().targets, 1);
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (48, 24));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
     assert_eq!(renderer.layer_stats().extra_passes, 0);
 
     // Start animation inside cached subtree: must bypass cache and draw live without re-rasterizing offscreen targets.
-    *rt.state_mut() = true;
+    rt.state = true;
     rt.invalidate();
     rt.frame(0.0);
     for _ in 0..3 {
         rt.frame(0.05);
         assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER), "must draw live while animating");
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (48, 24));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
         assert_eq!(renderer.layer_stats().extra_passes, 0, "no offscreen pass thrash while animating");
     }
 
     // Advance past animation duration so it settles: re-caches once at the new position, then hits cache.
     rt.frame(2.0);
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[3] == 1.0), "re-cached once settled");
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (48, 24));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "rasterize once on settle");
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(8 * 48 + 24) * 4..(8 * 48 + 25) * 4], rgba([1.0, 0.0, 0.0, 1.0]));
 
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (48, 24));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "subsequent frame hits settled cache");
 }
 
@@ -235,7 +219,7 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
                     .child(el().size(24.0, 24.0).fill(Color::WHITE)),
             )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 200, 200);
     let scale = Live::new(1.0);
@@ -243,8 +227,7 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
 
     // Frame 1: rasterize at 1.0x (48x48 -> 64x64 bucket).
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8);
     let _ = pixels(&gpu, &renderer, &target);
@@ -252,15 +235,13 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
     // Frame 2: during scale gesture to 2.0x (dt = 0.016 < STATIC_SCALE_SETTLE), composites scaled without re-rasterizing.
     scale.set(2.0);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "composite existing texture during scale gesture");
     assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8, "still 1x texture before settle");
 
     // Frame 3: after scale settles (dt = 0.15 >= STATIC_SCALE_SETTLE), re-rasterizes at 2.0x (96x96 -> 128x128 bucket).
     rt.frame(0.15);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "re-rasterize at new resolution once settled");
     assert_eq!(renderer.layer_stats().bytes, 128 * 128 * 8, "upgraded to 2x texture bucket");
     let out = pixels(&gpu, &renderer, &target);
@@ -268,8 +249,7 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
 
     // Frame 4: hits the new 2x cache.
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 0);
 }
 
@@ -292,7 +272,7 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
                 .child(card("c", 200.0, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 })),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let one_bucket = 64 * 64 * 8;
     // Budget fits at most 2 cached 64x64 textures.
@@ -304,8 +284,7 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
 
     // Visit card A (y=0): caches A.
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     assert!(renderer.layer_stats().bytes <= one_bucket * 2);
     let out = pixels(&gpu, &renderer, &target);
@@ -314,8 +293,7 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
     // Visit card B (y=-100): caches B, retains A (2 targets <= budget).
     offset.set([0.0, -100.0]);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     assert_eq!(renderer.layer_stats().targets, 2);
     assert!(renderer.layer_stats().bytes <= one_bucket * 2);
@@ -325,15 +303,13 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
     // Return to card A (y=0): A is still resident in budget, so extra_passes == 0!
     offset.set([0.0, 0.0]);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "A was retained in budget");
 
     // Now visit card C (y=-200): A was used most recently, so oldest (B) is evicted!
     offset.set([0.0, -200.0]);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "C rasterizes and evicts LRU B");
     assert_eq!(renderer.layer_stats().targets, 2);
     assert!(renderer.layer_stats().bytes <= one_bucket * 2);
@@ -343,14 +319,12 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
     // Card A (y=0) is still resident (extra_passes == 0), while card B (y=-100) was evicted and re-caches cleanly!
     offset.set([0.0, 0.0]);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "MRU card A stayed resident");
 
     offset.set([0.0, -100.0]);
     rt.frame(0.016);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "evicted card B re-caches cleanly");
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(16 * 32 + 16) * 4..(16 * 32 + 17) * 4], rgba([0.0, 1.0, 0.0, 1.0]));
@@ -359,9 +333,10 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
 /// Drives a cached and an uncached runtime through the same steps (`frames` frames each, 1/60 s
 /// apart); the cached one must draw the same pixels after every frame. Returns the cached
 /// renderer's stats per frame.
+#[allow(clippy::type_complexity)]
 fn same_as_uncached<T: Clone + 'static>(state: T, view: fn(&(bool, T), &mut Cx<(bool, T)>) -> El, size: (u32, u32),
-    steps: &[(&str, usize, &dyn Fn(&mut Runtime<(bool, T)>))]) -> Vec<(String, LayerStats)> {
-    let gpu = Gpu::headless();
+    steps: &[(&str, usize, &dyn Fn(&mut Runtime<(bool, T)>))]) -> Option<Vec<(String, LayerStats)>> {
+    let gpu = Gpu::test_headless()?;
     let target = Offscreen::new(&gpu.device, size.0, size.1);
     let env = Env { scale: 1.0, system_dark: true };
     let viewport = (size.0 as f32, size.1 as f32);
@@ -369,6 +344,7 @@ fn same_as_uncached<T: Clone + 'static>(state: T, view: fn(&(bool, T), &mut Cx<(
         (Runtime::new((cached, state.clone()), view, viewport, env), Renderer::new(&gpu.device, OFFSCREEN_FORMAT))
     }).into();
     let mut stats = Vec::new();
+    #[allow(clippy::type_complexity)]
     let initial: &dyn Fn(&mut Runtime<(bool, T)>) = &|_| {};
     for (name, frames, step) in [("rest", 2, initial)].into_iter().chain(steps.iter().copied()) {
         let mut out = Vec::new();
@@ -376,8 +352,7 @@ fn same_as_uncached<T: Clone + 'static>(state: T, view: fn(&(bool, T), &mut Cx<(
         for f in 0..frames {
             for (rt, renderer) in &mut runs {
                 rt.frame(1.0 / 60.0);
-                let core = &mut **rt;
-                renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, size);
+                renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
                 out.push(pixels(&gpu, renderer, &target));
             }
             let (want, got) = (&out[out.len() - 2], &out[out.len() - 1]);
@@ -387,7 +362,7 @@ fn same_as_uncached<T: Clone + 'static>(state: T, view: fn(&(bool, T), &mut Cx<(
         }
     }
     assert!(runs[1].0.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[3] == 1.0), "the subtree stays cached");
-    stats
+    Some(stats)
 }
 
 #[test]
@@ -402,11 +377,11 @@ fn cache_follows_press_paint_that_lands_without_a_view_run() {
         if s.0 { card = card.cache(); }
         el().size(32.0, 32.0).child(card)
     }
-    let stats = same_as_uncached((), view, (32, 32), &[
+    let Some(stats) = same_as_uncached((), view, (32, 32), &[
         ("hover", 2, &|rt| rt.pointer_move(12.0, 12.0)),
         ("down", 2, &|rt| rt.pointer_down(12.0, 12.0)),
         ("up", 40, &|rt| rt.pointer_up(12.0, 12.0)),
-    ]);
+    ]) else { return };
     assert_eq!(stats.last().unwrap().1.extra_passes, 0, "the released card hits its cache again");
 }
 
@@ -446,15 +421,76 @@ fn cache_follows_an_outside_hover_group_fading_its_descendants() {
 }
 
 #[test]
+fn cache_with_fallback_material_skips_rerasterize_and_replays_translated_material_rect() {
+    type State = (bool, Live<[f32; 2]>);
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let mut card = crate::col()
+            .size(44.0, 32.0)
+            .padding(4.0)
+            .gap(2.0)
+            .child(
+                el().size(36.0, 16.0)
+                    .radius(8.0)
+                    .fill(Color { r: 0.2, g: 0.35, b: 0.6, a: 0.9 })
+                    .system_material(crate::SystemMaterial::Glass),
+            )
+            .child(el().size(24.0, 6.0).fill(Color::WHITE));
+        if s.0 {
+            card = card.cache();
+        }
+        el().size(64.0, 48.0).padding(6.0).live_offset(&s.1).child(card)
+    }
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let target = Offscreen::new(&gpu.device, 64, 48);
+
+    let off_u = Live::new([0.0, 0.0]);
+    let mut rt_u = Runtime::new((false, off_u.clone()), view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
+    let mut ren_u = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    rt_u.frame(0.0);
+    ren_u.prepare(&gpu.device, &gpu.queue, &mut rt_u.text.atlas, &rt_u.instances, (64, 48));
+
+    let off_c = Live::new([0.0, 0.0]);
+    let mut rt_c = Runtime::new((true, off_c.clone()), view, (64.0, 48.0), Env { scale: 1.0, system_dark: true });
+    let mut ren_c = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    rt_c.frame(0.0);
+    ren_c.prepare(&gpu.device, &gpu.queue, &mut rt_c.text.atlas, &rt_c.instances, (64, 48));
+    assert_eq!(ren_c.layer_stats().targets, 1);
+    assert_eq!(ren_c.layer_stats().extra_passes, 1, "first frame rasterizes the cached fallback material");
+    let _ = pixels(&gpu, &ren_c, &target);
+    assert_eq!(rt_c.system_materials().len(), 1);
+    assert_eq!(rt_c.system_materials()[0].rect, rt_u.system_materials()[0].rect);
+
+    for delta in [[4.0, 2.0], [10.0, 6.0], [0.0, 0.0]] {
+        off_u.set(delta);
+        rt_u.frame(1.0 / 60.0);
+        ren_u.prepare(&gpu.device, &gpu.queue, &mut rt_u.text.atlas, &rt_u.instances, (64, 48));
+        let want = pixels(&gpu, &ren_u, &target);
+
+        off_c.set(delta);
+        rt_c.frame(1.0 / 60.0);
+        assert_eq!(rt_c.instances.len(), 2, "cached fallback-material subtree elides to [KIND_LAYER, KIND_LAYER_END]");
+        assert_eq!(rt_c.system_materials().len(), 1);
+        assert_eq!(rt_c.system_materials()[0].rect, rt_u.system_materials()[0].rect, "replayed rect matches uncached at {delta:?}");
+        assert_eq!(rt_c.system_materials()[0].radius, rt_u.system_materials()[0].radius);
+        ren_c.prepare(&gpu.device, &gpu.queue, &mut rt_c.text.atlas, &rt_c.instances, (64, 48));
+        assert_eq!(ren_c.layer_stats().extra_passes, 0, "cached fallback-material subtree must not re-rasterize at {delta:?}");
+        assert_eq!(ren_c.layer_stats().allocations, 1);
+        let got = pixels(&gpu, &ren_c, &target);
+        let max_diff = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(max_diff <= 1, "cached fallback-material pixels match uncached at {delta:?} (max_diff={max_diff})");
+    }
+}
+
+#[test]
 fn cache_redraws_a_same_length_text_change() {
     fn view(s: &(bool, bool), _: &mut Cx<(bool, bool)>) -> El {
         let mut card = el().size(60.0, 24.0).child(crate::text(if s.1 { "BBBB" } else { "AAAA" }).color(Color::WHITE));
         if s.0 { card = card.cache(); }
         el().size(64.0, 32.0).child(card)
     }
-    let stats = same_as_uncached(false, view, (64, 32), &[
-        ("swap", 40, &|rt| { rt.state_mut().1 = true; rt.invalidate(); }),
-    ]);
+    let Some(stats) = same_as_uncached(false, view, (64, 32), &[
+        ("swap", 40, &|rt| { rt.state.1 = true; rt.invalidate(); }),
+    ]) else { return };
     let passes: Vec<_> = stats.iter().map(|(_, s)| s.extra_passes).collect();
     assert_eq!(passes[..2], [1, 0]);
     assert_eq!(passes[2..].iter().sum::<usize>(), 1, "the new text rasterizes once: {passes:?}");
@@ -471,7 +507,7 @@ fn cache_invalidates_the_cached_roots_blur() {
         el().size(64.0, 64.0).child(card)
     }
     same_as_uncached(false, view, (64, 64), &[
-        ("blur", 3, &|rt| { rt.state_mut().1 = true; rt.invalidate(); }),
+        ("blur", 3, &|rt| { rt.state.1 = true; rt.invalidate(); }),
     ]);
 }
 
@@ -488,29 +524,26 @@ fn clicks_land_inside_a_cached_card_after_a_pan() {
             ),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let pan = Live::new([0.0, 0.0]);
     let mut rt = Runtime::new((0, pan.clone()), view, (96.0, 64.0), Env { scale: 1.0, system_dark: true });
     for _ in 0..2 {
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (96, 64));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (96, 64));
     }
     pan.set([50.0, 30.0]);
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (96, 64));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (96, 64));
     assert_eq!(rt.instances.len(), 2, "the panned card is elided to its cached quad");
     for (x, y) in [(8.0, 8.0), (58.0, 38.0)] {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (96, 64));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (96, 64));
     }
-    assert_eq!(rt.state().0, 1, "only the click on the button's panned position presses it");
+    assert_eq!(rt.state.0, 1, "only the click on the button's panned position presses it");
     let b = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("button")).expect("button listed");
     assert_eq!([b.rect[0], b.rect[1]], [50.0, 30.0], "elements() reports the panned rect");
 }
@@ -520,7 +553,7 @@ fn cache_updates_same_size_image_pixels_after_the_first_raster() {
     fn view(image: &crate::Pixels, _: &mut Cx<crate::Pixels>) -> El {
         el().size(32.0, 32.0).child(el().size(24.0, 24.0).cache().pixels(image))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 32, 32);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let image = crate::Pixels::new();
@@ -528,8 +561,7 @@ fn cache_updates_same_size_image_pixels_after_the_first_raster() {
     for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
         image.set(2, 2, color.repeat(4));
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
         renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
         let out = pixels(&gpu, &renderer, &target);
         assert_eq!(&out[(12 * 32 + 12) * 4..][..4], &color, "same-size image publication must change the output");
@@ -551,15 +583,14 @@ fn cached_card_stays_elided_during_sixty_live_only_wheel_frames() {
                         .fill(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })
                         .on_press(|s: &mut S| s.0 += 1))))
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, 160, 100);
     let mut rt = Runtime::new((0, Live::new([0.0, 0.0])), view, (160.0, 100.0), Env::new(true, 1.0));
     rt.check_live_only(false);
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (160, 100));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (160, 100));
         pixels(&gpu, &renderer, &target);
     }
     let commits = rt.stats.commits;
@@ -568,8 +599,7 @@ fn cached_card_stays_elided_during_sixty_live_only_wheel_frames() {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.stats.commits, commits, "frame {frame} must not rebuild the view");
         assert_eq!(rt.instances.len(), 2, "frame {frame}: child emission stays elided");
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (160, 100));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (160, 100));
         let out = pixels(&gpu, &renderer, &target);
         if frame == 59 {
             near(&out[(38 * 160 + 68) * 4..(38 * 160 + 69) * 4], [255, 0, 0, 255]);
@@ -579,7 +609,7 @@ fn cached_card_stays_elided_during_sixty_live_only_wheel_frames() {
     let b = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("button")).unwrap();
     assert_eq!([b.rect[0], b.rect[1]], [60.0, 30.0]);
     rt.pointer_down(68.0, 38.0); rt.pointer_up(68.0, 38.0); rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state().0, 1, "the click hits the cached child's moved position");
+    assert_eq!(rt.state.0, 1, "the click hits the cached child's moved position");
 }
 
 #[test]
@@ -592,21 +622,19 @@ fn cache_does_not_hide_a_radius_change_during_scale_settling() {
             ),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 100, 100);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let scale = Live::new(1.0);
     let mut rt = Runtime::new((false, scale.clone()), view, (100.0, 100.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (100, 100));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (100, 100));
     let _ = pixels(&gpu, &renderer, &target);
     scale.set(1.01);
-    rt.state_mut().0 = true;
+    rt.state.0 = true;
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (100, 100));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (100, 100));
     let out = pixels(&gpu, &renderer, &target);
     assert!(out[3] < 32, "the newly rounded corner must not show the stale square (alpha={})", out[3]);
 }
@@ -619,24 +647,21 @@ fn slow_pinch_composites_until_the_scale_holds_still() {
                 .child(el().size(24.0, 24.0).fill(Color::WHITE)),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let scale = Live::new(1.0);
     let mut rt = Runtime::new(scale.clone(), view, (200.0, 200.0), Env { scale: 1.0, system_dark: true });
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
     for step in 1..=60 {
         scale.set(1.0 + step as f32 * 0.01);
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
         assert_eq!(renderer.layer_stats().extra_passes, 0, "pinch step {step} composites the old texture");
     }
     rt.frame(0.15);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "one raster once the pinch rests");
 }
 
@@ -648,7 +673,7 @@ fn over_budget_cache_falls_back_to_a_viewport_sized_target() {
                 .child(el().size(20.0, 20.0).fill(Color::WHITE)),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 32, 32);
     let mut want = None;
     // In budget it caches a 320 px bucket; the fallback draws the same group through the 32 px it shows.
@@ -659,8 +684,7 @@ fn over_budget_cache_falls_back_to_a_viewport_sized_target() {
         let mut out = Vec::new();
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
-            let core = &mut *rt;
-            renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (32, 32));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 32));
             out = pixels(&gpu, &renderer, &target);
         }
         match &want {
@@ -680,26 +704,23 @@ fn scale_commits_draw_live_without_repeated_cache_passes() {
             el().size(48.0, 48.0).cache().fill(Color::WHITE),
         )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 200, 200);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut rt = Runtime::new(1.0, view, (200.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     let _ = pixels(&gpu, &renderer, &target);
     for step in 1..=30 {
-        *rt.state_mut() = 1.0 + step as f32 * 0.01;
+        rt.state = 1.0 + step as f32 * 0.01;
         rt.invalidate();
         rt.frame(1.0 / 60.0);
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
         assert_eq!(renderer.layer_stats().extra_passes, 0, "scale commit {step} must not rasterize another cache");
         let _ = pixels(&gpu, &renderer, &target);
     }
     rt.frame(0.15);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 200));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "cache once the committed scale settles");
 }
 
@@ -725,7 +746,7 @@ fn glyph_atlas_survives_four_hundred_scales_and_renders_fresh_and_cached_text() 
                     .child(crate::text(s.card_text).font(crate::TextStyle::new(16.0, 500.0)).color(Color::WHITE)),
             )
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 360, 120);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut rt = Runtime::new(
@@ -739,30 +760,28 @@ fn glyph_atlas_survives_four_hundred_scales_and_renders_fresh_and_cached_text() 
         Env::new(true, 1.0),
     );
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (360, 120));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (360, 120));
     let _ = pixels(&gpu, &renderer, &target);
 
     for i in 0..400 {
-        rt.state_mut().font_size = 18.0 + (i as f32) * 0.45;
+        rt.state.font_size = 18.0 + (i as f32) * 0.45;
         rt.invalidate();
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.text.atlas.resets() >= 2, "400 scales must cycle the glyph atlas (resets={})", rt.text.atlas.resets());
 
     // Now draw a fresh string at scale 1 (font_size 18.0) and a fresh cached card string.
-    rt.state_mut().font_size = 18.0;
-    rt.state_mut().banner = "Sphinx of black quartz, judge my vow!";
-    rt.state_mut().card_text = "CACHED SUBTREE OMEGA";
+    rt.state.font_size = 18.0;
+    rt.state.banner = "Sphinx of black quartz, judge my vow!";
+    rt.state.card_text = "CACHED SUBTREE OMEGA";
     rt.invalidate();
     rt.frame(1.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (360, 120));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (360, 120));
     let out = pixels(&gpu, &renderer, &target);
 
     let glyphs: Vec<_> = rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).collect();
-    let expected = rt.state().banner.chars().filter(|c| !c.is_whitespace()).count()
-        + rt.state().card_text.chars().filter(|c| !c.is_whitespace()).count();
+    let expected = rt.state.banner.chars().filter(|c| !c.is_whitespace()).count()
+        + rt.state.card_text.chars().filter(|c| !c.is_whitespace()).count();
     assert_eq!(glyphs.len(), expected, "every glyph in both fresh and cached text must be emitted");
     for (idx, g) in glyphs.iter().enumerate() {
         let x0 = (g.rect[0].floor().max(0.0) as u32).min(360);
@@ -797,7 +816,7 @@ fn single_frame_spanning_multiple_glyph_atlas_pages_draws_all_pages() {
         }
         root
     }
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 512, 512);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut rt = Runtime::new((), view, (512.0, 512.0), Env::new(true, 1.0));
@@ -807,8 +826,7 @@ fn single_frame_spanning_multiple_glyph_atlas_pages_draws_all_pages() {
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_GLYPH && i.params[2] == 0.0), "has page 0 glyphs");
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_GLYPH && i.params[2] >= 1.0), "has page 1+ glyphs");
 
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (512, 512));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (512, 512));
     let out = pixels(&gpu, &renderer, &target);
     for page in [0.0f32, 1.0f32] {
         let g = rt
@@ -839,7 +857,6 @@ fn live_scale_zoom_sweep_buckets_during_motion_and_settles_crisp() {
     }
     let zoom = Live::new(1.0);
     let mut rt = Runtime::new(zoom.clone(), view, (300.0, 120.0), Env::new(true, 2.0));
-    rt.set_font_smoothing(crate::FontSmoothing::On);
     rt.frame(0.0);
     let per_size = rt.text.atlas.rasterized();
     assert!(per_size >= 10);
@@ -861,12 +878,15 @@ fn live_scale_zoom_sweep_buckets_during_motion_and_settles_crisp() {
     // Stop at an off-bucket scale (1.13) and let it settle: must re-rasterize crisp at 1.13 and stop animating.
     zoom.set(1.13);
     rt.frame(1.0 / 120.0);
-    assert!(rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).any(|q| q.uv[2] > 0.0), "filtered while moving");
+    assert!(
+        rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).any(|q| q.uv[2] > 0.0 || q.radii[3] > 0.0),
+        "filtered atlas masks or live outlines while moving"
+    );
     for _ in 0..20 {
         rt.frame(1.0 / 120.0);
     }
     assert!(
-        rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).all(|q| q.uv[2] == 0.0),
+        rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).all(|q| q.uv[2] == 0.0 && q.radii[3] == 0.0),
         "crisp 1:1 glyphs once live_scale settles at 1.13"
     );
     assert!(!rt.frame(1.0 / 120.0), "nothing keeps animating after live_scale settles");
@@ -908,13 +928,12 @@ fn pill_styles_follow_captured_state_through_a_cached_subtree() {
     edit.insert_pill("p:2", "two");
     let calls = Rc::new(Cell::new(0));
     let mut rt = Runtime::new((edit, false, calls.clone()), view, (200.0, 40.0), Env { scale: 1.0, system_dark: true });
-    let gpu = Gpu::headless();
+    let Some(gpu) = Gpu::test_headless() else { return };
     let target = Offscreen::new(&gpu.device, 200, 40);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut step = |rt: &mut Runtime<S>| {
         rt.frame(1.0 / 60.0);
-        let core = &mut **rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (200, 40));
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 40));
         (pixels(&gpu, &renderer, &target), renderer.layer_stats().extra_passes)
     };
     let chips = |out: &[u8]| {
@@ -930,10 +949,10 @@ fn pill_styles_follow_captured_state_through_a_cached_subtree() {
     assert_eq!(step(&mut rt).1, 0, "steady frame hits the cached layer");
     rt.invalidate();
     assert_eq!(step(&mut rt).1, 0, "rebuilding with unchanged pill styles keeps the cached layer");
-    let icons = |rt: &Runtime<S>| rt.nodes.iter().find_map(|n| n.text.as_ref().filter(|t| !t.cold.pills.is_empty())).unwrap().cold.pills.iter().map(|p| p.icon.unwrap().name).collect::<Vec<_>>();
+    let icons = |rt: &Runtime<S>| rt.tree.nodes.iter().find_map(|n| n.text.as_ref().filter(|t| !t.cold.pills.is_empty())).unwrap().cold.pills.iter().map(|p| p.icon.unwrap().name).collect::<Vec<_>>();
     assert_eq!(icons(&rt), ["a", "b"]);
     calls.set(0);
-    rt.state_mut().1 = true;
+    rt.state.1 = true;
     rt.invalidate();
     let (out, passes) = step(&mut rt);
     assert_eq!(calls.get(), 2, "pill_style runs once per pill when rebuilt");

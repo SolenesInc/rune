@@ -1,233 +1,111 @@
 //! Text inside the accessibility tree: a text field's lines as text runs with each
 //! character's place, so a reader moves by character, word and line and a magnifier follows
-//! the caret; a selectable text's lines likewise; and a text's inline links as link nodes.
+//! the caret; a selectable text's lines likewise; a text's inline links as link nodes; and its
+//! named inline icons as images.
 
-use accesskit::{Action as Ak, Node as AkNode, NodeId as AkId, Rect as AkRect, Role, TextPosition, TextSelection};
+use accesskit::{Action as Ak, Node as AkNode, NodeId as AkId, Rect as AkRect, Role, TextDirection, TextPosition, TextSelection};
+use std::borrow::Cow;
 
-use super::*;
-use super::a11y_tree::{line_id, link_id, round};
+use super::tree::{LINK_BASE, Walk, element_id, icon_id, line_id, lines_box_id, link_id, round};
+use crate::el::{Extract, TextSpec};
+use crate::runtime::{RuntimeCore, caret_index, text_origin};
 use crate::text::TextFlow;
 
-/// Text longer than this gets no per-character runs (a reader still gets its whole value).
+mod drawn;
+mod long_field;
+mod runs;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use drawn::OwnTexts;
+pub(super) use runs::{Line, byte_at, lines};
+
+/// Whether `spec` carries any replaced inline image with an accessible label (`InlineImage::label`).
+pub(super) fn has_replaced_labels(spec: &TextSpec) -> bool {
+    spec.labelled_images().next().is_some()
+}
+
+/// Authored text of `spec` as a reader says it: labelled replaced inline images
+/// (`InlineImage::label`) by their labels, and without its `El::uncopied` bytes (Markdown's
+/// code padding and bidi isolates). A borrow when it has neither.
+pub(super) fn spoken_text(spec: &TextSpec) -> Cow<'_, str> {
+    if !has_replaced_labels(spec) && spec.cold.uncopied.is_empty() {
+        return Cow::Borrowed(spec.source_text());
+    }
+    spoken_slice(spec, 0, spec.content.len() as u32)
+}
+
+/// Authored text of `spec.content[start..end]` as a reader says it (`spoken_text`).
+pub(super) fn spoken_slice(spec: &TextSpec, start: u32, end: u32) -> Cow<'_, str> {
+    let end = end.min(spec.content.len() as u32);
+    let start = start.min(end);
+    spec.extract_slice(start, end, Extract::SPOKEN).unwrap_or_default()
+}
+
+/// Text longer than this gets no per-character runs (a reader still gets its whole value). A field
+/// past it marks its selection on itself, publishes only its drawn visual lines under an
+/// intermediate container, and lets the vendored adapters answer its ranges and boxes on demand.
 const RUN_MAX_BYTES: usize = 64 * 1024;
-/// Drawn text with this many runs or more gets none: past it, run ids run into links'.
-const DRAWN_LINES_MAX: usize = super::a11y_tree::LINES_MAX;
-/// The most characters one text run holds: AccessKit indexes a run's characters by `u8`, so a
-/// longer line is several runs that carry on one another.
-const RUN_CHARS_MAX: usize = u8::MAX as usize;
-
-/// One text run: its bytes in the drawn text, each character's place in points, and whether
-/// the next run carries on the same line.
-pub(crate) struct Line {
-    pub range: std::ops::Range<usize>,
-    pub rect: [f32; 4],
-    pub lengths: Vec<u8>,
-    pub positions: Vec<f32>,
-    pub widths: Vec<f32>,
-    pub word_starts: Vec<u8>,
-    pub continues: bool,
-}
-
-/// One whole line before it is cut into runs; word starts index its characters.
-struct WholeLine {
-    range: std::ops::Range<usize>,
-    rect: [f32; 4],
-    lengths: Vec<u8>,
-    positions: Vec<f32>,
-    widths: Vec<f32>,
-    word_starts: Vec<usize>,
-}
-
-impl WholeLine {
-    fn empty(at: usize, rect: [f32; 4]) -> WholeLine {
-        WholeLine { range: at..at, rect, lengths: Vec::new(), positions: Vec::new(), widths: Vec::new(), word_starts: Vec::new() }
-    }
-
-    /// The line as runs of at most [`RUN_CHARS_MAX`] characters, each placed where its first
-    /// character is drawn.
-    fn push_runs(self, out: &mut Vec<Line>) {
-        let n = self.lengths.len();
-        let mut first = 0;
-        let mut start = self.range.start;
-        loop {
-            let end = (first + RUN_CHARS_MAX).min(n);
-            let bytes: usize = self.lengths[first..end].iter().map(|&b| b as usize).sum();
-            let range = start..if end == n { self.range.end } else { start + bytes };
-            let x = self.positions.get(first).copied().unwrap_or(0.0);
-            let right = if end == n { self.rect[2] } else { self.positions.get(end).copied().unwrap_or(self.rect[2]) };
-            let rect = if first == 0 && end == n { self.rect } else { [self.rect[0] + x, self.rect[1], right - x, self.rect[3]] };
-            let positions = self.positions.get(first..end).map(|p| p.iter().map(|p| p - x).collect()).unwrap_or_default();
-            let widths = self.widths.get(first..end).map(<[f32]>::to_vec).unwrap_or_default();
-            let word_starts = self.word_starts.iter().filter(|&&w| first <= w && w < end).map(|&w| (w - first) as u8).collect();
-            out.push(Line { range: range.clone(), rect, lengths: self.lengths[first..end].to_vec(), positions, widths, word_starts, continues: end < n });
-            if end == n { return; }
-            first = end;
-            start = range.end;
-        }
-    }
-}
-
-/// `content`'s lines from `layout` (device px at `s`), placed from `origin` in points. A
-/// by-paragraph field's newline is the last character of the line it ends, as in one layout.
-pub(crate) fn lines(layout: TextFlow<'_>, content: &str, s: f32, origin: [f32; 2]) -> Vec<Line> {
-    let mut whole = Vec::new();
-    for p in layout.pieces() {
-        let first = whole.len();
-        piece_lines(p, content, s, origin, &mut whole);
-        if p.is_whole() { continue; }
-        if whole.len() == first {
-            whole.push(WholeLine::empty(p.start, [origin[0], origin[1] + p.y / s, 0.0, p.height / s]));
-        }
-        if content.as_bytes().get(p.end) == Some(&b'\n') && let Some(l) = whole.last_mut() {
-            l.range.end += 1;
-            l.lengths.push(1);
-            l.positions.push(l.rect[2]);
-            l.widths.push(0.0);
-        }
-    }
-    let mut out = Vec::new();
-    for l in whole { l.push_runs(&mut out); }
-    out
-}
-
-fn piece_lines(p: crate::text::Piece<'_>, content: &str, s: f32, origin: [f32; 2], out: &mut Vec<WholeLine>) {
-    for line in p.layout.lines() {
-        let m = line.metrics();
-        let range = p.content(line.text_range().start)..p.content(line.text_range().end);
-        if range.end > content.len() { break; }
-        let (mut lengths, mut positions, mut widths, mut word_starts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut x = m.offset;
-        let mut at = range.start;
-        for run in line.runs() {
-            for cluster in run.clusters() {
-                let r = cluster.text_range();
-                // A pill's isolate marks hold no content bytes.
-                let r = p.content(r.start)..p.content(r.end);
-                if r.start < at || r.end > range.end || r.is_empty() { continue; }
-                // Bytes a cluster skipped (an ignorable) join the character before.
-                if r.start > at && let Some(last) = lengths.last_mut() { *last = (*last as usize + r.start - at).min(255) as u8; }
-                if cluster.is_word_boundary() && !lengths.is_empty() { word_starts.push(lengths.len()); }
-                let adv = cluster.advance();
-                lengths.push((r.end - r.start).min(255) as u8);
-                positions.push((x - m.offset) / s);
-                widths.push(adv / s);
-                x += adv;
-                at = r.end;
-            }
-        }
-        if at < range.end {
-            match lengths.last_mut() {
-                Some(last) => *last = (*last as usize + range.end - at).min(255) as u8,
-                None => { lengths.push((range.end - at).min(255) as u8); positions.push(0.0); widths.push(0.0); }
-            }
-        }
-        let top = (p.y + m.block_min_coord) / s;
-        let height = (m.block_max_coord - m.block_min_coord) / s;
-        let rect = [origin[0] + m.offset / s, origin[1] + top, (x - m.offset) / s, height];
-        out.push(WholeLine { range, rect, lengths, positions, widths, word_starts });
-    }
-}
-
-/// An element's own drawn text as runs, one or more per drawn line, without geometry, and
-/// its caret or selection in them: the drawn rows are the app's, so only the characters and
-/// where the app wraps them are known.
-fn drawn_runs(id: NodeId, drawn: &crate::el::DrawnText, out: &mut Vec<(AkId, AkNode)>) {
-    use unicode_segmentation::UnicodeSegmentation;
-    let me = out.len() - 1;
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut wraps = drawn.wraps.iter().copied().peekable();
-    let mut l = WholeLine::empty(0, [0.0; 4]);
-    let mut in_word = false;
-    for g in drawn.text.graphemes(true) {
-        while wraps.next_if(|&w| w < start).is_some() {}
-        if wraps.next_if(|&w| w == start).is_some() && !l.lengths.is_empty() {
-            std::mem::replace(&mut l, WholeLine::empty(start, [0.0; 4])).push_runs(&mut lines);
-        }
-        let word = g.chars().next().is_some_and(char::is_alphanumeric);
-        if word && !in_word { l.word_starts.push(l.lengths.len()); }
-        in_word = word;
-        l.lengths.push(g.len().min(255) as u8);
-        start += g.len();
-        l.range.end = start;
-        if g.ends_with('\n') {
-            std::mem::replace(&mut l, WholeLine::empty(start, [0.0; 4])).push_runs(&mut lines);
-        }
-    }
-    l.push_runs(&mut lines);
-    if lines.len() >= DRAWN_LINES_MAX { return; }
-    for (k, l) in lines.iter().enumerate() {
-        let run = text_run(id, &lines, k, drawn.text.get(l.range.clone()).unwrap_or(""));
-        out[me].1.push_child(line_id(id, k));
-        out.push((line_id(id, k), run));
-    }
-    let at = |byte: usize| position(&lines, byte.min(drawn.text.len())).map(|(k, c)| TextPosition { node: line_id(id, k), character_index: c });
-    if let (Some(anchor), Some(focus)) = (at(drawn.anchor), at(drawn.focus)) {
-        out[me].1.set_text_selection(TextSelection { anchor, focus });
-    }
-}
-
-/// Run `k` of `lines` with its characters, word starts and the runs it carries on, without
-/// geometry.
-fn text_run(id: NodeId, lines: &[Line], k: usize, value: &str) -> AkNode {
-    let l = &lines[k];
-    let mut run = AkNode::new(Role::TextRun);
-    run.set_value(value);
-    run.set_character_lengths(l.lengths.clone());
-    run.set_word_starts(l.word_starts.clone());
-    if l.continues { run.set_next_on_line(line_id(id, k + 1)); }
-    if k > 0 && lines[k - 1].continues { run.set_previous_on_line(line_id(id, k - 1)); }
-    run
-}
-
-/// The line and character index of drawn byte `byte`.
-fn position(lines: &[Line], byte: usize) -> Option<(usize, usize)> {
-    let last = lines.len().checked_sub(1)?;
-    let k = lines.iter().position(|l| byte < l.range.end).unwrap_or(last);
-    let l = &lines[k];
-    let mut at = l.range.start;
-    for (c, len) in l.lengths.iter().enumerate() {
-        if byte < at + *len as usize { return Some((k, c)); }
-        at += *len as usize;
-    }
-    Some((k, l.lengths.len()))
-}
-
-/// Drawn byte at line `k`'s character `c`.
-pub(crate) fn byte_at(lines: &[Line], k: usize, c: usize) -> Option<usize> {
-    let l = lines.get(k)?;
-    Some(l.range.start + l.lengths.iter().take(c).map(|&n| n as usize).sum::<usize>())
-}
+/// Whether a field without runs marks its selection on itself, in its value's bytes. Only the
+/// vendored Windows and macOS adapters read that. AccessKit's AT-SPI adapter takes every
+/// selection end to be a `TextRun` and panics on any other node, so on Linux such a field
+/// publishes no selection.
+const FIELD_SELECTION: bool = cfg!(any(target_os = "windows", target_os = "macos"));
 
 impl RuntimeCore {
     /// Node `i`'s text as AccessKit sees it: the lines of a field or selectable text, and the
-    /// links of any text, pushed after it as its children.
-    pub(super) fn a11y_text_nodes(&self, i: usize, w: &a11y_tree::Walk, out: &mut Vec<(AkId, AkNode)>) {
-        let n = &self.nodes[i];
-        if let Some(drawn) = self.a11y_own_text(i) {
-            drawn_runs(n.id, &drawn, out);
-            return;
+    /// links and named inline icons of any text, pushed after it as its children.
+    pub(super) fn a11y_text_nodes(&self, i: usize, w: &Walk, out: &mut Vec<(AkId, AkNode)>) {
+        if let Some(drawn) = self.a11y_own_text(i) { return self.a11y_drawn_runs(i, &drawn, out); }
+        let n = &self.tree.nodes[i];
+        if n.is_secure() || n.role == "list-marker" { return; }
+        if let Some(g) = n.vis.grid.as_deref() {
+            return self.a11y_grid_rows(i, g, w, out);
         }
         let Some(spec) = n.text.as_deref() else { return };
         let me = out.len() - 1;
-        let runs = n.input.is_some() || (spec.selectable && !n.is_secure());
-        if runs && let Some(lines) = self.a11y_lines(i) {
+        let runs = (n.input.is_some() || spec.selectable) && !n.is_secure();
+        let long_field = self.a11y_uses_long_field(i);
+        let found = (!long_field && runs).then(|| self.a11y_lines(i)).flatten();
+        if let Some((content, lines)) = found {
             for (k, l) in lines.iter().enumerate() {
                 let id = line_id(n.id, k);
-                let value = self.a11y_drawn_text(i).map(|t| t.get(l.range.clone()).unwrap_or("").to_owned()).unwrap_or_default();
-                let mut run = text_run(n.id, &lines, k, &value);
+                let mut run = AkNode::new(Role::TextRun);
+                run.set_value(l.text.as_deref().unwrap_or_else(|| content.get(l.range.clone()).unwrap_or_default()));
+                run.set_text_direction(if l.rtl { TextDirection::RightToLeft } else { TextDirection::LeftToRight });
+                if l.continues_line && k > 0 {
+                    run.set_previous_on_line(line_id(n.id, k - 1));
+                }
+                if lines.get(k + 1).is_some_and(|next| next.continues_line) {
+                    run.set_next_on_line(line_id(n.id, k + 1));
+                }
                 run.set_bounds(AkRect {
                     x0: round(l.rect[0] + w.shift[0]), y0: round(l.rect[1] + w.shift[1]),
                     x1: round(l.rect[0] + l.rect[2] + w.shift[0]), y1: round(l.rect[1] + l.rect[3] + w.shift[1]),
                 });
+                run.set_character_lengths(l.lengths.clone());
                 run.set_character_positions(l.positions.clone());
                 run.set_character_widths(l.widths.clone());
+                run.set_word_starts(l.word_starts.clone());
                 out[me].1.push_child(id);
                 out.push((id, run));
             }
-            if let Some(sel) = self.a11y_selection(i, &lines) { out[me].1.set_text_selection(sel); }
+            if let Some(sel) = self.a11y_selection(i, &content, &lines) { out[me].1.set_text_selection(sel); }
+        } else if long_field && let Some(input) = n.input.as_deref() {
+            // A long field (past `RUN_MAX_BYTES`, waiting paragraphs, or clipped lines): its
+            // selection in its value's bytes on the field itself, and one stable child container
+            // (`lines_box_id`) holding its drawn visual lines so scrolling updates only that
+            // container without rebuilding or copying the field's value.
+            if FIELD_SELECTION {
+                let at = |character_index| TextPosition { node: element_id(n.id), character_index };
+                out[me].1.set_text_selection(TextSelection { anchor: at(input.edit.anchor), focus: at(input.edit.focus) });
+            }
+            out[me].1.push_child(lines_box_id(n.id));
+        } else if FIELD_SELECTION && let Some(input) = n.input.as_deref() && !input.edit.is_secure() {
+            let at = |character_index| TextPosition { node: element_id(n.id), character_index };
+            out[me].1.set_text_selection(TextSelection { anchor: at(input.edit.anchor), focus: at(input.edit.focus) });
         }
-        if spec.cold.links.is_empty() || spec.redacted { return; }
+        if spec.redacted { return; }
         let boxes = self.link_boxes(i, self.drawn_box(i));
         for (k, l) in spec.cold.links.iter().enumerate() {
             let Some(r) = boxes.iter().filter(|(j, _)| *j == k).fold(None, |u: Option<[f32; 4]>, (_, r)| {
@@ -238,78 +116,229 @@ impl RuntimeCore {
                 default_button: false, labelled: true, keyed: true, has_text: true, image: false, drawn_text: false,
             }).unwrap_or(Role::Link);
             let mut link = AkNode::new(role);
-            let words = spec.source_slice(l.start, l.end).unwrap_or("");
-            link.set_label(l.label.as_deref().unwrap_or(words));
+            let words = spoken_slice(spec, l.start, l.end);
+            link.set_label(l.label.as_deref().unwrap_or(words.as_ref()));
             link.set_author_id(l.id.as_str());
-            if role == Role::Link && l.id.contains("://") { link.set_url(l.id.as_str()); }
+            if role == Role::Link
+                && let Some(url) = crate::runtime::selection::link_menu::link_url(spec, l)
+            {
+                link.set_url(url);
+            }
             link.set_bounds(AkRect {
                 x0: round(r[0] + w.shift[0]), y0: round(r[1] + w.shift[1]),
                 x1: round(r[2] + w.shift[0]), y1: round(r[3] + w.shift[1]),
             });
+            let disabled = self.node_disabled(i) || n.inert;
+            if disabled { link.set_disabled(); }
             if self.allowed(i) {
-                if spec.cold.on_link.is_some() { link.add_action(Ak::Click); }
+                if !disabled && spec.cold.on_link.is_some() { link.add_action(Ak::Click); }
                 if self.can_focus(i) { link.add_action(Ak::Focus); }
-                if spec.cold.on_link_secondary.is_some() { link.add_action(Ak::ShowContextMenu); }
+                if !disabled
+                    && (spec.cold.on_link_secondary.is_some()
+                        || (!self.ancestor_has_secondary_press(i)
+                            && crate::runtime::selection::link_menu::link_address(spec, l).is_some()))
+                {
+                    link.add_action(Ak::ShowContextMenu);
+                }
             }
             let id = link_id(n.id, k);
             out[me].1.push_child(id);
             out.push((id, link));
         }
-    }
-
-    /// The text node `i` draws itself ([`crate::El::a11y_text_from`]), read from the state now.
-    pub(super) fn a11y_own_text(&self, i: usize) -> Option<crate::DrawnText> {
-        let own = self.nodes[i].handlers.get()?.own_text.as_ref()?;
-        own(self.app.states_ref())
-    }
-
-    /// What node `i` draws as text: a field's display text (its mask when secure), else its
-    /// content.
-    pub(super) fn a11y_drawn_text(&self, i: usize) -> Option<String> {
-        let n = &self.nodes[i];
-        match n.input.as_deref() {
-            Some(input) => Some(input.edit.display().0),
-            None => n.text.as_deref().map(|t| t.content.clone()),
+        // An inline icon with a name (`InlineIcon::label`): an image where it draws, as
+        // `<span role="img" aria-label>` is on a web page.
+        for (k, r) in self.inline_icon_boxes(i, self.drawn_box(i)) {
+            let Some(b) = spec.cold.pills.get(k).and_then(|p| p.bare.as_deref()) else { continue };
+            if b.replace.is_some() { continue; }
+            let Some(label) = b.label.as_deref() else { continue };
+            let mut icon = AkNode::new(Role::Image);
+            icon.set_label(label);
+            if let Some(help) = b.help.as_deref().filter(|h| *h != label) { icon.set_description(help); }
+            icon.set_bounds(AkRect {
+                x0: round(r[0] + w.shift[0]), y0: round(r[1] + w.shift[1]),
+                x1: round(r[2] + w.shift[0]), y1: round(r[3] + w.shift[1]),
+            });
+            let id = icon_id(n.id, k);
+            out[me].1.push_child(id);
+            out.push((id, icon));
         }
+    }
+
+    /// A terminal grid's rows as its text lines, top to bottom: each row's text (its pinned
+    /// cells in their columns) with every character's place on the cell grid, so a reader moves
+    /// through the screen by character, word and line.
+    fn a11y_grid_rows(&self, i: usize, g: &crate::el::grid::Grid, w: &Walk, out: &mut Vec<(AkId, AkNode)>) {
+        let n = &self.tree.nodes[i];
+        let me = out.len() - 1;
+        let r = self.paint.drawn[i];
+        let [cw, ch] = g.cell;
+        let shown = g.rows.len().min((r[3] / ch.max(1.0)).ceil() as usize);
+        for (k, row) in g.rows.iter().take(shown).enumerate() {
+            let (mut text, mut places) = row.reading();
+            let read = places.len();
+            let y = r[1] + k as f32 * ch;
+            // A row's line ends in a line break, as a text field's does, so a reader's text
+            // calls (and braille, and say-all) keep rows apart; a wrapped row runs on into the
+            // next. The break takes no room, at the row's end.
+            let end = places.last().map_or(0, |&(c, w)| c + w.max(1));
+            if !row.wraps && k + 1 < shown {
+                text.push('\n');
+                places.push((end, 0));
+            }
+            // A wrapped row keeps the spaces at its end: they are the line's, between its words
+            // ("echo" at the edge, "ab" on the next row).
+            if row.wraps {
+                text.extend((end..g.cols).map(|_| ' '));
+                places.extend((end..g.cols).map(|col| (col, 1)));
+            }
+            let mut run = AkNode::new(Role::TextRun);
+            run.set_bounds(AkRect {
+                x0: round(r[0] + w.shift[0]), y0: round(y + w.shift[1]),
+                x1: round(r[0] + f32::from(g.cols) * cw + w.shift[0]), y1: round(y + ch + w.shift[1]),
+            });
+            run.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+            run.set_character_positions(places.iter().map(|&(col, _)| f32::from(col) * cw).collect::<Vec<_>>());
+            run.set_character_widths(places.iter().map(|&(_, span)| f32::from(span) * cw).collect::<Vec<_>>());
+            let chars: Vec<char> = text.chars().collect();
+            let starts: Vec<u8> = (0..chars.len())
+                .filter(|&c| !chars[c].is_whitespace() && (c == 0 || chars[c - 1].is_whitespace()))
+                .map(|c| c.min(255) as u8)
+                .collect();
+            run.set_word_starts(starts);
+            let id = line_id(n.id, k);
+            // The cursor's cell is the caret, so a reader follows typing and output.
+            if let Some((col, _)) = g.caret.filter(|c| usize::from(c.1) == k) {
+                // Past the text, the caret sits before the line break, at the row's end.
+                let at = TextPosition { node: id, character_index: crate::el::GridRow::char_at(&places[..read], col) };
+                out[me].1.set_text_selection(TextSelection { anchor: at, focus: at });
+            }
+            run.set_value(text);
+            out[me].1.push_child(id);
+            out.push((id, run));
+        }
+    }
+
+    /// What node `i` draws as text: none for a secure node, else a field's display text or the
+    /// element's content.
+    fn a11y_drawn_text(&self, i: usize) -> Option<Cow<'_, str>> {
+        let n = &self.tree.nodes[i];
+        if n.is_secure() { return None; }
+        match n.input.as_deref() {
+            Some(input) if input.edit.preedit().is_none() => Some(Cow::Borrowed(input.edit.text.as_str())),
+            Some(input) => Some(Cow::Owned(input.edit.display().0)),
+            None => n.text.as_deref().map(|t| Cow::Borrowed(t.content.as_str())),
+        }
+    }
+
+    fn a11y_drawn_len(&self, i: usize) -> Option<usize> {
+        let n = &self.tree.nodes[i];
+        if n.is_secure() { return None; }
+        match n.input.as_deref() {
+            Some(input) => match input.edit.preedit() {
+                None => Some(input.edit.text.len()),
+                Some((pre, _)) => {
+                    let (a, b) = input.edit.range();
+                    Some(input.edit.text.len().saturating_sub(b.saturating_sub(a)) + pre.len())
+                }
+            },
+            None => n.text.as_deref().map(|t| t.content.len()),
+        }
+    }
+
+    /// Node `i`'s text origin in drawn points and its layout-px-per-drawn-point scale `s / z`,
+    /// using the same `text_x` and single-line scroll rule as paint and `links::origin`.
+    pub(super) fn a11y_text_origin(&self, i: usize, spec: &TextSpec, layout: TextFlow<'_>) -> ([f32; 2], f32) {
+        let n = &self.tree.nodes[i];
+        let s = self.env.scale;
+        let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0).max(1e-4);
+        let r = self.paint.drawn[i];
+        let [mut x, y] = text_origin(n, spec, layout, [r[0], r[1], r[0] + r[2], r[1] + r[3]], s, z);
+        if n.input.as_deref().is_some_and(|inp| inp.single_line) {
+            x -= self.edit.input_scroll.get(&n.path).copied().unwrap_or(0.0) * z;
+        }
+        ([x, y], s / z)
     }
 
     /// Node `i`'s laid-out lines, in points in its scroll viewport's content space (before the
     /// walk's shift).
-    pub(super) fn a11y_lines(&self, i: usize) -> Option<Vec<Line>> {
-        let n = &self.nodes[i];
-        let (spec, layout) = (n.text.as_deref()?, n.text_layout.as_ref()?.view());
+    pub(super) fn a11y_lines(&self, i: usize) -> Option<(Cow<'_, str>, Vec<Line>)> {
+        if self.a11y_uses_long_field(i) { return None; }
+        let n = &self.tree.nodes[i];
+        let (spec, tl) = (n.text.as_deref()?, n.text_layout.as_ref()?);
         if n.elided.is_some() { return None; }
-        let content = self.a11y_drawn_text(i)?;
-        if content.len() > RUN_MAX_BYTES { return None; }
-        let s = self.env.scale;
-        let r = self.drawn[i];
-        let (x0, x1) = (r[0] + n.inset[0], r[0] + r[2] - n.inset[2]);
-        let mut x = text_x(spec, x0, x1, layout.full_width() / s, layout.flow());
-        if let Some(input) = n.input.as_deref() && input.single_line {
-            x -= self.input_scroll.get(&n.path).copied().unwrap_or(0.0);
+        // A field the app lays out: its lines as the app says they are drawn.
+        if let Some(g) = n.input.as_deref().and_then(|inp| inp.geometry.as_deref()) {
+            let content = self.a11y_drawn_text(i)?;
+            let (r, z) = (self.paint.drawn[i], self.paint.drawn_scale.get(i).copied().unwrap_or(1.0).max(1e-4));
+            let lines = runs::geometry_lines(g, &content, [r[0], r[1]], z);
+            // In order, end to end, from the start to the end: anything else isn't the text.
+            let covers = lines.first().is_some_and(|l| l.range.start == 0)
+                && lines.last().is_some_and(|l| l.range.end == content.len())
+                && lines.windows(2).all(|w| w[0].range.end == w[1].range.start);
+            return (covers && !lines.is_empty() && lines.len() <= LINK_BASE as usize - 2).then_some((content, lines));
         }
-        Some(lines(layout, &content, s, [x, r[1] + n.inset[1]]))
+        if !spec.by_line && matches!(tl, crate::text::TextLayout::Paragraphs(p) if p.waiting()) {
+            return None;
+        }
+        let layout = tl.view();
+        let content = self.a11y_drawn_text(i)?;
+        if (!spec.by_line && content.len() > RUN_MAX_BYTES)
+            || runs::layout_end_byte(layout, &content) != Some(content.len())
+        {
+            return None;
+        }
+        let (origin, px) = self.a11y_text_origin(i, spec, layout);
+        let lines = lines(layout, &content, &spec.cold.pills, px, origin);
+        // `line_id` holds up to `LINK_BASE - 2` (`32,766`) runs per node; if a block exceeds that
+        // or its runs don't cover `content`, publish its whole value/label without `TextRun`s.
+        if lines.len() > (LINK_BASE as usize - 2)
+            || lines.iter().map(|l| l.range.len()).sum::<usize>() != content.len()
+        {
+            return None;
+        }
+        Some((content, lines))
     }
 
     /// A field's caret or selection, in its lines.
-    fn a11y_selection(&self, i: usize, lines: &[Line]) -> Option<TextSelection> {
-        let n = &self.nodes[i];
+    fn a11y_selection(&self, i: usize, content: &str, lines: &[Line]) -> Option<TextSelection> {
+        let n = &self.tree.nodes[i];
+        if n.is_secure() { return None; }
         let input = n.input.as_deref()?;
         let edit = &input.edit;
         let (anchor, focus) = if edit.preedit().is_some() {
-            let caret = caret_index(edit, &self.a11y_drawn_text(i)?);
+            let caret = caret_index(edit, content);
             (caret, caret)
         } else {
             (edit.display_index(edit.anchor), edit.display_index(edit.focus))
         };
-        let at = |byte: usize| position(lines, byte).map(|(k, c)| TextPosition { node: line_id(n.id, k), character_index: c });
+        let at = |byte: usize| runs::position(lines, byte).map(|(k, c)| TextPosition { node: line_id(n.id, k), character_index: c });
         Some(TextSelection { anchor: at(anchor)?, focus: at(focus)? })
     }
 
+    /// Active caret or selection for focused caret-browsing host `host`, referencing the
+    /// mounted `Role::TextRun` children of its anchor and focus text nodes.
+    pub(super) fn a11y_caret_selection(&self, host: usize) -> Option<TextSelection> {
+        let (h, ai, a_byte, fi, f_byte) = self.caret_browse_endpoints()?;
+        if h != host || !self.a11y_in_tree(ai) || !self.a11y_in_tree(fi) {
+            return None;
+        }
+        let pos_in = |ni: usize, byte: usize| -> Option<TextPosition> {
+            let (_, lines) = self.a11y_lines(ni)?;
+            let (k, c) = runs::position(&lines, byte)?;
+            Some(TextPosition { node: line_id(self.tree.nodes[ni].id, k), character_index: c })
+        };
+        Some(TextSelection { anchor: pos_in(ai, a_byte)?, focus: pos_in(fi, f_byte)? })
+    }
+
     /// The value and state a text field adds to its node.
-    pub(super) fn a11y_input(&self, _i: usize, input: &crate::el::InputSpec, node: &mut AkNode) {
+    pub(super) fn a11y_input(&self, i: usize, input: &crate::el::InputSpec, node: &mut AkNode) {
         if !input.placeholder.is_empty() { node.set_placeholder(input.placeholder.as_str()); }
-        if !input.edit.is_secure() { node.set_value(input.edit.text.as_str()); }
-        if input.access.is_none() { node.set_read_only(); }
+        if !self.tree.nodes[i].is_secure() {
+            let spoken = self.tree.nodes[i].text.as_deref()
+                .filter(|t| input.edit.preedit().is_none() && has_replaced_labels(t))
+                .map(spoken_text);
+            node.set_value(spoken.as_deref().unwrap_or(input.edit.text.as_str()));
+        }
+        if input.access.is_none() || self.is_node_read_only(i) { node.set_read_only(); }
     }
 }

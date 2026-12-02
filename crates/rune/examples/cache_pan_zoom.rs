@@ -4,7 +4,6 @@
 //! target/perf/examples/cache_pan_zoom [--samples 15] [--cards 25] [--frames 60]
 //!
 //! Prints `METRIC mode=.. case=.. metric=.. median=.. p95=.. n=..` per measurement.
-use std::time::Instant;
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::text::TextSystem;
@@ -162,8 +161,7 @@ fn run_sample(
 
     // Frame 0: initial build and rasterize.
     rt.frame(0.0);
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (out.width, out.height));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (out.width, out.height));
     {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &out.view, rt.clear_color());
@@ -176,8 +174,7 @@ fn run_sample(
             break;
         }
     }
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (out.width, out.height));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (out.width, out.height));
     {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &out.view, rt.clear_color());
@@ -211,9 +208,8 @@ fn run_sample(
         let phases = rune::take_frame_phases();
         let paint = phases[rune::PHASES + 4];
 
-        let enc0 = Instant::now();
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (out.width, out.height));
+        let enc0 = rune::time::now();
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (out.width, out.height));
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &out.view, rt.clear_color());
         renderer.submit(&gpu.queue, enc);

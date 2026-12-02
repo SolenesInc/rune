@@ -26,7 +26,7 @@ fn opened(on_itself: bool) -> Runtime<Sheet> {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
-    assert!(rt.state().open);
+    assert!(rt.state.open);
     rt
 }
 
@@ -34,7 +34,7 @@ fn opened(on_itself: bool) -> Runtime<Sheet> {
 fn a_modal_marked_autofocus_opens_focused_on_itself_and_tab_enters_its_field() {
     let mut rt = opened(true);
     assert_eq!(rt.focused_key().as_deref(), Some("sheet"), "the modal holds focus, not its field");
-    assert!(!rt.state().search.focused, "no caret in the field");
+    assert!(!rt.state.search.focused, "no caret in the field");
     rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
     rt.frame(0.0);
     assert_eq!(rt.focused_key().as_deref(), Some("search"), "Tab enters at the first control");

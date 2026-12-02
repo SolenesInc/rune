@@ -2,7 +2,9 @@ name: fork tests
 
 # SolenesInc/rune only (FORK.md). Runs the whole suite on Linux and macOS, the platforms attn
 # runs on, for each push to `main` and on request. Linux draws through Mesa's software Vulkan
-# (lavapipe); its colour emoji font lets the emoji tests run there.
+# (lavapipe); its colour emoji and CJK fonts let the emoji and CJK wrapping tests run there. Tests run one at a time: in
+# parallel, upstream's GPU tests deadlock in wgpu_hal's set_object_name under Rune's GPU_INIT lock
+# (4 of 5 parallel lib runs at upstream 13a562d91 on oma).
 on:
   push:
     branches: [main]
@@ -31,10 +33,10 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libfontconfig-dev fonts-noto-color-emoji qemu-user
+          sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libfontconfig-dev fonts-noto-color-emoji fonts-noto-cjk qemu-user
       - if: runner.os == 'macOS'
         run: brew install lld
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: scripts/test.sh -p rune -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast
+      - run: scripts/test.sh -p rune -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1

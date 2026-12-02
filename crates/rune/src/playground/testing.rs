@@ -2,36 +2,32 @@
 //! [`Runtime::open_playground`] opens a story the way `--playground NAME --variant V` does.
 
 use super::*;
-use crate::{App, ElementInfo, Env, Runtime, RuntimeCore};
+use crate::{App, ElementInfo, Env, Runtime};
 
 impl<S: 'static> App<S> {
     /// A runtime for this app with no window, as a headless render builds it: the state from
     /// `AppSpec::init` (or [`App::init`]'s closure), `AppSpec::setup` given a waker that does
-    /// nothing, the app's fonts, `poll`, its key, focus, visibility and input hooks, and its [`App::playground`] attached,
+    /// nothing, the app's fonts, `poll` and `on_key`, and its [`App::playground`] attached,
     /// closed, if it's enabled (by default, in debug builds, so in `cargo test`). Nothing is
     /// read from the command line. Call [`Runtime::frame`] to build the first frame.
     pub fn headless_runtime(mut self, size: (f32, f32), env: Env) -> Runtime<S> {
         let playground = self.playground.take();
         let (chrome, titlebar, borderless) = (self.chrome, self.titlebar, self.window_options.borderless);
-        let (modifier_keys, tab_visits_controls, srgb_blend) = (self.modifier_keys, self.tab_visits_controls, self.srgb_blend);
-        let hooks = self.hooks();
-        let (spec, state, _) = self.into_parts(None);
-        let mut rt = crate::tooling::runtime_for(&spec, state, size, env, std::sync::Arc::new(|| {}));
+        crate::credentials::note_headless_runtime();
+        let (spec, state, _, mut runtime) = self.into_parts(None);
+        runtime.respect_user_font_smoothing = false;
+        let mut rt = crate::tooling::runtime_for_configured(&spec, state, size, env, std::sync::Arc::new(|| {}), Some(runtime));
         if let Some(playground) = playground.filter(Playground::is_enabled) {
-            rt.app_mut().playground = Some(Box::new(Live::new(playground, &spec, false)));
+            rt.attach_playground(Live::new(playground, &spec, false));
         }
         rt.headless_chrome(chrome, titlebar, borderless);
-        rt.app_mut().hear(hooks);
-        rt.set_modifier_keys(modifier_keys);
-        rt.set_tab_visits_controls(tab_visits_controls);
-        rt.set_srgb_blend(srgb_blend);
         rt
     }
 }
 
-impl RuntimeCore {
+impl<S: 'static> Runtime<S> {
     /// Opens the playground at `story` (its `"Group/Name"` path, its name, or its path's
-    /// [`slug`](crate::playground::slug)), on `variant` (by number from 1, or by name) if given,
+    /// [`slug`]), on `variant` (by number from 1, or by name) if given,
     /// as `--playground NAME --variant V` and [`Tx::open_playground_at`] do. Like a handler's
     /// [`Tx::open_playground`], it applies on a frame; this one takes
     /// two that advance no time, so on return the stage is made and the steps its `'r'`
@@ -42,8 +38,8 @@ impl RuntimeCore {
     /// Panics without a playground (see [`App::headless_runtime`]), or when it has no such
     /// story or variant, listing those it has.
     pub fn open_playground(&mut self, story: &str, variant: Option<&str>) {
-        let live = self.app.playground_mut().expect(NO_PLAYGROUND);
-        live.open_at(story, variant).unwrap_or_else(|e| panic!("{e}"));
+        let live = self.hooks.playground.as_mut().expect(NO_PLAYGROUND);
+        live.core.open_at(Some(story), variant).unwrap_or_else(|e| panic!("{e}"));
         self.settle_playground(Request::Open(Some(story.to_owned())));
     }
 
@@ -53,15 +49,15 @@ impl RuntimeCore {
     ///
     /// Panics when the playground isn't open, or its story has no trigger on `key`.
     pub fn playground_trigger(&mut self, key: char) {
-        let request = self.app.playground().map_or(Err(NOT_OPEN.to_owned()), |live| live.trigger_or_why(key));
-        self.settle_playground(request.unwrap_or_else(|e| panic!("{e}")));
+        let live = self.hooks.playground.as_ref().expect("the playground isn't open: call Runtime::open_playground first");
+        let request = live.core.require_trigger(key);
+        self.settle_playground(request);
     }
 
     /// Queues `request` as a handler does, then takes two frames that advance no time: the
     /// first applies it, the second runs the steps it made due now.
     fn settle_playground(&mut self, request: Request) {
-        let mut request = Some(request);
-        self.update_app(&mut |_, tx| { tx.playground.extend(request.take()); true });
+        self.update(move |_, tx| tx.cold_mut().playground.push(request));
         self.frame(0.0);
         self.frame(0.0);
     }
@@ -71,14 +67,14 @@ impl RuntimeCore {
     /// `self.state`), or when `P` isn't the stage's type. `self.state` stays the app's real
     /// state throughout.
     pub fn playground_state<P: 'static>(&self) -> Option<&P> {
-        self.app.playground()?.stage_state()?.downcast_ref()
+        self.hooks.playground.as_ref()?.stage_state()?.downcast_ref()
     }
 
     /// The element keyed or pathed `key` on the open story's stage, as of the last frame: its
     /// rect, text, role and the rest. The playground's list and side column aren't searched;
     /// [`Runtime::find`] and [`Runtime::elements`] see the whole window.
     pub fn playground_element(&self, key: &str) -> Option<ElementInfo> {
-        if !self.app.playground().is_some_and(|p| p.is_open()) { return None; }
+        if !self.hooks.playground.as_ref().is_some_and(|p| p.is_open()) { return None; }
         let all = self.elements();
         let i = stage_element(&all, key)?;
         all.into_iter().nth(i)
@@ -86,7 +82,6 @@ impl RuntimeCore {
 }
 
 const NO_PLAYGROUND: &str = "this runtime has no playground: build it with App::headless_runtime from an App whose App::playground is enabled";
-const NOT_OPEN: &str = "the playground isn't open: call Runtime::open_playground first";
 
 /// The index in `all` of the element keyed or pathed `key` on the stage, not exiting.
 pub(crate) fn stage_element(all: &[ElementInfo], key: &str) -> Option<usize> {
@@ -97,22 +92,9 @@ pub(crate) fn stage_element(all: &[ElementInfo], key: &str) -> Option<usize> {
 
 impl<S: 'static> Live<S> {
     /// The open stage's own state: a scene's, or a story's.
-    pub(crate) fn stage_state(&self) -> Option<&dyn Any> {
-        if !self.is_open() { return None; }
+    fn stage_state(&self) -> Option<&dyn Any> {
+        if !self.core.open { return None; }
         if let Some(scene) = self.scene() { return Some(&scene.state); }
-        self.own().map(|(own, stage)| own.state_ref(stage))
-    }
-
-    /// What the open story's trigger on `key` asks for, or why there's none.
-    pub(crate) fn trigger_or_why(&self, key: char) -> Result<Request, String> {
-        if !self.is_open() { return Err(NOT_OPEN.to_owned()); }
-        self.trigger_request(key).ok_or_else(|| {
-            let keys: Vec<String> = self.triggers().iter().map(|(k, label)| format!("{k:?} ({label})")).collect();
-            format!("{:?} has no trigger on {key:?}; it has: {}", self.path(self.selected), keys.join(", "))
-        })
+        self.core.own().map(|(own, stage)| own.state_ref(stage))
     }
 }
-
-#[cfg(test)]
-#[path = "testing_tests.rs"]
-mod tests;

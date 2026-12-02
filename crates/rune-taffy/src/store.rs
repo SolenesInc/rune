@@ -8,6 +8,8 @@
 //! - Single-pass post-order dirty propagation during `flatten`, with an `O(1)` warm unmount check
 //!   when the mounted key count is unchanged.
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -15,8 +17,7 @@ use taffy::DetailedGridInfo;
 use taffy::compute::compute_root_layout;
 use taffy::geometry::Size;
 use taffy::style::AvailableSpace;
-use taffy::geometry::Line;
-use taffy::tree::{ClearState, DetailedLayoutInfo, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RequestedAxis, RunMode, SizingMode};
+use taffy::tree::{ClearState, DetailedLayoutInfo, Layout, LayoutInput, LayoutOutput, NodeId};
 
 use crate::cache::CompactCache;
 use crate::style::CompactStyle;
@@ -344,17 +345,14 @@ impl LayoutStore {
 
         if let Some(&s) = self.by_key.get(&key) {
             let idx = s as usize;
-            debug_assert!(idx < self.slots.len());
-            // SAFETY: every slot value stored in `by_key` is a valid index into `node_idx` and `slots`.
-            let prev_idx = unsafe { self.node_idx.get_unchecked_mut(idx) };
+            let prev_idx = &mut self.node_idx[idx];
             let first_visit = *prev_idx == UNMOUNTED;
             if first_visit {
                 self.visited_existing += 1;
             }
             *prev_idx = node_idx;
 
-            // SAFETY: `idx < self.slots.len()` holds for all entries in `by_key`.
-            let slot = unsafe { self.slots.get_unchecked_mut(idx) };
+            let slot = &mut self.slots[idx];
             let old_start = slot.child_start as usize;
             let old_end = old_start + slot.child_len() as usize;
             let kids_changed = if first_visit {
@@ -517,16 +515,12 @@ impl LayoutStore {
 
     #[inline(always)]
     pub fn style(&self, id: SlotId) -> &CompactStyle {
-        debug_assert!((id.0 as usize) < self.slots.len());
-        // SAFETY: `id` is a live `SlotId` index into `slots`.
-        unsafe { &self.slots.get_unchecked(id.0 as usize).style }
+        &self.slots[id.0 as usize].style
     }
 
     #[inline(always)]
     pub fn box_layout(&self, id: SlotId) -> BoxLayout {
-        debug_assert!((id.0 as usize) < self.slots.len());
-        // SAFETY: `id` is a live `SlotId` index into `slots`.
-        unsafe { self.slots.get_unchecked(id.0 as usize).box_layout }
+        self.slots[id.0 as usize].box_layout
     }
 
     /// Returns the index in the current commit's `nodes` slice for `key`, if mounted this commit.
@@ -591,31 +585,10 @@ impl LayoutStore {
         let mut view = LayoutStoreView {
             store: self,
             measure_leaf,
+            in_whole_rows_col: false,
+            container_ctx: None,
         };
         compute_root_layout(&mut view, root.to_taffy(), available_space);
-    }
-
-    /// The border-box width `root` takes laid out on its own at max-content: a size-only pass
-    /// that places no box, whose sizes stay in the layout cache for the next full layout.
-    pub fn max_content_width<F>(&mut self, root: SlotId, measure_leaf: F) -> f32
-    where
-        F: FnMut(LayoutInput, Option<usize>, &CompactStyle) -> LayoutOutput,
-    {
-        let mut view = LayoutStoreView {
-            store: self,
-            measure_leaf,
-        };
-        let input = LayoutInput {
-            run_mode: RunMode::ComputeSize,
-            sizing_mode: SizingMode::InherentSize,
-            axis: RequestedAxis::Horizontal,
-            known_dimensions: Size::NONE,
-            known_dimensions_are_definite: Size { width: true, height: true },
-            parent_size: Size::NONE,
-            available_space: Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent },
-            vertical_margins_are_collapsible: Line::FALSE,
-        };
-        view.compute_child_layout(root.to_taffy(), input).size.width
     }
 
     pub fn storage_stats(&self) -> StorageStats {

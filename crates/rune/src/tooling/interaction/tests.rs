@@ -10,7 +10,6 @@ thread_local! {
     pub(super) static SENT: RefCell<Vec<Slow>> = const { RefCell::new(Vec::new()) };
     pub(super) static FRAMES: RefCell<Vec<SlowFrame>> = const { RefCell::new(Vec::new()) };
     pub(super) static OVERLOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(super) static SLOW_MS: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 fn norm(path: &str, keep: usize) -> String {
@@ -44,15 +43,25 @@ fn names_are_interned() {
 #[test]
 fn the_gate_wants_perf_or_a_loopback_collector() {
     use gate::{loopback, wanted};
-    assert!(wanted(Some("1"), None, true), "RUNE_PERF=1 turns it on, headless too");
-    assert!(!wanted(Some("0"), Some("http://127.0.0.1:27686"), false), "RUNE_PERF=0 wins");
-    assert!(wanted(None, Some("http://127.0.0.1:27686"), false));
-    assert!(wanted(None, Some("http://localhost:4318/"), false));
-    assert!(!wanted(None, Some("http://127.0.0.1:27686"), true), "a headless run needs RUNE_PERF=1");
-    assert!(!wanted(None, Some("https://otel.example.com:4318"), false), "a remote collector isn't a dev Mac");
-    assert!(!wanted(None, None, false), "a user's Mac has neither");
+    assert!(wanted(Some("1"), None, true, true), "RUNE_PERF=1 turns it on, headless too");
+    assert!(wanted(Some("1"), None, false, false), "RUNE_PERF=1 turns it on in release builds too");
+    assert!(wanted(Some("1"), Some("http://127.0.0.1:4318"), true, false), "RUNE_PERF=1 turns it on headless in release");
+    assert!(!wanted(Some("0"), Some("http://127.0.0.1:27686"), false, true), "RUNE_PERF=0 wins");
+    assert!(wanted(None, Some("http://127.0.0.1:27686"), false, true));
+    assert!(wanted(None, Some("http://localhost:4318/"), false, true));
+    assert!(!wanted(None, Some("http://127.0.0.1:27686"), true, true), "a headless run needs RUNE_PERF=1");
+    assert!(!wanted(None, Some("https://otel.example.com:4318"), false, true), "a remote collector isn't a dev Mac");
+    assert!(!wanted(None, None, false, true), "a user's Mac has neither");
     assert_eq!(loopback("[::1]:4318").map(|a| a.port()), Some(4318));
     assert_eq!(gate::endpoint(None).map(|a| a.to_string()).as_deref(), Some(gate::DEFAULT_ENDPOINT));
+}
+
+#[test]
+fn release_without_tooling_ignores_ambient_otel_endpoint() {
+    use gate::wanted;
+    assert!(!wanted(None, Some("http://127.0.0.1:27686"), false, false));
+    assert!(!wanted(None, Some("http://localhost:4318/"), false, false));
+    assert!(!wanted(None, Some("[::1]:4318"), false, false));
 }
 
 #[test]
@@ -91,6 +100,8 @@ fn view(s: &App, _: &mut Cx<App>) -> El {
 
 fn runtime(slow: bool) -> Runtime<App> {
     force_on();
+    // A fixed threshold: the slow-click tests never read `RUNE_PERF_SLOW_MS` from the environment.
+    super::force_slow_ms(SLOW_MS);
     SENT.take();
     let mut rt = Runtime::new(App { slow, ..App::default() }, view, (400.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -107,7 +118,7 @@ fn click(rt: &mut Runtime<App>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    rt.interaction_presented(Instant::now(), None);
+    rt.interaction_presented(crate::time::now(), None);
 }
 
 #[test]
@@ -151,11 +162,8 @@ fn a_slow_click_says_whose_time_it_took() {
 
 #[test]
 fn a_fast_click_only_counts() {
-    // Fast against a threshold no click reaches, so a loaded machine's debug frame stays fast.
-    SLOW_MS.set(Some(1000.0));
     let mut rt = runtime(false);
     click(&mut rt, "save-42");
-    SLOW_MS.set(None);
     assert!(SENT.take().is_empty());
     let rolls = rt.interaction_tracker().rollup.take();
     assert_eq!(rolls.len(), 1);
@@ -169,7 +177,7 @@ fn typing_in_a_field_says_key_edit_never_the_text() {
     rt.interaction_tracker().rollup.take();
     rt.ime(Ime::Commit("secret".into()));
     rt.frame(1.0 / 60.0);
-    rt.interaction_presented(Instant::now(), None);
+    rt.interaction_presented(crate::time::now(), None);
     let rolls = rt.interaction_tracker().rollup.take();
     assert_eq!(rolls.iter().map(|r| (&*r.control.text, r.action)).collect::<Vec<_>>(), [("settings/note", "key_edit")]);
 }

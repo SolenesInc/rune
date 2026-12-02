@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Re-makes vendor/sctk-adwaita: the sctk-adwaita crate exactly as published on crates.io at
-# <version>, plus vendor/sctk-adwaita.patch (the window decorations draw from one pool reserved up
-# front instead of one that grows as they draw: WSLg's compositor, Weston 9 with its pixman renderer,
-# crashed when a pool grew under a buffer it held). winit builds sctk-adwaita for a Wayland window's
-# decorations; run this when winit moves to another sctk-adwaita, then build: a patch that no longer
-# applies fails here, and the change goes back in by hand. If upstream sctk-adwaita takes the change,
-# delete vendor/sctk-adwaita and its `[patch.crates-io]` entry instead.
+# <version>, plus vendor/sctk-adwaita.patch (the visible one-point border follows the window's
+# rounded bottom corners, as the headerbar above them already rounds the top ones, instead of
+# drawing a square L there; and `AdwaitaFrame::content_corner_radius` says what radius the content
+# leaves its own bottom corners to, for the app to clear outside it; and the parts draw from one pool
+# reserved up front instead of one that grows as they draw: WSLg's compositor, Weston 9 with its
+# pixman renderer, crashed when a pool grew under a buffer it held). Run it when sctk-adwaita is
+# bumped, then build: a patch that no longer applies fails here, and the change goes back in by
+# hand. If upstream sctk-adwaita takes the change, delete vendor/sctk-adwaita and its
+# `[patch.crates-io]` entry instead.
 # Usage: scripts/vendor-sctk-adwaita.sh <version>     e.g. scripts/vendor-sctk-adwaita.sh 0.10.1
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"

@@ -39,10 +39,10 @@ fn a_view_that_hides_what_overflows_never_draws_the_overflow() {
     rt.frame(0.0);
     assert_eq!(shown(&rt), 1, "the first frame draws the crowded bar");
     assert_eq!(rt.stats.commits, 1, "in the commit that measured the overflow");
-    let heard = rt.state().heard;
+    let heard = rt.state.heard;
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state().heard, heard, "a layout that holds still is not heard again");
+    assert_eq!(rt.state.heard, heard, "a layout that holds still is not heard again");
 
     rt.update(|s, _| s.chips = 3);
     rt.frame(1.0 / 60.0);
@@ -62,10 +62,10 @@ fn an_element_that_comes_back_is_heard_again() {
     }
     let mut rt = Runtime::new((true, 0), view, (100.0, 100.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    assert_eq!(rt.state().1, 1);
+    assert_eq!(rt.state.1, 1);
     rt.update(|s, _| s.0 = false);
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| s.0 = true);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state().1, 2);
+    assert_eq!(rt.state.1, 2);
 }

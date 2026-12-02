@@ -3,7 +3,7 @@
 
 use rune::{Phase, PointerEvent};
 
-use super::{Bar, PAGE_DELAY, PAGE_EVERY, offset_along, thumb_along, track_len};
+use super::{Bar, PAGE_DELAY, PAGE_EVERY, offset_along, thumb_along};
 use crate::grip::Grip;
 
 /// What a press on the bar holds: the thumb, caught `grab` points below its top, or the track,
@@ -49,7 +49,7 @@ impl Bar {
         tx.live_only();
         let at = self.pos.get();
         let t = self.style().track;
-        let (len, shows) = track_len(at, &t);
+        let (len, shows) = self.track_len(at);
         if !shows {
             if self.step(Grip::release).is_some() {
                 self.widen();
@@ -60,14 +60,20 @@ impl Bar {
         let (top, h) = thumb_along(at, len, t.min_thumb, a, t.pixels);
         // Down a vertical bar, or along a horizontal one from its start, its right edge right to
         // left.
-        let y = match (t.x, self.rtl()) {
-            (false, _) => d.y,
-            (true, false) => d.x,
-            (true, true) => len - d.x,
+        let y = match (t.thumb_only, t.x, self.rtl()) {
+            // The hit element is the moving thumb, not the track. Use travel from the press
+            // rather than its changing local coordinates. Don't move on down.
+            (true, _, _) if d.phase == Phase::Down => { d.data = top; top }
+            (true, false, _) => d.data + d.dy,
+            (true, true, false) => d.data + d.dx,
+            (true, true, true) => d.data - d.dx,
+            (false, false, _) => d.y,
+            (false, true, false) => d.x,
+            (false, true, true) => len - d.x,
         };
         let press = match d.phase {
             Phase::Down => {
-                let on_thumb = (top..=top + h).contains(&y);
+                let on_thumb = t.thumb_only || (top..=top + h).contains(&y);
                 // A track press pages toward itself, or with Option (or the preference) jumps
                 // there. Pages run down, so a horizontal bar jumps. A press on the thumb holds it
                 // where it was caught; a jump centres it there.
@@ -80,7 +86,7 @@ impl Bar {
                 self.hold();
                 self.widen();
                 if let BarPress::Pages { toward } = press {
-                    tx.scroll_page(target, toward);
+                    tx.scroll_bar_page(target, toward);
                     tx.drag_repeat_after(PAGE_DELAY);
                     return;
                 }
@@ -104,7 +110,7 @@ impl Bar {
                 if tx.drag_repeat() {
                     tx.drag_repeat_after(PAGE_EVERY);
                     if (toward < 0 && y < top) || (toward > 0 && y > top + h) {
-                        tx.scroll_page(target, toward);
+                        tx.scroll_bar_page(target, toward);
                     }
                 }
                 return;
@@ -112,9 +118,9 @@ impl Bar {
         };
         let to = offset_along(at, len, y - grab, t.min_thumb, a, t.pixels);
         if t.x {
-            tx.scroll_to_instant(target, to, at.offset[1]);
+            tx.scroll_bar_to(target, to, at.offset[1]);
         } else {
-            tx.scroll_to_instant(target, at.offset[0], to);
+            tx.scroll_bar_to(target, at.offset[0], to);
         }
     }
 }

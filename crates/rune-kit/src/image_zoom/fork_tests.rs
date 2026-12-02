@@ -58,7 +58,7 @@ fn a_preview_opened_at_actual_size_shows_its_start_at_natural_size() {
     let body = rt.elements().iter().find(|e| e.key.as_deref() == Some("image-preview-body")).expect("the body").rect;
     assert!((w - 1200.0).abs() < 0.5, "at its natural width: {w}");
     assert!((x - body[0]).abs() < 0.5, "its left edge at the body's: {x} against {}", body[0]);
-    assert_eq!(rt.state().zoom.level(), 100);
+    assert_eq!(rt.state.zoom.level(), 100);
 }
 
 #[test]
@@ -103,5 +103,5 @@ fn a_preview_people_return_from_closes_on_the_first_escape_however_zoomed() {
     let mut rt = Runtime::new(app, with_actual_size, (600.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     press(&mut rt, rune::Key::Escape);
-    assert!(rt.state().closed, "one Escape closes it at 100%");
+    assert!(rt.state.closed, "one Escape closes it at 100%");
 }

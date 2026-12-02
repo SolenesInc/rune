@@ -10,13 +10,14 @@ use serde_json::json;
 
 use crate::AnyWindowSpec;
 use crate::desktop::displays::VirtualDesktop;
-use crate::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
-use crate::time::Instant;
+use crate::render::{Gpu, OFFSCREEN_FORMAT_LINEAR, Offscreen, Renderer};
 use crate::tooling::headless_run::WindowFrame;
 use crate::tooling::{Args, Ev, Kind, Pos, Shot, Timeline, Trace, die};
 
 mod composite;
 pub(crate) mod displays;
+#[cfg(test)]
+mod fit_anchor_tests;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -131,7 +132,10 @@ impl Desk {
         let before = self.focus.focused();
         let after = next.focused();
         if before != after {
-            if let Some(i) = before { self.members[i].focus(false); }
+            if let Some(i) = before {
+                if self.pointer == Pointer::Pressed(i) { self.pointer = Pointer::Over(i); }
+                self.members[i].focus(false);
+            }
             if let Some(i) = after { self.members[i].focus(true); }
         }
         self.focus = next;
@@ -314,7 +318,7 @@ impl Desk {
 /// `--scene`, `--tree` and `--trace` describe.
 /// `accessory` is `RunOptions::accessory`: reopening brings back no window.
 pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, accessory: bool) -> Result<(), String> {
-    let launched = Instant::now();
+    let launched = crate::time::now();
     let backdrop = args.desktop.clone().expect("--desktop");
     if args.list_scenes { die("--list-scenes lists one window's scenes; drop --desktop"); }
     let source = crate::tooling::read_script(&args);
@@ -340,11 +344,8 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
 
     let mut members: Vec<Box<dyn Member>> = windows.into_iter().enumerate()
         .map(|(i, w)| w.desktop(&args, i == selected, scale)).collect();
-    if args.no_draw && let Some(m) = members.iter().find(|m| m.compositor()) {
-        return Err(format!("{} (window {:?})", crate::tooling::NO_DRAW_COMPOSITOR, m.key()));
-    }
     for m in &mut members { m.start(&desktop); }
-    let Timeline { fps, dt, start_frame, frames, snap_frame, last_frame, trees } = timeline;
+    let Timeline { fps, dt, start_frame, frames, snap_frame, tree_frames, last_frame } = timeline;
     let mut trace = args.trace.as_ref().map(|p| {
         let f = members[selected].frame();
         members[selected].trace_on();
@@ -362,9 +363,16 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
     let initial = desk.topmost_visible();
     desk.focus(initial, true);
 
-    let t0 = Instant::now();
+    let t0 = crate::time::now();
     let features = desk.members.iter().fold(wgpu::Features::empty(), |f, m| f | m.features());
-    let gpu = Gpu::try_with_features(Gpu::instance_for(features), None, features).unwrap_or_else(|e| die(&e));
+    let need_overlay = args.keys.is_some() || args.pointer;
+    let (gpu, overlay_renderer) = Gpu::for_headless_setup(features, |gpu| {
+        let mut renderer = Renderer::try_new_classified(&gpu.device, OFFSCREEN_FORMAT_LINEAR)
+            .map_err(crate::render::SurfaceSetupError::from_shader)?;
+        renderer.set_srgb_blend(false);
+        Ok(need_overlay.then_some(renderer))
+    })
+    .map_err(|e| e.message)?;
     let max = gpu.device.limits().max_texture_dimension_2d;
     let (wp, hp) = pixels(size, scale, max).unwrap_or_else(|| die(&format!(
         "--desktop: the output, {}x{} points at --scale {scale}, must be 1 to {max} pixels a side", size.0, size.1)));
@@ -373,11 +381,15 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
     if let Some(path) = &args.video {
         writer.video(path, fps).unwrap_or_else(|e| die(&e));
     }
-    let target = Offscreen::new(&gpu.device, wp, hp);
+    let target = Offscreen::with_format(&gpu.device, wp, hp, OFFSCREEN_FORMAT_LINEAR);
     let mut readback = crate::tooling::record::Readback::new(&gpu.device, &target, crate::tooling::record::DEPTH);
+    let mut in_flight = crate::tooling::record::InFlight::new(crate::tooling::record::DEPTH);
     let mut slots: Vec<Option<Slot>> = (0..n).map(|_| None).collect();
-    let mut overlay = (args.keys.is_some() || args.pointer)
-        .then(|| (crate::input::keycaps::Overlay::new(size, scale, args.keys, args.keys_theme, args.pointer), Renderer::new(&gpu.device, OFFSCREEN_FORMAT)));
+    let mut overlay = overlay_renderer.map(|renderer| {
+        let mut ov = crate::input::keycaps::Overlay::new(size, scale, args.keys, args.keys_theme, args.pointer);
+        ov.set_srgb_blend(false);
+        (ov, renderer)
+    });
     let dark = args.theme.as_deref() != Some("light");
     let init_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -420,28 +432,54 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
         desk.drain(&desktop, 0.0);
     }
 
-    let wall = Instant::now();
+    let wall = crate::time::now();
     let mut cpu_ms = Vec::new();
     let mut next_ev = 0;
     let mut last_down = (0.0f32, 0.0f32);
+    let mut drag_target: Option<(f32, f32)> = None;
     let mut drawn: Vec<(usize, bool)> = Vec::with_capacity(n);
     for k in 0..=last_frame {
         let real_t = k as f64 * dt;
-        let frame_start = Instant::now();
+        let frame_start = crate::time::now();
         while next_ev < script.len() && script[next_ev].t <= real_t + 1e-9 {
             let e = &script[next_ev];
             next_ev += 1;
-            let at = || match &e.pos {
+            if e.kind.is_down() { drag_target = None; }
+            let (x, y) = match &e.pos {
                 Pos::Xy(x, y) => (*x, *y),
                 Pos::Key(key) => desk.find(key).unwrap_or_else(|| die(&format!("script: no element with key {key:?} in a visible window"))),
                 Pos::Rel(_, _) if e.kind.at_pointer() => desk.pointer().unwrap_or((0.0, 0.0)),
                 Pos::Rel(dx, dy) => (last_down.0 + dx, last_down.1 + dy),
+                Pos::Toward(key, f) => {
+                    let target = *drag_target.get_or_insert_with(|| {
+                        desk.find(key).unwrap_or_else(|| die(&format!("script: no element with key {key:?} in a visible window")))
+                    });
+                    (last_down.0 + (target.0 - last_down.0) * *f, last_down.1 + (target.1 - last_down.1) * *f)
+                }
             };
-            let (x, y) = at();
             match &e.kind {
-                Kind::Mark(_) => {}
+                Kind::Mark(_) | Kind::AwaitKey { .. } => {}
                 Kind::Focus(focused) => desk.set_active(*focused),
                 Kind::Reopen => desk.reopen(accessory, &desktop, real_t),
+                Kind::Power(event) => {
+                    for member in &mut desk.members {
+                        member.power_hook(*event);
+                    }
+                }
+                Kind::CloseRequest => {
+                    let i = desk.focus.key().unwrap_or(selected);
+                    desk.members[i].close_requested();
+                }
+                Kind::QuitRequest(reason) => {
+                    let reason = reason.unwrap_or(crate::QuitReason::User);
+                    crate::quit::with_scoped_quit(crate::quit::ScopedQuit::Request(reason), || {
+                        for member in &mut desk.members {
+                            if member.quit_requested(reason) == Some(crate::QuitResponse::Defer) {
+                                break;
+                            }
+                        }
+                    });
+                }
                 Kind::Shortcut(shortcut) => fire(&desk, |m| m.shortcut(shortcut)).unwrap_or_else(|e| die(&format!("script shortcut: {e}"))),
                 Kind::Menu(item) => fire(&desk, |m| m.menu(item)).unwrap_or_else(|e| die(&format!("script menu: {e}"))),
                 Kind::PopupMenu(picked) => {
@@ -454,15 +492,26 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
                     let i = open.or(desk.focus.key()).unwrap_or(selected);
                     desk.members[i].resolve_file_dialog(path.clone()).unwrap_or_else(|e| die(&format!("script file dialog: {e}")));
                 }
+                Kind::FileDialogFiles(paths) => {
+                    let open = desk.focus.key().into_iter().chain(desk.z.iter().rev().copied()).find(|&i| desk.members[i].file_dialog_open());
+                    let i = open.or(desk.focus.key()).unwrap_or(selected);
+                    desk.members[i].resolve_file_dialog_files(Some(paths.clone())).unwrap_or_else(|e| die(&format!("script file dialog: {e}")));
+                }
                 // While another app is active, as after a click on the backdrop, keys go to it.
-                Kind::Key(..) | Kind::KeyUp(_) | Kind::Physical(_) | Kind::PhysicalKey(..) | Kind::Paste(_) | Kind::Ime(_) => {
+                Kind::Key(..) | Kind::KeyUp(_) | Kind::Physical(_) | Kind::PhysicalKey(..) | Kind::Paste(_) | Kind::Ime(_) | Kind::PointerMotion(..) => {
                     if let Some(i) = desk.focus.focused() { desk.members[i].input(&e.kind, (x, y)); }
                 }
                 Kind::Files(step) => desk.file_input(step, (x, y)),
+                &Kind::Resize(dw, dh) => {
+                    let i = desk.focus.key().unwrap_or(selected);
+                    desk.members[i].resize_by(dw, dh);
+                }
                 Kind::OpenUrl(_) => die("script open_url: a link opens in a single window's run (`--script` without a desktop)"),
+                Kind::OpenFiles(_) => die("script open_files: files open in a single window's run (`--script` without a desktop)"),
                 // The rest are pointer input.
                 kind => {
                     if kind.is_down() { last_down = (x, y); }
+                    if kind.is_up() { drag_target = None; }
                     desk.pointer_input(&e.kind, (x, y));
                 }
             }
@@ -498,11 +547,9 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
             if px.0.max(px.1) > max {
                 die(&format!("--desktop: window {:?} is {}x{} pixels, over the GPU's {max} a side", m.key(), px.0, px.1));
             }
-            // A draw-free run (`--no-draw`) renders, composites and submits nothing.
-            if args.no_draw { continue; }
             if slots[i].as_ref().is_none_or(|s| s.px != px) { slots[i] = Some(Slot::new(&gpu.device, &comp, px, scale)); }
             let slot = slots[i].as_ref().unwrap();
-            m.render(&gpu, slot, px, step, update_ms);
+            m.render(&gpu, slot, px, step, update_ms, frame_start);
             let (ox, oy) = desk.origin_px(i);
             let (sigma, offset, opacity) = if key == Some(i) { KEY_SHADOW } else { SHADOW };
             slot.write(&gpu.queue, Uniform {
@@ -513,19 +560,17 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
             });
             drawn.push((i, desk.members[i].shadow()));
         }
-        let enc = if args.no_draw { None } else {
-            let mut enc = gpu.device.create_command_encoder(&Default::default());
-            comp.draw(&mut enc, &target.view, drawn.iter().map(|&(i, shadow)| (slots[i].as_ref().unwrap(), shadow)));
-            if let Some((ov, ui)) = overlay.as_mut() {
-                let app_dark = key.and_then(|i| desk.members[i].backdrop_dark()).unwrap_or(dark);
-                let ort = ov.frame(real_t, step, app_dark);
-                if !ort.instances.is_empty() {
-                    { let core: &mut crate::runtime::RuntimeCore = &mut **ort; ui.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (wp, hp)); }
-                    ui.draw_over(&mut enc, &target.view);
-                }
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        comp.draw(&mut enc, &target.view, drawn.iter().map(|&(i, shadow)| (slots[i].as_ref().unwrap(), shadow)));
+        if let Some((ov, ui)) = overlay.as_mut() {
+            let app_dark = key.and_then(|i| desk.members[i].backdrop_dark()).unwrap_or(dark);
+            let ort = ov.frame(real_t, step, app_dark);
+            if !ort.instances.is_empty() {
+                ui.set_fade_stops(ort.fade_stops());
+                ui.prepare_ui(&gpu.device, &gpu.queue, &mut ort.text.atlas, &ort.instances, (wp, hp));
+                ui.draw_over(&mut enc, &target.view);
             }
-            Some(enc)
-        };
+        }
         let in_range = k >= start_frame && k < start_frame + frames;
         let shot = Shot {
             k,
@@ -535,19 +580,18 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
         };
         let first_pixels = args.first_pixels && k == 0;
         let want_pixels = shot.dump || shot.video || shot.snap || first_pixels;
-        if let Some(mut enc) = enc {
-            if want_pixels {
-                for (shot, px) in readback.make_room(&gpu.device) { deliver(shot, px); }
-                readback.copy(&mut enc, &target, shot);
-            }
-            gpu.queue.submit([enc.finish()]);
+        if want_pixels {
+            for (shot, px) in readback.make_room(&gpu.device) { deliver(shot, px); }
+            readback.copy(&mut enc, &target, shot);
         }
+        in_flight.push(gpu.queue.submit([enc.finish()]));
         if want_pixels { readback.submitted(); }
         let ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         cpu_ms.push(ms);
         if let Some(tr) = trace.as_mut() { desk.members[selected].trace(tr, real_t * 1000.0, ms); }
         if first_pixels {
             let done = readback.finish(&gpu.device);
+            in_flight.clear();
             let marker = json!({
                 "headless_ms": launched.elapsed().as_secs_f64() * 1000.0, "gpu_init_ms": init_ms, "frame_cpu_ms": ms,
                 "pixel_bytes": done.last().map_or(0, |(_, px)| px.len()),
@@ -557,21 +601,36 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
         } else if want_pixels {
             for (shot, px) in readback.ready(&gpu.device) { deliver(shot, px); }
         }
-        crate::tooling::write_trees(&trees, k, || {
-            let mut tree = desk.members[selected].tree(real_t);
-            tree["windows"] = (0..n).map(|i| {
-                let f = desk.snapshot(i, real_t);
-                json!({ "key": f.key, "frame": f.frame, "visible": f.visible, "focused": f.focused })
-            }).collect();
-            tree
-        });
+        in_flight.pace(&gpu.device);
+        if let Some(base) = &args.tree {
+            let at_snap = k == snap_frame;
+            let has_extra = tree_frames.iter().any(|&(f, _)| f == k);
+            if at_snap || has_extra {
+                let mut tree = desk.members[selected].tree(real_t);
+                tree["windows"] = (0..n).map(|i| {
+                    let f = desk.snapshot(i, real_t);
+                    json!({ "key": f.key, "frame": f.frame, "visible": f.visible, "focused": f.focused })
+                }).collect();
+                crate::tooling::apply_tree_hook(&mut tree);
+                let text = serde_json::to_string_pretty(&tree).unwrap();
+                if at_snap {
+                    crate::tooling::write_tree_file(base, &text);
+                }
+                for &(frame, idx) in &tree_frames {
+                    if frame == k {
+                        crate::tooling::write_tree_file(&crate::tooling::tree_at_path(base, idx), &text);
+                    }
+                }
+            }
+        }
     }
     for (shot, px) in readback.finish(&gpu.device) { deliver(shot, px); }
+    for m in &mut desk.members { m.flush_interaction(); }
     drop(deliver);
     if let Some(video) = writer.finish().unwrap_or_else(|e| die(&e)) {
         eprintln!("rune: wrote {} ({frames_written} frames at {fps} fps)", video.display());
     }
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+    rune_gpu::health::poll(&gpu.device, wgpu::PollType::wait_indefinitely()).ok();
     if let Some(p) = &args.strip { crate::tooling::write_strip(p, &strip, (wp, hp), &crops_px, gap, args.cols); }
     let wall = wall.elapsed().as_secs_f64();
     let mean = cpu_ms.iter().sum::<f64>() / cpu_ms.len() as f64;

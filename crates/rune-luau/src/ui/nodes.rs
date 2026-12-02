@@ -1,5 +1,7 @@
 //! The `ui.*` constructors, and host nodes an app adds to them.
 
+#![allow(unsafe_code)]
+
 use std::os::raw::c_int;
 use std::rc::Rc;
 
@@ -109,11 +111,7 @@ unsafe extern "C-unwind" fn ui_text(state: *mut ffi::lua_State) -> c_int {
             (ffi::LUA_TNIL, _) => (Layers::NONE, 3),
             _ => (Layers::NONE, 2),
         };
-        let content = match words(state, values) {
-            Ok(content) => content,
-            Err(message) => return guard(state, || Err(message)),
-        };
-        guard(state, move || build(state, Base::Text(content), layers, 0))
+        guard(state, || build(state, Base::Text(words(state, values)?), layers, 0))
     }
 }
 
@@ -141,16 +139,16 @@ unsafe fn words(state: *mut ffi::lua_State, values: c_int) -> Result<String, Str
             rest = after;
             continue;
         }
-        let n: c_int = after[..digits].parse().unwrap_or(0);
-        let at = values + n - 1;
-        if n < 1 || at > last {
-            return Err(format!("ui.text: {{{n}}} has no value"));
-        }
+        let written = &after[..digits];
+        let at = written.parse::<c_int>().ok().and_then(|n| n.checked_sub(1)).filter(|k| *k >= 0).and_then(|k| values.checked_add(k));
+        let Some(at) = at.filter(|at| *at <= last) else {
+            return Err(format!("ui.text: {{{written}}} has no value"));
+        };
         // SAFETY: `at` is one of this C function's arguments.
         match unsafe { props::read(state, at) } {
             Value::Str(s) => out.push_str(s),
             Value::Num(n) => props::push_num(&mut out, n),
-            other => return Err(format!("ui.text: {{{n}}} must be a string or a number, got {}", props::name(other))),
+            other => return Err(format!("ui.text: {{{written}}} must be a string or a number, got {}", props::name(other))),
         }
         rest = &after[digits + 1..];
     }
@@ -191,8 +189,6 @@ unsafe fn build(state: *mut ffi::lua_State, base: Base, layers: Layers, children
             .then(|| (unsafe { ffi::lua_topointer(state, layers.style) } as usize, kind));
         let reused = template.and_then(|key| env.templates.borrow().get(key, env, layers.props > 0));
         // The node's props still to apply once its children are in: none for a whole template.
-        // SAFETY (each `decode_props`): its table is 0 or a table on this stack; the frame borrow
-        // covers no call back into Luau.
         let (slot, pending) = match reused {
             Some(Reuse::Whole(mut el)) => {
                 if let Base::Text(s) = base {
@@ -205,32 +201,37 @@ unsafe fn build(state: *mut ffi::lua_State, base: Base, layers: Layers, children
                     el.set_content(s);
                 }
                 let slot = arena.alloc(el)?;
+                // SAFETY: `layers.props` is a table on `state`'s stack and decoding does not re-enter Luau.
                 let press = unsafe { decode_props(state, layers.props, env, is_text, &mut p, arena.get_mut(slot)) }?;
                 (slot, Some((p, press)))
             }
             None => {
                 let slot = arena.alloc(match base {
                     Base::Box(f, _) => f(),
-                    Base::Text(s) => text(s),
+                    // A plugin's words read the way they're written (dir="auto"), an English
+                    // label in an Arabic window included, unless the node sets `dir`.
+                    Base::Text(s) => text(s).dir(rune::Direction::Auto),
                 })?;
                 let mut p = Props::new(env);
                 if template.is_some() {
                     *env.recording.borrow_mut() = Some(Vec::new());
                 }
+                // SAFETY: `layers.style` is 0 or a table on `state`'s stack and decoding does not re-enter Luau.
                 let decoded = unsafe { decode_props(state, layers.style, env, is_text, &mut p, arena.get_mut(slot)) };
                 let colors = env.recording.take();
                 let mut press = decoded?;
                 // The template is the node without children, words or handlers, finished and not.
-                if let (Some(key), Some(colors), None, None, false) = (template, colors, &press, &p.on_hover, p.uncacheable) {
+                if let (Some(key), Some(colors), None, None, false) = (template, colors, &press, p.on_hover.as_ref().or(p.on_middle_press.as_ref()).or(p.on_scroll.as_ref()), p.uncacheable) {
                     let mut under = arena.get_mut(slot).clone();
                     if is_text {
                         under.set_content(String::new());
                     }
                     let mut el = under.clone();
-                    p.clone().finish(&mut el, env, is_text, None, *attach);
+                    p.clone().finish(&mut el, env, is_text, None, attach);
                     // SAFETY: `layers.style` is the frozen table's slot.
                     unsafe { env.templates.borrow_mut().put(state, layers.style, key, env, el, under, p.clone(), colors) };
                 }
+                // SAFETY: `layers.props` is 0 or a table on `state`'s stack and decoding does not re-enter Luau.
                 if let Some(own) = unsafe { decode_props(state, layers.props, env, is_text, &mut p, arena.get_mut(slot)) }? {
                     press = Some(own);
                 }
@@ -247,7 +248,7 @@ unsafe fn build(state: *mut ffi::lua_State, base: Base, layers: Layers, children
             }
         }
         if let Some((p, press)) = pending {
-            p.finish(arena.get_mut(slot), env, is_text, press, *attach);
+            p.finish(arena.get_mut(slot), env, is_text, press, attach);
         }
         // SAFETY: pushes the handle as this C function's result.
         unsafe { ffi::lua_pushlightuserdata(state, arena.handle(slot)) };
@@ -280,8 +281,18 @@ unsafe fn decode_props(state: *mut ffi::lua_State, props: c_int, env: &Env, is_t
                         Value::Nil => {}
                         other => return Err(format!("onHover must be a function, got {}", props::name(other))),
                     },
+                    Ok(Atom::OnMiddlePress) => match v {
+                        Value::Func => p.on_middle_press = Some(env.reference(state, -1)),
+                        Value::Nil => {}
+                        other => return Err(format!("onMiddlePress must be a function, got {}", props::name(other))),
+                    },
+                    Ok(Atom::OnScroll) => match v {
+                        Value::Func => p.on_scroll = Some(env.reference(state, -1)),
+                        Value::Nil => {}
+                        other => return Err(format!("onScroll must be a function, got {}", props::name(other))),
+                    },
                     Ok(atom) => p.decode_at(el, state, atom, -1, env, is_text)?,
-                    Err(name) => env.warn_once(format!("unknown prop {name}")),
+                    Err(name) => super::unknown_prop(env, None, name)?,
                 }
                 ffi::lua_settop(state, -3);
             }
@@ -379,8 +390,8 @@ impl Iterator for Children<'_> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        // Holes (`nil`, `false`) are rare; counting every slot reserves the list once.
-        let left = self.len + 1 - self.next;
-        (left, Some(left))
+        // Holes (`nil`, `false`) are rare; cap initial pre-allocation so huge sparse tables stay small.
+        let left = (self.len + 1).saturating_sub(self.next);
+        (left.min(64), Some(left))
     }
 }

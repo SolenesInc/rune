@@ -15,4 +15,3 @@ demo/**/*-strip.png
 /.lab-output/
 __pycache__/
 *.pyc
-plugins/*/evals/results/

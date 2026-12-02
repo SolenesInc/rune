@@ -1,7 +1,9 @@
 //! The OS cursor a winit host last applied.
 //!
 //! `Cursor::Hidden` sets a transparent cursor image rather than winit's
-//! `set_cursor_visible(false)`. A cursor image is per-window like any other shape, so the OS drops it when the pointer leaves the window or the window
+//! `set_cursor_visible(false)`: on Windows that call also confines the pointer to the centre of
+//! a focused window, and its `ShowCursor` count is process-wide. A cursor image is per-window
+//! like any other shape, so the OS drops it when the pointer leaves the window or the window
 //! goes away.
 //!
 //! `Cursor::Image` goes through winit's custom cursors, made at the window's scale so the
@@ -14,8 +16,10 @@
 //! no frame. On web the canvas's CSS names the PNG itself (`cursor/web.rs`).
 
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::time::Instant;
 
 use winit::event_loop::ActiveEventLoop;
@@ -24,6 +28,7 @@ use winit::window::{CursorIcon, Window};
 use crate::el::Cursor;
 
 /// How often an image cursor is set again while it holds the pointer and nothing redraws.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const REASSERT: Duration = Duration::from_millis(50);
 
 pub(crate) struct OsCursor {
@@ -39,8 +44,8 @@ impl OsCursor {
     }
 
     /// Applies `want` while the host is `active` (the pointer is over its window or its hit
-    /// area), and the arrow once when it stops being active. winit sets some cursors at once, so
-    /// an inactive host must leave the cursor to whichever window has
+    /// area), and the arrow once when it stops being active. winit sets some cursors at once
+    /// (Win32 `SetCursor`), so an inactive host must leave the cursor to whichever window has
     /// the pointer.
     pub(crate) fn apply(&mut self, window: &Arc<Window>, want: Cursor, active: bool) {
         let scale = image_scale(window);
@@ -58,11 +63,20 @@ impl OsCursor {
             Cursor::Hidden => clear::set(window),
             #[cfg(not(target_os = "macos"))]
             Cursor::Image(image) => images::set(window, image, scale),
-            other => window.set_cursor(icon(other)),
+            other => {
+                // A shape Windows has no system cursor for draws Chromium's picture of it.
+                #[cfg(windows)]
+                if let Some(image) = os_image(other) {
+                    images::set(window, image, scale);
+                    return;
+                }
+                window.set_cursor(icon(other))
+            }
         }
     }
 
     /// When to set the image cursor again: while one holds the pointer, on macOS.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reassert_at(&self, now: Instant) -> Option<Instant> {
         (cfg!(target_os = "macos") && holds_image(self.applied)).then(|| now + REASSERT)
     }
@@ -118,10 +132,14 @@ mod clear {
 fn os_image(c: Cursor) -> Option<crate::cursor::CursorImage> {
     match c {
         Cursor::Image(image) => Some(image),
+        #[cfg(windows)]
+        other => crate::cursor::windows_image(other),
+        #[cfg(not(windows))]
         _ => None,
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn holds_image(applied: (bool, Cursor)) -> bool {
     matches!(applied, (true, Cursor::Image(_)))
 }
@@ -206,43 +224,29 @@ fn icon(c: Cursor) -> CursorIcon {
         Cursor::Grabbing => CursorIcon::Grabbing,
         Cursor::NotAllowed => CursorIcon::NotAllowed,
         Cursor::Move => CursorIcon::Move,
+        Cursor::AllScroll => CursorIcon::AllScroll,
         Cursor::ResizeColumn => CursorIcon::ColResize,
         Cursor::ResizeRow => CursorIcon::RowResize,
+        Cursor::ResizeEw => CursorIcon::EwResize,
+        Cursor::ResizeNs => CursorIcon::NsResize,
+        Cursor::ResizeNwse => CursorIcon::NwseResize,
+        Cursor::ResizeNesw => CursorIcon::NeswResize,
+        Cursor::ResizeN => CursorIcon::NResize,
+        Cursor::ResizeE => CursorIcon::EResize,
+        Cursor::ResizeS => CursorIcon::SResize,
+        Cursor::ResizeW => CursorIcon::WResize,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
         Cursor::Crosshair => CursorIcon::Crosshair,
         Cursor::Cell => CursorIcon::Cell,
         Cursor::ZoomIn => CursorIcon::ZoomIn,
         Cursor::ZoomOut => CursorIcon::ZoomOut,
+        Cursor::Help => CursorIcon::Help,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_host_sets_its_cursor_while_active_and_the_arrow_once_when_it_stops() {
-        let mut applied = (false, Cursor::Default);
-        assert_eq!(next(&mut applied, Cursor::Crosshair, false), None, "never while inactive");
-        assert_eq!(next(&mut applied, Cursor::Crosshair, true), Some(Cursor::Crosshair));
-        assert_eq!(next(&mut applied, Cursor::Hidden, true), Some(Cursor::Hidden));
-        assert_eq!(next(&mut applied, Cursor::Hidden, true), None);
-        assert_eq!(next(&mut applied, Cursor::Hidden, false), Some(Cursor::Default), "the arrow once on leaving");
-        assert_eq!(next(&mut applied, Cursor::Hidden, false), None, "then another window's cursor stays");
-        assert_eq!(next(&mut applied, Cursor::Pointer, false), None);
-        assert_eq!(next(&mut applied, Cursor::Default, true), Some(Cursor::Default), "entering claims the cursor");
-        assert_eq!(next(&mut applied, Cursor::Default, true), None);
-    }
-
-    #[test]
-    fn only_an_image_holding_the_pointer_is_set_again() {
-        static PNG: [u8; 4] = [1, 2, 3, 4];
-        let image = Cursor::Image(crate::cursor::CursorImage::png(&PNG, [0.0, 0.0]));
-        let mut applied = (false, Cursor::Default);
-        next(&mut applied, image, true);
-        assert!(holds_image(applied));
-        next(&mut applied, image, false);
-        assert!(!holds_image(applied), "not once the pointer leaves");
-        next(&mut applied, Cursor::Crosshair, true);
-        assert!(!holds_image(applied), "nor for a system shape, which the window's cursor rects keep");
-    }
-}
+#[path = "os_tests.rs"]
+mod tests;

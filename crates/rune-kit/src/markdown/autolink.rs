@@ -15,12 +15,12 @@ pub(super) fn autolink_inline(inl: &mut Inline, image_ranges: &[(usize, usize)])
     add_links(inl, found);
 }
 
-/// The byte ranges of `inl.text` outside inline code, links and `image_ranges`, in order.
+/// The byte ranges of `inl.text` outside inline code, links, math and `image_ranges`, in order.
 pub(super) fn prose(inl: &Inline, image_ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut excluded: Vec<(usize, usize)> = inl
         .spans
         .iter()
-        .filter(|(_, _, st)| matches!(st, Style::Code | Style::CodePad | Style::Link))
+        .filter(|(_, _, st)| matches!(st, Style::Code | Style::CodePad | Style::Link | Style::Math))
         .map(|&(a, b, _)| (a, b))
         .chain(image_ranges.iter().copied())
         .collect();
@@ -50,7 +50,7 @@ pub(super) fn add_links(inl: &mut Inline, found: Vec<(usize, usize, String)>) {
         inl.spans.push((start, end, Style::Link));
     }
     if had_links {
-        inl.links.sort_by_key(|l| l.0);
+        inl.links.sort_by_key(|l| (l.0, l.1));
         // Keep `Style::Link` spans in `inl.spans` ordered by start byte to match `inl.links`.
         let link_ranges: Vec<(usize, usize)> = inl.links.iter().map(|&(a, b, _)| (a, b)).collect();
         let mut k = 0;

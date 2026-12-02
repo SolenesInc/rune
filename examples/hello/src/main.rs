@@ -1,6 +1,8 @@
 //! The smallest Rune app: one piece of state, a view of it, and a switch that flips it on a spring.
 //! `cargo run -p hello` opens the window; `-- --snap hello.png --scene on` renders it headless.
 
+#![forbid(unsafe_code)]
+
 use rune::tok::{self, motion, type_};
 use rune::{AppSpec, Cx, El, col, el, text};
 
@@ -48,7 +50,7 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 { rt.frame(1.0 / 60.0); }
-        assert!(rt.state().on);
+        assert!(rt.state.on);
         let mid = knob_x(&rt);
         for _ in 0..60 { rt.frame(1.0 / 60.0); }
         let on = knob_x(&rt);

@@ -2,11 +2,15 @@
 use super::*;
 use rune::PointerPress;
 
-pub(super) type LinkWire = Rc<dyn Fn(El) -> El>;
+pub(super) type LinkWire = (Rc<dyn Fn(El) -> El>, Option<std::any::TypeId>);
 pub(super) type LinkLook = Rc<dyn Fn(&str) -> Option<(Span, LinkPaint)>>;
 pub(super) type LinkRing = Rc<dyn Fn(&str) -> Option<(Color, f32)>>;
 pub(super) type LinkHelp = Rc<dyn Fn(&str) -> Option<String>>;
 pub(super) type CodeLink = (Rc<dyn Fn(&str) -> Option<String>>, Color);
+
+fn fn_tag<F: 'static>(_: &F) -> Option<std::any::TypeId> {
+    (std::mem::size_of::<F>() == 0).then(std::any::TypeId::of::<F>)
+}
 
 /// The link id a pressable highlight carries, ahead of its key: no destination starts with NUL.
 pub(super) const HIGHLIGHT_PRESS: &str = "\0highlight:";
@@ -16,7 +20,7 @@ type Press<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
 /// What a press on a link and on a highlight run, kept together so a text holding both can
 /// hand its one link handler each press.
 pub(super) struct Presses<S> {
-    link: Option<Press<S>>,
+    link: Option<(Press<S>, Option<std::any::TypeId>)>,
     highlight: Option<Press<S>>,
 }
 
@@ -30,7 +34,7 @@ impl<S: 'static> Presses<S> {
     fn press(&self, s: &mut S, id: &str, tx: &mut Tx) {
         match (id.strip_prefix(HIGHLIGHT_PRESS), &self.highlight, &self.link) {
             (Some(key), Some(f), _) => f(s, key, tx),
-            (None, _, Some(f)) => f(s, id, tx),
+            (None, _, Some((f, _))) => f(s, id, tx),
             _ => {}
         }
     }
@@ -44,11 +48,13 @@ impl Markdown {
     pub fn on_link<S: 'static>(self, f: impl Fn(&mut S, &str) + 'static) -> Self {
         self.on_link_tx(move |s: &mut S, url, _| f(s, url))
     }
-    /// [`Self::on_link`] with the [`Tx`] of the press, for a handler that opens a screen, scrolls
-    /// or copies in the same commit (an app's own `scheme:id` links, say). Replaces any earlier
-    /// `on_link` or `on_link_tx` handler (the later call wins).
+    /// [`Self::on_link`] with the [`Tx`] of the press, for a handler that opens a screen, scrolls,
+    /// copies, or anchors a popover beside the activated link via [`Tx::link_rect`] in the same
+    /// commit (an app's own `scheme:id` links, say). Replaces any earlier `on_link` or `on_link_tx`
+    /// handler (the later call wins).
     pub fn on_link_tx<S: 'static>(mut self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self {
-        self.presses::<S>().link = Some(Rc::new(f));
+        let tag = fn_tag(&f);
+        self.presses::<S>().link = Some((Rc::new(f), tag));
         self.wire_presses::<S>();
         self
     }
@@ -71,25 +77,96 @@ impl Markdown {
 
     fn wire_presses<S: 'static>(&mut self) {
         let presses = self.presses::<S>().clone();
-        let wire = |presses: Presses<S>| -> LinkWire {
+        let wire = |presses: Presses<S>| -> Rc<dyn Fn(El) -> El> {
             Rc::new(move |e: El| {
                 let presses = presses.clone();
                 e.on_link(move |s: &mut S, id, tx| presses.press(s, id, tx))
             })
         };
-        self.on_link = presses.link.is_some().then(|| wire(presses.clone()));
-        self.on_highlight = presses.highlight.is_some().then(|| wire(presses));
+        let link_tag = presses.link.as_ref().and_then(|(_, tag)| *tag).filter(|_| presses.highlight.is_none());
+        self.on_link = presses.link.is_some().then(|| (wire(presses.clone()), link_tag));
+        self.on_highlight = presses.highlight.is_some().then(|| (wire(presses), None));
     }
+    /// Whether right-clicking (or pressing the context-menu key on) a Markdown link with a real
+    /// address (`http:`, `https:`, `mailto:`) opens Rune's default Open Link / Copy Link
+    /// context menu (`true` by default; see [`El::link_menu`](rune::El::link_menu)).
+    ///
+    /// Yields to [`Self::on_link_secondary`] and any ancestor [`El::on_secondary_press`](rune::El::on_secondary_press).
+    /// Pass `false` to opt out while keeping plain selectable-text Copy.
+    ///
+    /// ```
+    /// # use rune_kit::{Kit, Markdown};
+    /// # struct App;
+    /// # impl App { fn open(&mut self, _: &str) {} }
+    /// # let kit = Kit::neutral(true);
+    /// let _view = Markdown::new("See [Rune](https://example.com/rune).")
+    ///     .on_link(|s: &mut App, url| s.open(url))
+    ///     .link_menu(false)
+    ///     .build(&kit);
+    /// ```
+    pub fn link_menu(mut self, on: bool) -> Self {
+        self.link_menu = on;
+        self
+    }
+
     /// Called with a link's destination and the point (window points) when a right-click (or
     /// macOS control-click) lands on it: a menu for that link (Open, Copy Link). It takes the
     /// press from the menus of the elements around the Markdown, which still get right-clicks
     /// elsewhere in the text. Links show a hand and are Tab stops with this alone, too.
     pub fn on_link_secondary<S: 'static>(mut self, f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self {
+        let tag = fn_tag(&f);
         let f = Rc::new(f);
-        self.on_link_secondary = Some(Rc::new(move |e: El| {
-            let f = f.clone();
-            e.on_link_secondary(move |s: &mut S, url, p, tx| f(s, url, p, tx))
-        }));
+        self.on_link_secondary = Some((
+            Rc::new(move |e: El| {
+                let f = f.clone();
+                e.on_link_secondary(move |s: &mut S, url, p, tx| f(s, url, p, tx))
+            }),
+            tag,
+        ));
+        self
+    }
+    /// Called when the pointer enters, switches between, or leaves any rendered link (mirroring
+    /// [`El::on_link_hover`]): `(Some(url), Some([left, top, width, height]))` in window points
+    /// for the hit line box on enter or switch, and `(None, None)` when hover ends. Links show a
+    /// hand, hover underline, and Tab stops with this alone, even without [`Self::on_link`] or
+    /// [`Self::on_link_secondary`]. When moving directly between links in different blocks, the
+    /// old block's leave runs before the new block's enter so a single state slot settles on the
+    /// newly hovered link.
+    ///
+    /// ```
+    /// # use rune::{Cx, El, Env, Runtime, col};
+    /// # use rune_kit::{Kit, Markdown};
+    /// # #[derive(Default)] struct S { hovered: Option<(String, [f32; 4])> }
+    /// # fn view(_: &S, _: &mut Cx<S>) -> El {
+    /// # let k = Kit::neutral(true);
+    /// col().size(280.0, 80.0).child(
+    ///     Markdown::new("Read the [docs](https://example.com/docs).")
+    ///         .on_link_hover(|s: &mut S, url, rect, _| {
+    ///             s.hovered = url.zip(rect).map(|(u, r)| (u.to_owned(), r));
+    ///         })
+    ///         .build(&k),
+    /// )
+    /// # }
+    /// # let mut rt = Runtime::new(S::default(), view, (280.0, 80.0), Env::new(true, 1.0));
+    /// # rt.frame(0.0);
+    /// # let (x, y) = rt.find("https://example.com/docs").unwrap();
+    /// # rt.pointer_move(x, y);
+    /// # rt.frame(0.0);
+    /// # assert_eq!(rt.state.hovered.as_ref().map(|(u, _)| u.as_str()), Some("https://example.com/docs"));
+    /// ```
+    pub fn on_link_hover<S: 'static>(
+        mut self,
+        f: impl Fn(&mut S, Option<&str>, Option<[f32; 4]>, &mut Tx) + 'static,
+    ) -> Self {
+        let tag = fn_tag(&f);
+        let f = Rc::new(f);
+        self.on_link_hover = Some((
+            Rc::new(move |e: El| {
+                let f = f.clone();
+                e.on_link_hover(move |s: &mut S, url, rect, tx| f(s, url, rect, tx))
+            }),
+            tag,
+        ));
         self
     }
     /// A look for some links by destination. `f` returns `None` for the default look
@@ -112,7 +189,7 @@ impl Markdown {
     }
     /// A tooltip for links by destination (`None`: none), shown after the hover delay while
     /// the pointer rests on the link ([`Link::help`]): where it goes, say. Links take it only
-    /// with a handler ([`Self::on_link`] or [`Self::on_link_secondary`]).
+    /// with a handler ([`Self::on_link`], [`Self::on_link_secondary`], or [`Self::on_link_hover`]).
     pub fn link_help(mut self, f: impl Fn(&str) -> Option<String> + 'static) -> Self {
         self.link_help = Some(Rc::new(f));
         self
@@ -129,14 +206,26 @@ impl Markdown {
     }
 }
 
+fn find_link_url(links: &[(usize, usize, String)], a: usize, b: usize) -> Option<&str> {
+    let idx = links.partition_point(|l| (l.0, l.1) < (a, b));
+    links.get(idx).filter(|l| (l.0, l.1) == (a, b)).map(|l| l.2.as_str())
+}
+
 impl Renderer {
-    /// inl with the inline code [Markdown::code_link] names as links among its links.
+    /// `inl` with the inline code [`Markdown::code_link`] names as links among its links.
     pub(super) fn with_code_links<'a>(&self, inl: &'a Inline) -> std::borrow::Cow<'a, Inline> {
         let Some((f, _)) = &self.code_link else { return std::borrow::Cow::Borrowed(inl) };
         let found: Vec<(usize, usize, String)> = inl
             .spans
             .iter()
-            .filter(|&&(a, b, st)| matches!(st, Style::Code) && !inl.links.iter().any(|l| l.0 <= a && b <= l.1))
+            .filter(|&&(a, b, st)| {
+                matches!(st, Style::Code)
+                    && !inl
+                        .links
+                        .partition_point(|l| l.0 <= a)
+                        .checked_sub(1)
+                        .is_some_and(|i| b <= inl.links[i].1)
+            })
             .filter_map(|&(a, b, _)| f(inl.text[a..b].trim()).map(|url| (a, b, url)))
             .collect();
         if found.is_empty() {
@@ -147,23 +236,56 @@ impl Renderer {
             out.spans.push((a, b, Style::Link));
             out.links.push((a, b, url));
         }
-        out.links.sort_by_key(|l| l.0);
+        out.links.sort_by_key(|l| (l.0, l.1));
+        let mut k = 0;
+        for sp in &mut out.spans {
+            if matches!(sp.2, Style::Link) {
+                (sp.0, sp.1) = (out.links[k].0, out.links[k].1);
+                k += 1;
+            }
+        }
         std::borrow::Cow::Owned(out)
     }
 
-    /// The colour of the code link over ..b, when that range is one.
-    pub(super) fn code_link_color(&self, a: usize, b: usize, inl: &Inline) -> Option<Color> {
-        let (_, color) = self.code_link.as_ref()?;
-        let code = inl.spans.iter().any(|&(x, y, st)| matches!(st, Style::Code) && (x, y) == (a, b));
-        (code && inl.links.iter().any(|l| (l.0, l.1) == (a, b))).then_some(*color)
+    /// Sorted `Style::Code` byte ranges of `inl` when `Markdown::code_link` is set (empty otherwise).
+    pub(super) fn code_link_ranges(&self, inl: &Inline) -> Vec<(usize, usize)> {
+        if self.code_link.is_none() {
+            return Vec::new();
+        }
+        let mut ranges: Vec<(usize, usize)> = inl
+            .spans
+            .iter()
+            .filter(|s| matches!(s.2, Style::Code))
+            .map(|&(a, b, _)| (a, b))
+            .collect();
+        ranges.sort_unstable();
+        ranges
     }
 
-    pub(super) fn link_span(&self, a: usize, b: usize, inl: &Inline) -> Span {
-        if let Some(color) = self.code_link_color(a, b, inl) {
+    /// The colour of the code link over `a..b`, when that range is one.
+    pub(super) fn code_link_color_in(
+        &self,
+        a: usize,
+        b: usize,
+        code_ranges: &[(usize, usize)],
+        links: &[(usize, usize, String)],
+    ) -> Option<Color> {
+        let (_, color) = self.code_link.as_ref()?;
+        (code_ranges.binary_search(&(a, b)).is_ok() && find_link_url(links, a, b).is_some()).then_some(*color)
+    }
+
+    pub(super) fn link_span_in(
+        &self,
+        a: usize,
+        b: usize,
+        inl: &Inline,
+        code_ranges: &[(usize, usize)],
+    ) -> Span {
+        if let Some(color) = self.code_link_color_in(a, b, code_ranges, &inl.links) {
             return Span { color: Some(color), ..Span::new(a, b) };
         }
         let s = &self.s;
-        let url = inl.links.iter().find(|l| (l.0, l.1) == (a, b)).map(|l| l.2.as_str());
+        let url = find_link_url(&inl.links, a, b);
         if let Some((own, _)) = self.link_look.as_ref().and_then(|look| url.and_then(|u| look(u))) {
             Span { start: a as u32, end: b as u32, ..own }
         } else {
@@ -172,8 +294,7 @@ impl Renderer {
     }
 
     /// The single place a link press is connected: each of `inl.links` becomes a pressable
-    /// span of `e` (the text element holding it) reporting its destination. In selectable
-    /// markdown a drag that starts on a link selects, and a click opens it.
+    /// span of `e` (the text element holding it) reporting its destination.
     pub(super) fn wire_link(&self, mut e: El, inl: &Inline) -> El {
         let inl = &*self.with_code_links(inl);
         if let Some(ring) = self.link_ring.as_ref().filter(|_| !inl.links.is_empty()) {
@@ -183,23 +304,30 @@ impl Renderer {
                 }
             }
         }
-        if inl.links.is_empty() || (self.on_link.is_none() && self.on_link_secondary.is_none()) { return e; }
+        if inl.links.is_empty()
+            || (self.on_link.is_none() && self.on_link_secondary.is_none() && self.on_link_hover.is_none())
+        {
+            return e;
+        }
         let default = match self.s.link_hover {
             Some(c) => LinkPaint::new().color(c).underline(c),
             None => LinkPaint::new().underline(self.s.accent),
         };
         let hover = |url: &str| self.link_look.as_ref().and_then(|f| f(url)).map_or(default, |l| l.1);
         let help = |url: &str| self.link_help.as_ref().and_then(|f| f(url)).unwrap_or_default();
-        let hover_at = |a: usize, b: usize, url: &str| match self.code_link_color(a, b, inl) {
+        let code_ranges = self.code_link_ranges(inl);
+        let hover_at = |a: usize, b: usize, url: &str| match self.code_link_color_in(a, b, &code_ranges, &inl.links) {
             Some(c) => LinkPaint::new().underline(c.alpha(0.4)),
             None => hover(url),
         };
         let link = |a: usize, b: usize, url: &str| {
             let link = Link::new(a..b, url).hover(hover_at(a, b, url)).help(help(url));
-            if self.selectable { link.drag_selects() } else { link }
+            if self.selectable { link.part_of_text() } else { link }
         };
         let e = inl.links.iter().fold(e, |e, (a, b, url)| e.link(link(*a, *b, url)));
-        let e = match &self.on_link { Some(f) => f(e), None => e };
-        match &self.on_link_secondary { Some(f) => f(e), None => e }
+        let e = if self.link_menu { e } else { e.link_menu(false) };
+        let e = match &self.on_link { Some((f, _)) => f(e), None => e };
+        let e = match &self.on_link_secondary { Some((f, _)) => f(e), None => e };
+        match &self.on_link_hover { Some((f, _)) => f(e), None => e }
     }
 }

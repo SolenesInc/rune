@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tiny_skia::{
-    Color, FillRule, Mask, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Point, Rect,
-    Transform,
+    BlendMode, Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint,
+    Point, Rect, Shader, Transform,
 };
 
 use smithay_client_toolkit::reexports::client::backend::ObjectId;
@@ -27,6 +27,8 @@ use smithay_client_toolkit::subcompositor::SubsurfaceData;
 mod buttons;
 mod config;
 mod parts;
+#[cfg(test)]
+mod tests;
 mod pointer;
 mod shadow;
 pub mod theme;
@@ -40,6 +42,7 @@ use crate::theme::{
 
 use buttons::Buttons;
 use config::get_button_layout_config;
+pub use config::read_system_config_early;
 use parts::DecorationParts;
 use pointer::{Location, MouseState};
 use shadow::Shadow;
@@ -150,6 +153,14 @@ where
         self.dirty = true;
     }
 
+    /// The radius, in logical points, of the arc this frame leaves the window's content at its
+    /// bottom corners: the visible border is drawn within one point outside it. Zero when the
+    /// frame draws the window square, as a maximized, tiled or fullscreen one is (and as the
+    /// headerbar's top corners are).
+    pub fn content_corner_radius(&self) -> f32 {
+        content_radius(self.state)
+    }
+
     fn precise_location(
         &self,
         location: Location,
@@ -232,7 +243,6 @@ where
         } else {
             true
         };
-        let border_paint = colors.border_paint();
 
         // Draw the borders.
         for (idx, part) in decorations
@@ -272,12 +282,22 @@ where
             // do invisible borders to enlarge the input zone.
             pixmap.fill(Color::TRANSPARENT);
 
-            if !self.state.intersects(WindowState::TILED) {
+            // The bottom and side parts draw their shadow along with their border: the bottom one
+            // is the part that reaches over the window, so its corners are cut out of the shadow it
+            // draws there, and a side part's border stops where the bottom corner's arc takes over.
+            if !matches!(
+                idx,
+                DecorationParts::BOTTOM | DecorationParts::LEFT | DecorationParts::RIGHT
+            ) && !self.state.intersects(WindowState::TILED)
+            {
                 self.shadow.draw(
                     &mut pixmap,
                     scale,
                     self.state.contains(WindowState::ACTIVATED),
                     idx,
+                    // The other parts have no rounded corners of their own to reach over the
+                    // window with.
+                    0.,
                 );
             }
 
@@ -299,51 +319,23 @@ where
                         self.mouse.location,
                     );
                 }
-                border => {
-                    // The visible border is one pt.
-                    let visible_border_size = VISIBLE_BORDER_SIZE * scale;
-
-                    // XXX we do all the match using integral types and then convert to f32 in the
-                    // end to ensure that result is finite.
-                    let border_rect = match border {
-                        DecorationParts::LEFT => {
-                            let x = (rect.x.unsigned_abs() * scale) - visible_border_size;
-                            let y = rect.y.unsigned_abs() * scale;
-                            Rect::from_xywh(
-                                x as f32,
-                                y as f32,
-                                visible_border_size as f32,
-                                (rect.height - y) as f32,
-                            )
-                        }
-                        DecorationParts::RIGHT => {
-                            let y = rect.y.unsigned_abs() * scale;
-                            Rect::from_xywh(
-                                0.,
-                                y as f32,
-                                visible_border_size as f32,
-                                (rect.height - y) as f32,
-                            )
-                        }
-                        // We draw small visible border only bellow the window surface, no need to
-                        // handle `TOP`.
-                        DecorationParts::BOTTOM => {
-                            let x = (rect.x.unsigned_abs() * scale) - visible_border_size;
-                            Rect::from_xywh(
-                                x as f32,
-                                0.,
-                                (rect.width - 2 * x) as f32,
-                                visible_border_size as f32,
-                            )
-                        }
-                        _ => None,
-                    };
-
-                    // Fill the visible border, if present.
-                    if let Some(border_rect) = border_rect {
-                        pixmap.fill_rect(border_rect, &border_paint, Transform::identity(), None);
-                    }
+                DecorationParts::BOTTOM => {
+                    draw_bottom(
+                        &mut pixmap,
+                        &mut self.shadow,
+                        colors,
+                        &self.state,
+                        scale,
+                        rect.width,
+                    );
                 }
+                DecorationParts::LEFT => {
+                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, false);
+                }
+                DecorationParts::RIGHT => {
+                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, true);
+                }
+                _ => {}
             };
 
             if should_sync {
@@ -772,6 +764,212 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
         cursor.y,
     );
 
+    pb.close();
+
+    pb.finish()
+}
+
+/// The radius, in logical points, of the arc a frame leaves the window's content at its bottom
+/// corners. The frame's one-point visible border is drawn just outside that arc, so the window's
+/// own corners are [`VISIBLE_BORDER_SIZE`] more, and the shadow's rounded cut-out is the same
+/// disc.
+pub const CONTENT_CORNER_RADIUS: u32 = CORNER_RADIUS - VISIBLE_BORDER_SIZE;
+
+/// The radius, in logical points, of the arc this frame leaves the window's content at its bottom
+/// corners in `state`: zero when the window is square, as a maximized, tiled or fullscreen one is.
+fn content_radius(state: WindowState) -> f32 {
+    if square(state) {
+        0.
+    } else {
+        CONTENT_CORNER_RADIUS as f32
+    }
+}
+
+/// The radius, in logical points, of the visible border's outer edge around the window's bottom
+/// corners in `state`: [`CORNER_RADIUS`], or zero when the window is square.
+fn border_radius(state: WindowState) -> f32 {
+    if square(state) {
+        0.
+    } else {
+        CORNER_RADIUS as f32
+    }
+}
+
+/// Whether `state` draws the window's corners square, as the headerbar's top ones are: maximized,
+/// tiled and fullscreen windows have no corners to round.
+fn square(state: WindowState) -> bool {
+    state.intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN)
+}
+
+/// Draws the bottom part: its shadow, the arcs cut out of it where the content's own rounded
+/// corners show through, and the visible border around them.
+fn draw_bottom(
+    pixmap: &mut PixmapMut,
+    shadow: &mut Shadow,
+    colors: &ColorMap,
+    state: &WindowState,
+    scale: u32,
+    width: u32,
+) {
+    let border = (VISIBLE_BORDER_SIZE * scale) as f32;
+    // The part is placed one corner radius above the window's bottom edge, and spans it plus the
+    // shadow and border around the window: `left` and `right` are the window's outer edges.
+    let left = (BORDER_SIZE * scale) as f32 - border;
+    let right = width as f32 - left;
+    let bottom = (CORNER_RADIUS * scale) as f32;
+    let radius = border_radius(*state) * scale as f32;
+
+    if !state.intersects(WindowState::TILED) {
+        shadow.draw(pixmap, scale, state.contains(WindowState::ACTIVATED), DecorationParts::BOTTOM, radius);
+    }
+
+    if radius < border {
+        if let Some(rect) = Rect::from_xywh(left, bottom, (right - left).max(0.), border) {
+            pixmap.fill_rect(rect, &colors.border_paint(), Transform::identity(), None);
+        }
+        return;
+    }
+    // The band above the window's bottom edge carries the shadow's corner crescents, so the arcs
+    // are cleared out of it before the border is drawn along them: the shadow stays outside the
+    // arcs the content leaves, and nothing stays where the content shows through.
+    clear_bottom_corner_holes(pixmap, left, right, bottom, border, radius);
+    if let Some(shape) = bottom_border_shape(left, right, bottom, border, radius) {
+        pixmap.fill_path(&shape, &colors.border_paint(), FillRule::EvenOdd, Transform::identity(), None);
+    }
+}
+
+/// Draws a side part (`LEFT` or `RIGHT`): the shadow down that side of the window, and the visible
+/// border along it, from under the headerbar to where the bottom corner's arc takes over.
+fn draw_side(
+    pixmap: &mut PixmapMut,
+    shadow: &mut Shadow,
+    colors: &ColorMap,
+    state: &WindowState,
+    scale: u32,
+    right: bool,
+) {
+    let idx = if right { DecorationParts::RIGHT } else { DecorationParts::LEFT };
+    if !state.intersects(WindowState::TILED) {
+        shadow.draw(pixmap, scale, state.contains(WindowState::ACTIVATED), idx, 0.);
+    }
+    let border = (VISIBLE_BORDER_SIZE * scale) as f32;
+    let top = (HEADER_SIZE * scale) as f32;
+    let corner = (border_radius(*state) * scale as f32 - border).max(0.);
+    let height = (pixmap.height() as f32 - top - corner).max(0.);
+    let x = if right { 0. } else { (BORDER_SIZE * scale) as f32 - border };
+    if let Some(rect) = Rect::from_xywh(x, top, border, height) {
+        pixmap.fill_rect(rect, &colors.border_paint(), Transform::identity(), None);
+    }
+}
+
+/// Clears the two discs of radius `radius` the bottom part's shadow is cut out of, so the part
+/// leaves the content's rounded corners alone.
+fn clear_bottom_corner_holes(pixmap: &mut PixmapMut, left: f32, right: f32, bottom: f32, border: f32, radius: f32) {
+    // Each arc's centre is the content's: `border` up from the content's bottom edge, `radius` in
+    // from the window's edge.
+    let centre_y = bottom + border - radius;
+    let paint = Paint {
+        shader: Shader::SolidColor(Color::TRANSPARENT),
+        blend_mode: BlendMode::Clear,
+        anti_alias: true,
+        ..Paint::default()
+    };
+    for centre_x in [left + radius, right - radius] {
+        if let Some(circle) = circle_path(centre_x, centre_y, radius) {
+            pixmap.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+}
+
+/// A circle of `radius` around `(cx, cy)`, as four cubic arcs.
+fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {
+    if radius <= 0. {
+        return None;
+    }
+    // https://stackoverflow.com/a/27863181, as `rounded_headerbar_shape`.
+    let k = 0.552_284_8 * radius;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + radius, cy);
+    pb.cubic_to(cx + radius, cy + k, cx + k, cy + radius, cx, cy + radius);
+    pb.cubic_to(cx - k, cy + radius, cx - radius, cy + k, cx - radius, cy);
+    pb.cubic_to(cx - radius, cy - k, cx - k, cy - radius, cx, cy - radius);
+    pb.cubic_to(cx + k, cy - radius, cx + radius, cy - k, cx + radius, cy);
+    pb.close();
+    pb.finish()
+}
+
+/// The visible border under a window whose bottom corners are rounded with `radius`: a one-point
+/// band along `bottom`, the content's bottom edge, from `left` to `right`, the window's outer
+/// edges, curving around each corner outside the arc the content leaves (centred one radius inside
+/// the window's corner, so the band sits between that arc and the shadow). A window too narrow for
+/// both arcs rounds them as far as it can.
+fn bottom_border_shape(
+    left: f32,
+    right: f32,
+    bottom: f32,
+    border: f32,
+    radius: f32,
+) -> Option<Path> {
+    if !(left.is_finite() && right.is_finite() && bottom.is_finite() && border.is_finite() && radius.is_finite())
+        || border <= 0.
+        || right <= left
+    {
+        return None;
+    }
+    // https://stackoverflow.com/a/27863181, as `rounded_headerbar_shape`.
+    let k = 0.552_284_8;
+    let radius = radius.min((right - left) / 2.).max(border);
+    let outer = bottom + border;
+    let (outer_radius, inner_radius) = (radius, radius - border);
+    // One disc per corner: its centre is the content's arc centre, `outer` less the outer radius.
+    let centre_y = outer - outer_radius;
+    let (left_centre, right_centre) = (left + outer_radius, right - outer_radius);
+
+    let mut pb = PathBuilder::new();
+    // The window's outline: down the left edge, around the corner, along the bottom, around the
+    // other corner, and up the right edge.
+    pb.move_to(left, 0.);
+    pb.line_to(left, centre_y);
+    pb.cubic_to(
+        left,
+        centre_y + k * outer_radius,
+        left_centre - k * outer_radius,
+        outer,
+        left_centre,
+        outer,
+    );
+    pb.line_to(right_centre, outer);
+    pb.cubic_to(
+        right_centre + k * outer_radius,
+        outer,
+        right,
+        centre_y + k * outer_radius,
+        right,
+        centre_y,
+    );
+    pb.line_to(right, 0.);
+    pb.close();
+    // And the content's, one point inside it: filling both even-odd leaves the border between.
+    pb.move_to(left + border, 0.);
+    pb.line_to(left + border, centre_y);
+    pb.cubic_to(
+        left + border,
+        centre_y + k * inner_radius,
+        left_centre - k * inner_radius,
+        bottom,
+        left_centre,
+        bottom,
+    );
+    pb.line_to(right_centre, bottom);
+    pb.cubic_to(
+        right_centre + k * inner_radius,
+        bottom,
+        right - border,
+        centre_y + k * inner_radius,
+        right - border,
+        centre_y,
+    );
+    pb.line_to(right - border, 0.);
     pb.close();
 
     pb.finish()

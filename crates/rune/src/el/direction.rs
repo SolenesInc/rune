@@ -16,35 +16,9 @@
 //! right-to-left direction: layout reads one small enum per element.
 use super::*;
 
-/// Which way an element and what it holds run, as HTML's `dir` attribute.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Direction {
-    /// Left to right. Inside a right-to-left subtree it's an island that keeps its own order,
-    /// as `dir="ltr"` on a path, a command or code.
-    #[default]
-    Ltr,
-    /// Right to left: Arabic, Hebrew, Persian, Urdu.
-    Rtl,
-    /// From the first strong character of the element's text (or, on a container, of the text
-    /// inside it, skipping subtrees that set their own direction), as `dir="auto"` and `<bdi>`
-    /// resolve it: right to left when that's Arabic or Hebrew, else left to right, and its
-    /// parent's direction when there's none (a number, a path alone). An empty text field takes
-    /// its placeholder's. For user strings such as titles, names, messages and a prompt.
-    Auto,
-}
-
-impl Direction {
-    /// The direction of `text` as [`Direction::Auto`] resolves it: its first strong character's,
-    /// outside isolates (UAX #9 rules P2 and P3), or `None` when it has none.
-    pub fn of(text: &str) -> Option<Direction> {
-        first_strong_char(text, false)
-    }
-
-    /// Whether this is [`Direction::Rtl`].
-    pub fn is_rtl(self) -> bool {
-        self == Direction::Rtl
-    }
-}
+pub use rune_text::Direction;
+pub(crate) use rune_text::Flow;
+use rune_text::first_strong_char;
 
 impl El {
     /// Lays this element and its subtree out in `dir` (see [`Direction`]): `Rtl` mirrors rows,
@@ -60,7 +34,8 @@ impl El {
 
     /// Keeps this element where left-to-right layout puts it inside a right-to-left parent,
     /// unmirrored, as a CSS physical `left` or `right` inset stays put under `dir="rtl"`: room
-    /// kept clear of the window's own controls (macOS's traffic lights stay on the left), or a pin that must not swap sides. Its own subtree
+    /// kept clear of the window's own controls (Windows' caption buttons stay on the right,
+    /// macOS's traffic lights on the left), or a pin that must not swap sides. Its own subtree
     /// still lays out in its direction.
     pub fn unmirrored(mut self) -> Self {
         self.flags.set(ElFlags::UNMIRRORED, true);
@@ -75,30 +50,6 @@ impl El {
     pub fn mirror_in_rtl(mut self) -> Self {
         self.vis.cold_mut().mirror_rtl = true;
         self
-    }
-}
-
-/// The direction an element resolved to, which its subtree lays out in: what `El::dir` and its
-/// ancestors' give it, `Direction::Auto` settled by its text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Flow {
-    #[default]
-    Ltr,
-    Rtl,
-}
-
-impl Flow {
-    /// A laid-out paragraph's flow: its bidi base level.
-    pub(crate) fn of_layout<B: parley::Brush>(layout: &parley::Layout<B>) -> Flow {
-        if layout.is_rtl() { Flow::Rtl } else { Flow::Ltr }
-    }
-
-    /// The paragraph direction text in this flow lays out in.
-    pub(crate) fn base(self) -> parley::BaseDirection {
-        match self {
-            Flow::Ltr => parley::BaseDirection::Ltr,
-            Flow::Rtl => parley::BaseDirection::Rtl,
-        }
     }
 }
 
@@ -129,6 +80,10 @@ pub(crate) enum DirEvent<'a> {
 
 impl<'a> DirEvent<'a> {
     pub(crate) fn of(el: &'a El) -> DirEvent<'a> {
+        // A field Ctrl+Shift set lays out that way, its padding and placeholder with it.
+        if let Some(flow) = el.cold.input.as_ref().and_then(|i| i.edit.forced_dir()) {
+            return DirEvent::Set(flow);
+        }
         match el.flags.dir() {
             None => DirEvent::Inherit,
             Some(Direction::Ltr) => DirEvent::Set(Flow::Ltr),
@@ -169,27 +124,6 @@ pub(crate) fn step(parent: Flow, event: DirEvent<'_>) -> (Flow, DirEffect) {
     (flow, effect)
 }
 
-/// The direction of `text`'s first strong character outside isolates, or `None` when it has
-/// none: in its first paragraph, or `across` its paragraphs as HTML's `dir="auto"` reads an
-/// element's text.
-fn first_strong_char(text: &str, across: bool) -> Option<Direction> {
-    use icu_properties::{CodePointMapData, props::BidiClass};
-    let classes = CodePointMapData::<BidiClass>::new();
-    let mut isolates = 0u32;
-    for c in text.chars() {
-        match classes.get(c) {
-            BidiClass::LeftToRightIsolate | BidiClass::RightToLeftIsolate | BidiClass::FirstStrongIsolate => isolates += 1,
-            BidiClass::PopDirectionalIsolate => isolates = isolates.saturating_sub(1),
-            BidiClass::ParagraphSeparator if across => isolates = 0,
-            BidiClass::ParagraphSeparator if isolates == 0 => return None,
-            BidiClass::LeftToRight if isolates == 0 => return Some(Direction::Ltr),
-            BidiClass::RightToLeft | BidiClass::ArabicLetter if isolates == 0 => return Some(Direction::Rtl),
-            _ => {}
-        }
-    }
-    None
-}
-
 /// The first strong direction in `el`'s text, then its children's in order, skipping children
 /// that set their own direction.
 fn first_strong(el: &El) -> Option<Direction> {
@@ -223,7 +157,7 @@ fn first_strong(el: &El) -> Option<Direction> {
 }
 
 /// Mirrors what a right-to-left element draws on its own left and right: corner radii, border
-/// sides, soft clip edges and their outset, and an angled linear gradient's run.
+/// sides, soft clip edges and an angled linear gradient's run.
 pub(crate) fn mirror_visual(vis: &mut Visual) {
     // Uniform corners (most boxes) and no extras: nothing to mirror, nothing touched.
     if vis.radius.is_nan() {
@@ -232,8 +166,7 @@ pub(crate) fn mirror_visual(vis: &mut Visual) {
     }
     let Some(cold) = vis.cold.get() else { return };
     let turns = cold.mirror_rtl && (cold.rotate != 0.0 || cold.icon_turn != 0.0);
-    let flips = turns || cold.border_sides.is_some() || cold.clip.is_some() || cold.clip_outset != [0.0; 4] || cold.group_clip.is_some()
-        || cold.clip_corners.is_some()
+    let flips = turns || cold.border_sides.is_some() || cold.clip.is_some() || cold.clip_outset != [0.0; 4] || cold.group_clip.is_some() || cold.clip_corners.is_some()
         || cold.radial.as_ref().is_some_and(|r| matches!(r.geometry, GradientGeometry::Linear { .. }));
     if !flips {
         return;
@@ -267,14 +200,19 @@ pub(crate) fn mirror_visual(vis: &mut Visual) {
         cold.clip_corners = Some([tr, tl, bl, br]);
     }
 }
+/// Mirrors `Side::Left` and `Side::Right` in right-to-left layout.
+pub(crate) fn mirror_side(s: Side) -> Side {
+    match s {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+        other => other,
+    }
+}
+
 /// An anchored overlay's placement as a right-to-left element means it: `Left` and `Right`
 /// swap, and along a `Top` or `Bottom` side so do `Start` and `End`.
 pub(crate) fn mirror_anchor(a: &mut Anchor) {
-    a.side = match a.side {
-        Side::Left => Side::Right,
-        Side::Right => Side::Left,
-        s => s,
-    };
+    a.side = mirror_side(a.side);
     if matches!(a.side, Side::Top | Side::Bottom) {
         a.align = match a.align {
             Align::Start => Align::End,

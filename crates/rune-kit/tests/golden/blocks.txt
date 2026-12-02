@@ -357,7 +357,6 @@
                 ],
             ],
             open: false,
-            pictures: [],
         },
     ),
     Rule,

@@ -1,8 +1,29 @@
 //! `El::dir_by_paragraph`: each paragraph of a text in the direction of its own words, as CSS's
 //! `unicode-bidi: plaintext` lays a block's paragraphs out.
 use super::*;
+use rune_text::paragraph_ranges as paragraphs;
 
 impl El {
+    /// Lays out each newline-ended line as its own `Layout`, reusing
+    /// unchanged lines across commits (shaping only changed lines; per-commit keying reuses
+    /// unchanged prefix and suffix keys even when layout spans are present, and long
+    /// plain/colour-only ASCII interiors in a
+    /// start-aligned, LTR, fixed-pitch monospace face wait as runs even when other lines carry
+    /// layout spans; if the monospace slot resolves to a proportional fallback—such as on a host
+    /// with no monospace font installed and none bundled—lines shape eagerly instead) while staying
+    /// one selectable text element in its own direction.
+    ///
+    /// Silently falls back to a single layout when the text does not wrap, is truncated or
+    /// line-clamped, is live (`El::live` / `El::advance_in`), is redacted, or is a shared-run
+    /// cell (multi-line inputs already lay out by paragraph with greedy wrapping); a text flight
+    /// landing on a `by_line` node is dropped so the text appears in place without flying.
+    pub fn by_line(mut self) -> El {
+        if let Some(t) = self.text.as_mut() {
+            t.by_line = true;
+        }
+        self
+    }
+
     /// Lays each paragraph of this text (a line a newline ends) out in the direction of its own
     /// first strong character, as CSS's `unicode-bidi: plaintext` does: right to left when that's
     /// Arabic or Hebrew, else left to right, left to right too when it has none, whatever
@@ -38,12 +59,20 @@ impl El {
                 Some(*last)
             })
             .collect();
-        let whole = t.redacted || t.cold.live.is_some() || t.cold.advance_in.is_some() || t.truncate || t.truncate_fade || t.max_lines > 0;
+        let whole = t.redacted || t.cold.live.is_some() || t.cold.advance_in.is_some() || !t.cold.inline_boxes.is_empty() || t.cold.trailing_last_line.is_some() || t.truncate || t.truncate_fade || t.max_lines > 0;
         if whole || dirs.iter().all(|&d| d == dirs[0]) {
             return self;
         }
         let Some(t) = self.text.take() else { return self };
         let cursor = self.handlers.cursor;
+        // The I-beam `El::selectable` gave stays its own on every piece, so an
+        // `El::selection_enabled(false)` subtree still takes it back; the column, which keeps no
+        // text, drops it.
+        let given = t.flags.has(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR) && cursor == Some(Cursor::Text);
+        if given { self.handlers.cursor = None; }
+        let a11y_disabled = self.cold.a11y.disabled;
+        let focus_disabled = self.cold.focus.disabled;
+        let focus_opt_out = self.cold.focus.opt_out;
         let last = paragraphs.len() - 1;
         let pieces: Vec<El> = paragraphs.iter().enumerate().map(|(k, &range)| {
             let mut e = text(String::new()).key(format!("p{k}"));
@@ -53,7 +82,15 @@ impl El {
             }
             let links = paragraph(&t, k, range, k == last, &mut e);
             if let Some(c) = cursor { e = e.cursor(c); }
-            if links { e.cold_mut().focus.enabled = true; }
+            if given && let Some(pt) = &mut e.text { pt.flags.set(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR, true); }
+            if a11y_disabled { e.cold_mut().a11y.disabled = true; }
+            if focus_disabled || focus_opt_out {
+                let f = &mut *e.cold_mut().focus;
+                f.disabled = focus_disabled;
+                f.opt_out = true;
+            } else if links {
+                e.cold_mut().focus.enabled = true;
+            }
             e
         }).collect();
         // The links' Tab stops went with them.
@@ -64,136 +101,6 @@ impl El {
         self.children = pieces.into_iter().chain(kept).collect();
         self
     }
-
-    /// The bytes of `text` each text [`El::line_groups`] makes of it holds, the newline between
-    /// two groups left out. A newline that ends the text stays in the last group, which lays it
-    /// out as the one text did.
-    pub fn line_group_bytes(text: &str, lines: usize) -> Vec<std::ops::Range<usize>> {
-        let mut groups = Vec::new();
-        let (mut start, mut seen) = (0, 0);
-        for (i, _) in text.bytes().enumerate().filter(|&(_, b)| b == b'\n') {
-            seen += 1;
-            if seen % lines == 0 && i + 1 < text.len() {
-                groups.push(start..i);
-                start = i + 1;
-            }
-        }
-        groups.push(start..text.len());
-        groups
-    }
-
-    /// This text as texts of `lines` lines each (a line being what a newline ends), to stack
-    /// in a column in place of it: a change to one line then shapes that line's text, not the
-    /// whole one, so a long text that grows a line at a time (a code block streaming in) costs
-    /// what its newest lines cost. The first is this element with the first lines; the rest are
-    /// new texts with the same font, colour, wrapping, reveal and copy settings. Each takes
-    /// the spans, links, highlights, strikes and uncopied ranges over its own lines, and they
-    /// copy joined by the newlines between them, as [`El::dir_by_paragraph`]'s paragraphs do.
-    /// Stacked with no gap they keep the one text's line pitch.
-    ///
-    /// Call it on the text itself, before its size, key, selection and handlers: each text
-    /// returned takes its own. A text of `lines` lines or fewer comes back as it is, alone, and
-    /// growing past that adds texts after it without changing it. So does a secure, live,
-    /// truncated or line-clamped text, one that is a field's, and one with pills or blocks.
-    pub fn line_groups(mut self, lines: usize) -> Vec<El> {
-        let Some(t) = self.text.as_mut() else { return vec![self] };
-        let whole = lines == 0 || self.cold.input.is_some() || t.redacted || t.truncate || t.truncate_fade || t.max_lines > 0 || t.source.is_some()
-            || t.cold.live.is_some() || t.cold.advance_in.is_some()
-            || !(t.cold.blocks.is_empty() && t.cold.soft_breaks.is_empty() && t.cold.pills.is_empty() && t.cold.isolates.is_empty());
-        if whole {
-            return vec![self];
-        }
-        let groups: Vec<(u32, u32)> = El::line_group_bytes(&t.content, lines).into_iter().map(|g| (g.start as u32, g.end as u32)).collect();
-        if groups.len() == 1 {
-            return vec![self];
-        }
-        // The parts of `s..e` in each group it reaches, as that group's bytes.
-        let parts = |s: u32, e: u32| {
-            let first = groups.partition_point(|g| g.1 <= s);
-            groups[first..].iter().enumerate().take_while(move |(_, g)| g.0 < e).filter_map(move |(k, g)| {
-                let (a, b) = (s.max(g.0), e.min(g.1));
-                (a < b).then_some((first + k, a - g.0, b - g.0))
-            })
-        };
-        let content = std::mem::take(&mut t.content);
-        let spans = std::mem::take(&mut t.spans);
-        let cold = (!t.cold.is_empty()).then(|| {
-            let c = &mut *t.cold;
-            (std::mem::take(&mut c.links), std::mem::take(&mut c.uncopied), std::mem::take(&mut c.rings), std::mem::take(&mut c.strikes),
-                std::mem::take(&mut c.highlights), c.copy_breaks, c.copy_prefix.take())
-        });
-        t.exact_lines = true;
-        t.shape = None;
-        let last = groups.len() - 1;
-        let mut pieces: Vec<TextSpec> = groups.iter().map(|&(a, b)| {
-            let mut p = (**t).clone();
-            p.content = content[a as usize..b as usize].to_owned();
-            p
-        }).collect();
-        for s in spans {
-            for (k, start, end) in parts(s.start, s.end) {
-                pieces[k].spans.push(crate::text::Span { start, end, ..s.clone() });
-            }
-        }
-        if let Some((links, uncopied, rings, strikes, highlights, breaks, prefix)) = cold {
-            for l in links {
-                for (k, start, end) in parts(l.start, l.end) {
-                    pieces[k].cold.links.push(Link { start, end, ..l.clone() });
-                }
-            }
-            for (s, e) in uncopied {
-                for (k, s, e) in parts(s, e) { pieces[k].cold.uncopied.push((s, e)); }
-            }
-            for (s, e, c, w) in rings {
-                for (k, s, e) in parts(s, e) { pieces[k].cold.rings.push((s, e, c, w)); }
-            }
-            for (s, e, c) in strikes {
-                for (k, s, e) in parts(s, e) { pieces[k].cold.strikes.push((s, e, c)); }
-            }
-            for h in highlights {
-                for (k, start, end) in parts(h.start, h.end) {
-                    pieces[k].cold.highlights.push(crate::text::TextHighlight { start, end, ..h.clone() });
-                }
-            }
-            for (k, p) in pieces.iter_mut().enumerate() {
-                p.cold.copy_breaks = [if k == 0 { breaks[0] } else { 1 }, if k == last { breaks[1] } else { 1 }];
-            }
-            pieces[0].cold.copy_prefix = prefix;
-        }
-        let mut pieces = pieces.into_iter();
-        self.text = pieces.next().map(crate::cold::SharedBox::new);
-        std::iter::once(self).chain(pieces.map(|p| {
-            let mut e = text(String::new());
-            e.text = Some(crate::cold::SharedBox::new(p));
-            e
-        })).collect()
-    }
-}
-
-/// The byte ranges of `content`'s paragraphs, the separators between them left out: a UAX #9
-/// paragraph separator (a newline) ends each but the last, CR LF as one.
-fn paragraphs(content: &str) -> Vec<(usize, usize)> {
-    use icu_properties::{CodePointMapData, props::BidiClass};
-    let classes = CodePointMapData::<BidiClass>::new();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut chars = content.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if classes.get(c) != BidiClass::ParagraphSeparator {
-            continue;
-        }
-        let end = match chars.peek() {
-            Some(&(j, '\n')) if c == '\r' => {
-                chars.next();
-                j + 1
-            }
-            _ => i + c.len_utf8(),
-        };
-        out.push((start, i));
-        start = end;
-    }
-    out.push((start, content.len()));
-    out
 }
 
 /// Fills `e` with paragraph `k` of `t`, bytes `a..b`: its words and the spans, links, pills,
@@ -215,11 +122,34 @@ fn paragraph(t: &TextSpec, k: usize, (a, b): (usize, usize), last: bool, e: &mut
         cold.uncopied = t.cold.uncopied.iter().filter_map(|&(s, e)| clip(s, e)).collect();
         cold.rings = t.cold.rings.iter().filter_map(|&(s, e, c, w)| clip(s, e).map(|(s, e)| (s, e, c, w))).collect();
         cold.strikes = t.cold.strikes.iter().filter_map(|&(s, e, c)| clip(s, e).map(|(s, e)| (s, e, c))).collect();
+        cold.overlines = t.cold.overlines.iter().filter_map(|&(s, e, c)| clip(s, e).map(|(s, e)| (s, e, c))).collect();
+        cold.no_wrap_ranges = t.cold.no_wrap_ranges.iter().filter_map(|&(s, e)| clip(s, e)).collect();
+        cold.span_boxes = t.cold.span_boxes.iter().filter_map(|b| {
+            let (start, end) = clip(b.start, b.end)?;
+            let (cs, ce) = (b.start < a32, b.end > b32);
+            let mut style = b.style;
+            if cs || ce {
+                let c = style.corner_radii();
+                style = style
+                    .pad_x(if cs { 0.0 } else { style.pad_left() }, if ce { 0.0 } else { style.pad_right() })
+                    .corners([
+                        if cs { 0.0 } else { c[0] },
+                        if ce { 0.0 } else { c[1] },
+                        if ce { 0.0 } else { c[2] },
+                        if cs { 0.0 } else { c[3] },
+                    ]);
+            }
+            Some(crate::text::SpanBoxRun { start, end, style })
+        }).collect();
         cold.highlights = t.cold.highlights.iter().filter_map(|h| clip(h.start, h.end).map(|(start, end)| crate::text::TextHighlight { start, end, ..h.clone() })).collect();
+        cold.line_fills = t.cold.line_fills.iter().filter_map(|f| clip(f.start, f.end).map(|(start, end)| crate::el::LineFill { start, end, ..*f })).collect();
         // A chip lies inside one line; one across a newline has no paragraph to sit in.
         cold.pills = t.cold.pills.iter().filter(|c| a32 <= c.start && c.end <= b32).map(|c| crate::text::PillChip { start: c.start - a32, end: c.end - a32, ..c.clone() }).collect();
         cold.blocks = t.cold.blocks.get(k).copied().into_iter().collect();
         cold.soft_breaks.clear();
+        if k > 0 {
+            cold.text_indent = 0.0;
+        }
         cold.copy_breaks = [if k == 0 { t.cold.copy_breaks[0] } else { 1 }, if last { t.cold.copy_breaks[1] } else { 1 }];
         cold.copy_prefix = if k == 0 { t.cold.copy_prefix.clone() } else { None };
     }

@@ -8,19 +8,19 @@ use crate::machine::Effects;
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ScaleSettle {
+pub(in crate::runtime) enum ScaleSettle {
     Still(f32),
     Settling { scale: f32, since: f64 },
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct AnotherFrame;
+pub(in crate::runtime) struct AnotherFrame;
 
 impl ScaleSettle {
     /// Paint samples the animation clock, not a wall-clock deadline. Continue to
     /// request frames during the interval, including when the clock is slowed.
     #[inline]
-    pub(super) fn step(&mut self, scale: f32, now: f64, reset: bool, epsilon: f32, poll: bool) -> Effects<AnotherFrame> {
+    pub(in crate::runtime) fn step(&mut self, scale: f32, now: f64, reset: bool, epsilon: f32, poll: bool) -> Effects<AnotherFrame> {
         let (seen, since) = match *self {
             Self::Still(seen) => (seen, f64::NEG_INFINITY),
             Self::Settling { scale, since } => (scale, since),
@@ -44,48 +44,75 @@ impl ScaleSettle {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum RasterPhase {
+pub(in crate::runtime) enum RasterPhase {
     Live,
     Raster { paint_hash: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum RasterPass {
+pub(in crate::runtime) enum RasterPass {
     Paint { glyph_start: usize },
     Elide { glyphs: usize },
 }
 
+/// One `MaterialDraw` recorded relative to a cached layer's origin, `raster_scale`, and outer
+/// `effective_opacity`, replayed when the layer is reused (`RasterPass::Elide`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::runtime) struct CachedMaterial {
+    pub(in crate::runtime) id: NodeId,
+    pub(in crate::runtime) material: crate::SystemMaterial,
+    pub(in crate::runtime) params: crate::MaterialParams,
+    /// `[x - origin_x, y - origin_y, width, height]` at `raster_scale`.
+    pub(in crate::runtime) rel_rect: [f32; 4],
+    /// Clamped corner radius at `raster_scale`.
+    pub(in crate::runtime) radius: f32,
+    pub(in crate::runtime) continuous: bool,
+    /// Opacity relative to the cached layer's outer `effective_opacity`.
+    pub(in crate::runtime) rel_opacity: f32,
+    /// Whether this material had a non-opaque authored fill eligible for Windows Acrylic visuals.
+    #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
+    pub(in crate::runtime) windows_backdrop: bool,
+}
+
 #[derive(Clone, Debug)]
-pub(super) struct NodeCache {
-    pub(super) signature: u64,
-    pub(super) raster_scale: f32,
-    pub(super) scale: ScaleSettle,
-    pub(super) env_scale: f32,
-    pub(super) phase: RasterPhase,
-    pub(super) rel_bounds: [f32; 4],
-    pub(super) glyphs: usize,
-    pub(super) commit_gen: u64,
+pub(in crate::runtime) struct NodeCache {
+    pub(in crate::runtime) signature: u64,
+    pub(in crate::runtime) raster_scale: f32,
+    pub(in crate::runtime) scale: ScaleSettle,
+    pub(in crate::runtime) env_scale: f32,
+    pub(in crate::runtime) phase: RasterPhase,
+    pub(in crate::runtime) rel_bounds: [f32; 4],
+    pub(in crate::runtime) glyphs: usize,
+    pub(in crate::runtime) commit_gen: u64,
+    /// `El::system_material` draws recorded while painting this cached layer; empty (zero heap
+    /// allocation) for cached subtrees with no material elements.
+    pub(in crate::runtime) materials: Vec<CachedMaterial>,
+    /// Visible material nodes inside this cached layer that overflowed `max_native_materials`.
+    pub(in crate::runtime) material_fallbacks: Vec<NodeId>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ActiveCache {
-    pub(super) node_index: usize,
-    pub(super) node_id: NodeId,
-    pub(super) instance_start: usize,
-    pub(super) origin: [f32; 2],
-    pub(super) size: [f32; 2],
-    pub(super) cur_scale: f32,
-    pub(super) scale: ScaleSettle,
-    pub(super) env_scale: f32,
+pub(in crate::runtime) struct ActiveCache {
+    pub(in crate::runtime) node_index: usize,
+    pub(in crate::runtime) node_id: NodeId,
+    pub(in crate::runtime) instance_start: usize,
+    pub(in crate::runtime) origin: [f32; 2],
+    pub(in crate::runtime) size: [f32; 2],
+    pub(in crate::runtime) cur_scale: f32,
+    pub(in crate::runtime) scale: ScaleSettle,
+    pub(in crate::runtime) env_scale: f32,
+    pub(in crate::runtime) effective_opacity: f32,
+    pub(in crate::runtime) material_start: usize,
+    pub(in crate::runtime) fallback_start: usize,
     /// Everything outside commits that paints the subtree: hover, press, links, an outside
     /// hover group and the window-wide state in `build`'s paint hash.
-    pub(super) paint_hash: u64,
-    pub(super) pass: RasterPass,
+    pub(in crate::runtime) paint_hash: u64,
+    pub(in crate::runtime) pass: RasterPass,
 }
 
 impl NodeCache {
     #[inline]
-    pub(super) fn committed_scale(&mut self, scale: f32, now: f64) -> Option<AnotherFrame> {
+    pub(in crate::runtime) fn committed_scale(&mut self, scale: f32, now: f64) -> Option<AnotherFrame> {
         if (scale - self.raster_scale).abs() > 1e-4
             && matches!(self.scale.step(scale, now, false, 1e-4, true), Effects::One(_))
         {
@@ -95,7 +122,8 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(super) fn open(&self, eff_scale: f32, s: f32, settled: bool, now: f64, commit_gen: u64,
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) fn open(&self, eff_scale: f32, s: f32, settled: bool, now: f64, commit_gen: u64,
         is_resident: bool, scale_motion: ScaleMotion, paint_hash: u64, check: impl FnOnce() -> bool,
         glyph_start: usize) -> (ScaleSettle, RasterPass, Option<AnotherFrame>) {
         let env_same = (s - self.env_scale).abs() <= 1e-4 && !settled;
@@ -120,31 +148,34 @@ impl NodeCache {
 
 impl RuntimeCore {
     /// Everything outside commits that paints the window: hover, focus and its rings, text
-    /// settings, scale, the selection, marks and every scroll offset.
-    pub(super) fn paint_state_hash(&self, sel_ranges: &[(usize, usize, usize)], mark_ranges: &[(usize, usize, usize)]) -> u64 {
+    /// settings, scale, the selection, caret browsing, marks and every scroll offset.
+    pub(in crate::runtime) fn paint_state_hash(&self, sel_ranges: &[(usize, usize, usize)], mark_ranges: &[(usize, usize, usize)]) -> u64 {
         use std::hash::{Hash, Hasher};
         let s = self.env.scale;
         let mut h = rune_motion::Fx::default();
-        self.hovered.hash(&mut h);
-        self.hover_within.hash(&mut h);
-        self.focus.path().hash(&mut h);
-        self.focus.keyboard().hash(&mut h);
-        self.focus.hovered().hash(&mut h);
-        self.defaults.force_focus_rings.hash(&mut h);
-        if let Some(ring) = self.defaults.focus_ring {
+        self.pointer.hovered.hash(&mut h);
+        self.pointer.hover_within.hash(&mut h);
+        self.kbd.focus.path().hash(&mut h);
+        self.kbd.focus.keyboard().hash(&mut h);
+        self.kbd.focus.hovered().hash(&mut h);
+        self.commit.defaults.force_focus_rings.hash(&mut h);
+        if let Some(ring) = self.commit.defaults.focus_ring {
             let c = ring.color;
             [ring.width, ring.offset, c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut h);
         }
-        (self.srgb_blend, self.text.smoothing, self.text.families(), crate::text::icon::swap_id()).hash(&mut h);
+        (self.paint.srgb_blend, self.text.smoothing, self.text.families(), crate::text::icon::swap_id(), self.host.system_reduced_transparency).hash(&mut h);
         h.write_u32(s.to_bits());
         sel_ranges.hash(&mut h);
+        self.caret_browse_focus_in(&self.tree.nodes)
+            .map(|(fi, b, aff)| (fi, b, matches!(aff, parley::Affinity::Upstream)))
+            .hash(&mut h);
         // A selection's colours follow the window's focus (`El::selection_style`).
         if !sel_ranges.is_empty() {
-            self.window_focused.hash(&mut h);
+            self.host.window_focused.hash(&mut h);
         }
         mark_ranges.hash(&mut h);
         let mut scroll_mix = 0u64;
-        for (&id, st) in &self.scrolls {
+        for (&id, st) in &self.scroll.scrolls {
             let mut sh = rune_motion::Fx::default();
             sh.write_u64(id.0);
             sh.write_u64(st.offset.to_bits());
@@ -153,7 +184,7 @@ impl RuntimeCore {
             sh.write_u32(st.slack.height().to_bits());
             scroll_mix = scroll_mix.wrapping_add(sh.finish());
         }
-        for (path, &off) in &self.input_scroll {
+        for (path, &off) in &self.edit.input_scroll {
             let mut sh = rune_motion::Fx::default();
             path.hash(&mut sh);
             sh.write_u32(off.to_bits());
@@ -163,82 +194,161 @@ impl RuntimeCore {
         h.finish()
     }
 
-    pub(super) fn prepare_cache_layers(&mut self) {
-        let n_nodes = self.nodes.len();
-        self.cache_live_scratch.clear();
-        self.cache_check_scratch.clear();
-        self.cache_paint_scratch.clear();
-        self.cache_inside_scratch.clear();
-        if self.has_cache {
+    pub(in crate::runtime) fn prepare_cache_layers(&mut self) {
+        let n_nodes = self.tree.nodes.len();
+        self.paint.cache_live_scratch.clear();
+        self.paint.cache_check_scratch.clear();
+        self.paint.cache_paint_scratch.clear();
+        self.paint.cache_inside_scratch.clear();
+        if self.tree.has_cache {
             use std::hash::{Hash, Hasher};
-            self.cache_live_scratch.resize(n_nodes, false);
-            self.cache_check_scratch.resize(n_nodes, false);
-            self.cache_paint_scratch.resize(n_nodes, 0);
+            self.paint.cache_live_scratch.resize(n_nodes, false);
+            self.paint.cache_check_scratch.resize(n_nodes, false);
+            self.paint.cache_paint_scratch.resize(n_nodes, 0);
             // Only cached subtrees read these, so skip everything outside them.
-            self.cache_inside_scratch.resize(n_nodes, false);
+            self.paint.cache_inside_scratch.resize(n_nodes, false);
             for i in 0..n_nodes {
-                let n = &self.nodes[i];
-                self.cache_inside_scratch[i] = n.vis_flags.cache() || n.parent.is_some_and(|p| self.cache_inside_scratch[p]);
+                let n = &self.tree.nodes[i];
+                self.paint.cache_inside_scratch[i] = n.vis_flags.cache() || n.parent.is_some_and(|p| self.paint.cache_inside_scratch[p]);
             }
             let store = self.scene.store();
             for i in (0..n_nodes).rev() {
-                if !self.cache_inside_scratch[i] { continue; }
-                let n = &self.nodes[i];
+                if !self.paint.cache_inside_scratch[i] { continue; }
+                let n = &self.tree.nodes[i];
                 let live = store.is_node_animating(n.id)
                     // Sticky and anchored descendants move within a raster without motion tracks.
                     || self.sticky_of(i).is_some()
                     || n.above.is_some()
-                    || (!self.reduced_motion && self.loops.get(&n.id).is_some_and(|l| l.active(store.node_time(n.id))))
-                    || self.grows.get(&n.id).is_some_and(|g| g.moving())
-                    || self.scrolls.get(&n.id).is_some_and(|st| st.slack.height() > 0.0)
-                    || self.reveals.get(&n.id).is_some_and(|r| !r.words.is_empty())
+                    || (!self.reduced_motion && self.motion.loop_active(n.id, store.node_time(n.id)))
+                    || (!self.reduced_motion
+                        && self.text.has_animated_icons()
+                        && (n.vis.icon.as_ref().and_then(|(ic, _)| ic.as_static()).is_some_and(|ic| {
+                            let mount_t = self.paint.icon_mount_time(n.id, ic as *const crate::text::Icon as usize, self.t);
+                            self.text.icon_anim_live(ic, self.t, mount_t)
+                        }) || n.text.as_ref().is_some_and(|t| {
+                            t.cold.pills.iter().any(|p| {
+                                p.icon.is_some_and(|ic| {
+                                    let mount_t = self.paint.icon_mount_time(n.id, ic as *const crate::text::Icon as usize, self.t);
+                                    self.text.icon_anim_live(ic, self.t, mount_t)
+                                })
+                            })
+                        })))
+                    || self.motion.grows.get(&n.id).is_some_and(|g| g.moving())
+                    || self.scroll.scrolls.get(&n.id).is_some_and(|st| st.slack.height() != 0.0)
+                    || self.motion.reveal_fading(n.id)
                     || self.subtree_exiting(i)
-                    || (!self.flights.is_empty() && self.flights.iter().any(|f| f.departs(&n.path, n.key.as_deref()) || f.lands(&n.path, n.key.as_deref())))
+                    || (!self.motion.flying.is_empty() && self.motion.flying.iter().any(|f| f.0 == n.id))
+                    || (!self.motion.flights().is_empty() && self.motion.flights().iter().any(|f| f.departs(&n.path, n.key.as_deref()) || f.lands(&n.path, n.key.as_deref())))
                     || n.vis.effect.is_some()
-                    // A publication can replace texels without moving the atlas slot, so
-                    // identical image primitives do not imply identical raster contents.
+                    // A publication or animation frame can replace texels without moving the
+                    // atlas slot, so identical image primitives do not imply identical raster contents.
                     || n.vis.pixels.is_some()
+                    || n.vis.web_image.is_some()
+                    || n.text.as_ref().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))
                     || n.vis.surface.is_some()
-                    || (n.material.is_some() && self.native_materials)
+                    // Native material views (macOS, opt-in Windows) and Wayland compositor blur
+                    // regions alter fills, punch shadow holes, and read live ancestor clips, so
+                    // draw live while active; fallback-only materials stay cached and replay their
+                    // recorded rects on elision.
+                    || (n.material.is_some() && self.paint.tracks_native_materials())
                     // Never retain a raster of a secret, even when the field is unfocused.
                     || n.text.as_ref().is_some_and(|t| t.redacted)
                     || n.input.as_ref().is_some_and(|inp| inp.edit.focused || inp.edit.is_secure())
+                    || self.edit.caret_blink.is_target_node(n.id)
                     || n.text.as_ref().is_some_and(|t| t.cold.advance_in.is_some());
                 let check = n.text.as_ref().is_some_and(|t| t.cold.live.is_some())
                     || n.live.iter().any(|b| !n.vis_flags.cache() || !matches!(b.property, crate::live::Property::Offset | crate::live::Property::Scale));
-                self.cache_live_scratch[i] |= live;
-                self.cache_check_scratch[i] |= check;
+                self.paint.cache_live_scratch[i] |= live;
+                self.paint.cache_check_scratch[i] |= check;
                 // Hover, press and link paint land without a commit (an instant track or a
                 // pointer move inside one text), so hash what this frame samples.
                 let links = n.text.as_ref().is_some_and(|t| !t.cold.links.is_empty());
-                if n.vis.hovers() || n.vis_flags.hover_group() || n.vis.press().a > 0.0 || n.handlers.get().is_some_and(|h| h.press_scale.is_some()) || links {
+                if n.vis.tracks_hover_paint() || n.vis_flags.hover_group() || n.vis.tracks_press() || n.handlers.get().is_some_and(|h| h.press_scale.is_some() || h.press_offset.is_some()) || links {
                     let mut ph = rune_motion::Fx::default();
                     ph.write_u64(n.id.0);
-                    for prop in [P_HOVER, P_PRESS, P_PRESS_SCALE] {
+                    for prop in [P_HOVER, P_PRESS, P_PRESS_SCALE, P_PRESS_OX, P_PRESS_OY] {
                         ph.write_u32(self.scene.get(n.id, prop).unwrap_or(0.0).to_bits());
                     }
                     if links { self.link_states(i).hash(&mut ph); }
-                    self.cache_paint_scratch[i] = self.cache_paint_scratch[i].wrapping_add(ph.finish());
+                    self.paint.cache_paint_scratch[i] = self.paint.cache_paint_scratch[i].wrapping_add(ph.finish());
                 }
                 if let Some(p) = n.parent {
-                    self.cache_paint_scratch[p] = self.cache_paint_scratch[p].wrapping_add(self.cache_paint_scratch[i]);
+                    self.paint.cache_paint_scratch[p] = self.paint.cache_paint_scratch[p].wrapping_add(self.paint.cache_paint_scratch[i]);
                     // A lifted descendant draws outside this raster; don't elide its inputs.
-                    self.cache_live_scratch[p] |= self.cache_live_scratch[i] || n.vis_flags.raise();
-                    self.cache_check_scratch[p] |= self.cache_check_scratch[i] || !n.live.is_empty();
+                    self.paint.cache_live_scratch[p] |= self.paint.cache_live_scratch[i] || n.vis_flags.raise();
+                    self.paint.cache_check_scratch[p] |= self.paint.cache_check_scratch[i] || !n.live.is_empty();
                 }
             }
         }
     }
+}
 
-    pub(super) fn close_cached_layer(
+/// The device-pixel bounds a cached layer's contents `insts` need, grown from `bounds` (its
+/// element's rect): each primitive's reach into an isolated layer, intersected with its clip and
+/// turned with any turned scope it sits in.
+pub(in crate::runtime) fn cached_bounds(mut bounds: [f32; 4], insts: &[Instance]) -> [f32; 4] {
+    let mut turn_stack: Vec<Option<Turn>> = Vec::new();
+    for inst in insts {
+        if inst.params[1] == crate::render::KIND_LAYER_END {
+            turn_stack.pop();
+        } else {
+            let active_turn = turn_stack.last().copied().flatten();
+            let (mut c0, mut c1, mut c2, mut c3) = if inst.params[1] == crate::render::KIND_LAYER {
+                let next = if inst.border[1] != 0.0 {
+                    let own = Turn::about(inst.border[1], [inst.border[2], inst.border[3]], inst.rect, NO_CLIP);
+                    Some(active_turn.map_or(own, |t| t.after(own)))
+                } else {
+                    active_turn
+                };
+                turn_stack.push(next);
+                let g = (3.0 * crate::render::layer_blur::sigma(inst.params[2])).ceil();
+                let mut r = [inst.rect[0] - g, inst.rect[1] - g, inst.rect[0] + inst.rect[2] + g, inst.rect[1] + inst.rect[3] + g];
+                if inst.border[1] != 0.0 {
+                    r = Turn::about(inst.border[1], [inst.border[2], inst.border[3]], inst.rect, NO_CLIP).bbox(r);
+                }
+                (
+                    r[0].max(inst.clip[0]),
+                    r[1].max(inst.clip[1]),
+                    r[2].min(inst.clip[2]),
+                    r[3].min(inst.clip[3]),
+                )
+            } else {
+                // What it adds to an isolated layer, as `render/layers.rs` sizes one: a
+                // band of a big shadow or ring only its window.
+                inst.layer_bounds_non_scope()
+            };
+            if c2 > c0 && c3 > c1 {
+                if let Some(t) = active_turn {
+                    [c0, c1, c2, c3] = t.bbox([c0, c1, c2, c3]);
+                }
+                bounds[0] = bounds[0].min(c0);
+                bounds[1] = bounds[1].min(c1);
+                bounds[2] = bounds[2].max(c2);
+                bounds[3] = bounds[3].max(c3);
+            }
+        }
+    }
+    bounds
+}
+
+impl state::PaintState {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) fn close_cached_layer(
         &mut self,
+        nodes: &[Node],
+        instances: &mut Vec<Instance>,
+        surfaces: &mut [crate::native_surface::SurfaceDraw],
+        marks: &mut Vec<u32>,
+        track_marks: bool,
+        text: &mut TextSystem,
+        commit_gen: u64,
         ac: ActiveCache,
         start: usize,
         surface_start: usize,
         glyph_count: &mut usize,
     ) {
         use std::hash::Hasher;
-        let layer_grow = (3.0 * crate::render::layer_blur::sigma(self.instances[start].params[2])).ceil();
+        let layer_grow = (3.0 * crate::render::layer_blur::sigma(instances[start].params[2])).ceil();
         let glyph_start = match ac.pass {
             RasterPass::Paint { glyph_start } => glyph_start,
             RasterPass::Elide { glyphs } => {
@@ -254,112 +364,75 @@ impl RuntimeCore {
                 let b2 = (ac.origin[0] + entry.rel_bounds[2] * k).ceil();
                 let b3 = (ac.origin[1] + entry.rel_bounds[3] * k).ceil();
                 let sig = entry.signature;
-                self.seal_cache_marker(start, [b0, b1, (b2 - b0).max(0.0), (b3 - b1).max(0.0)], ac.node_id, sig);
+                // Replay recorded material draws translated to `ac.origin`, scaled by `k`, and
+                // scaled by outer opacity so `Runtime::system_materials()` and `on_materials` stay
+                // complete with zero heap allocations while reusing the cached raster.
+                for m in &entry.materials {
+                    let opacity = (m.rel_opacity * ac.effective_opacity).clamp(0.0, 1.0);
+                    if opacity <= 0.001 {
+                        continue;
+                    }
+                    if self.materials.len() < self.max_native_materials {
+                        let replayed = crate::system_material::MaterialDraw {
+                            id: m.id,
+                            material: m.material,
+                            rect: [
+                                ac.origin[0] + m.rel_rect[0] * k,
+                                ac.origin[1] + m.rel_rect[1] * k,
+                                m.rel_rect[2] * k,
+                                m.rel_rect[3] * k,
+                            ],
+                            radius: m.radius * k,
+                            continuous: m.continuous,
+                            opacity,
+                            params: m.params,
+                        };
+                        self.materials.push(replayed);
+                        #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
+                        if m.windows_backdrop {
+                            self.windows_material_draws.push(replayed);
+                        }
+                    } else {
+                        self.material_fallbacks.push(m.id);
+                    }
+                }
+                for &id in &entry.material_fallbacks {
+                    self.material_fallbacks.push(id);
+                }
+                Self::seal_cache_marker(instances, marks, track_marks, start, [b0, b1, (b2 - b0).max(0.0), (b3 - b1).max(0.0)], ac.node_id, sig);
                 *glyph_count += glyphs;
                 return;
             }
         };
 
-        if self.instances.len() == start + 1 && self.surfaces.len() == surface_start {
-            self.instances.pop();
-            if self.track_marks {
-                self.marks.truncate(self.instances.len());
+        if instances.len() == start + 1 && surfaces.len() == surface_start {
+            instances.pop();
+            if track_marks {
+                marks.truncate(instances.len());
             }
-            self.evict_cache(ac.node_id);
+            self.evict_cache(text, ac.node_id);
             return;
         }
 
-        let mut bounds = [ac.origin[0], ac.origin[1], ac.origin[0] + ac.size[0], ac.origin[1] + ac.size[1]];
+        let bounds = cached_bounds([ac.origin[0], ac.origin[1], ac.origin[0] + ac.size[0], ac.origin[1] + ac.size[1]], &instances[start + 1..]);
         let mut h = rune_motion::Fx::default();
         h.write_u64(ac.node_id.0);
         // Blur is baked into the target, unlike opacity and clipping on the composite.
-        h.write_u32(self.instances[start].params[2].to_bits());
-        h.write_u8(self.srgb_blend as u8 | (self.text.smoothing as u8) << 1);
+        h.write_u32(instances[start].params[2].to_bits());
+        h.write_u8(self.srgb_blend as u8 | (text.smoothing as u8) << 1);
         h.write_u32(ac.cur_scale.to_bits());
         h.write_u32(ac.size[0].to_bits());
         h.write_u32(ac.size[1].to_bits());
-        if let Some(key) = self.nodes[ac.node_index].vis.cache_key {
+        if let Some(key) = nodes[ac.node_index].vis.cache_key {
             h.write_u8(1);
             h.write_u64(key);
         } else {
             h.write_u8(0);
         }
-        let q = |v: f32| (v * 64.0).round() as i64;
-        let mut turn_stack: Vec<Option<Turn>> = Vec::new();
-        for inst in &self.instances[start + 1..] {
-            if inst.params[1] == crate::render::KIND_LAYER_END {
-                turn_stack.pop();
-            } else {
-                let active_turn = turn_stack.last().copied().flatten();
-                let (mut c0, mut c1, mut c2, mut c3) = if inst.params[1] == crate::render::KIND_LAYER {
-                    let next = if inst.border[1] != 0.0 {
-                        let own = Turn::about(inst.border[1], [inst.border[2], inst.border[3]], inst.rect, NO_CLIP);
-                        Some(active_turn.map_or(own, |t| t.after(own)))
-                    } else {
-                        active_turn
-                    };
-                    turn_stack.push(next);
-                    let g = (3.0 * crate::render::layer_blur::sigma(inst.params[2])).ceil();
-                    let mut r = [inst.rect[0] - g, inst.rect[1] - g, inst.rect[0] + inst.rect[2] + g, inst.rect[1] + inst.rect[3] + g];
-                    if inst.border[1] != 0.0 {
-                        r = Turn::about(inst.border[1], [inst.border[2], inst.border[3]], inst.rect, NO_CLIP).bbox(r);
-                    }
-                    (
-                        r[0].max(inst.clip[0]),
-                        r[1].max(inst.clip[1]),
-                        r[2].min(inst.clip[2]),
-                        r[3].min(inst.clip[3]),
-                    )
-                } else {
-                    let mut rect = inst.rect;
-                    if inst.params[1] == KIND_GLYPH && inst.params[0] != 0.0 {
-                        let (sin, cos) = inst.params[0].sin_cos();
-                        let width = cos.abs() * rect[2] + sin.abs() * rect[3];
-                        let height = sin.abs() * rect[2] + cos.abs() * rect[3];
-                        rect = [rect[0] + (rect[2] - width) * 0.5, rect[1] + (rect[3] - height) * 0.5, width, height];
-                    }
-                    let grow = match inst.params[1] {
-                        KIND_GLYPH => 0.0,
-                        KIND_SHADOW => inst.params[2] * 3.0 + 1.0,
-                        KIND_EFFECT => inst.params[2] + 1.0,
-                        KIND_RECT | KIND_GRADIENT | KIND_DASHED | KIND_RADIAL => 1.0 + inst.params[2] * 2.0,
-                        _ => 1.0,
-                    };
-                    (
-                        (rect[0] - grow).max(inst.clip[0]),
-                        (rect[1] - grow).max(inst.clip[1]),
-                        (rect[0] + rect[2] + grow).min(inst.clip[2]),
-                        (rect[1] + rect[3] + grow).min(inst.clip[3]),
-                    )
-                };
-                if c2 > c0 && c3 > c1 {
-                    if let Some(t) = active_turn {
-                        [c0, c1, c2, c3] = t.bbox([c0, c1, c2, c3]);
-                    }
-                    bounds[0] = bounds[0].min(c0);
-                    bounds[1] = bounds[1].min(c1);
-                    bounds[2] = bounds[2].max(c2);
-                    bounds[3] = bounds[3].max(c3);
-                }
-            }
-            h.write_i64(q(inst.rect[0] - ac.origin[0]));
-            h.write_i64(q(inst.rect[1] - ac.origin[1]));
-            h.write_i64(q(inst.rect[2]));
-            h.write_i64(q(inst.rect[3]));
-            for r in inst.radii { h.write_u32(r.to_bits()); }
-            for f in inst.fill { h.write_u32(f.to_bits()); }
-            for b in inst.border { h.write_u32(b.to_bits()); }
-            for p in inst.params { h.write_u32(p.to_bits()); }
-            for u in inst.uv { h.write_u32(u.to_bits()); }
-            for k in 0..4 {
-                let cv = inst.clip[k];
-                if cv.abs() < 1e6 {
-                    h.write_i64(q(cv - ac.origin[k & 1]));
-                } else {
-                    h.write_u32(cv.to_bits());
-                }
-            }
-            for fd in inst.fade { h.write_u32(fd); }
+        // Relative to the layer's origin, every point an instance places included, so a scrolled
+        // subtree signs as it did and keeps its raster.
+        for inst in &instances[start + 1..] {
+            inst.hash_relative(ac.origin, &mut h);
         }
         let b0 = (bounds[0] - layer_grow).floor();
         let b1 = (bounds[1] - layer_grow).floor();
@@ -367,16 +440,50 @@ impl RuntimeCore {
         let b3 = (bounds[3] + layer_grow).ceil();
         let bw = (b2 - b0).max(0.0);
         let bh = (b3 - b1).max(0.0);
-        if bw > 4096.0 || bh > 4096.0 {
-            self.evict_cache(ac.node_id);
-            crate::render::end_layer(&mut self.instances, &mut self.surfaces, &mut self.marks, start, surface_start);
+        if bw > crate::render::MAX_CACHE_DIM as f32 || bh > crate::render::MAX_CACHE_DIM as f32 {
+            self.evict_cache(text, ac.node_id);
+            let before = instances.len();
+            let opacity = instances[start].fill[3];
+            crate::render::end_layer(instances, surfaces, marks, start, surface_start);
+            if instances.len() < before {
+                self.keep.cycles.layer_folded(start, opacity);
+            }
             return;
         }
         let mut sig = h.finish();
         if sig == 0 { sig = 1; }
         let rel_bounds = [b0 - ac.origin[0], b1 - ac.origin[1], b2 - ac.origin[0], b3 - ac.origin[1]];
         let glyphs = *glyph_count - glyph_start;
-        let is_resident = self.text.atlas.resident_caches.get(&ac.node_id.0) == Some(&sig);
+        let is_resident = text.atlas.resident_caches.get(&ac.node_id.0) == Some(&sig);
+        let (mut cached_materials, mut cached_fallbacks) = match self.node_caches.get_mut(&ac.node_id) {
+            Some(prev) => (
+                std::mem::take(&mut prev.materials),
+                std::mem::take(&mut prev.material_fallbacks),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        cached_materials.clear();
+        cached_fallbacks.clear();
+        let inv_opacity = if ac.effective_opacity > 1e-6 { 1.0 / ac.effective_opacity } else { 0.0 };
+        for draw in &self.materials[ac.material_start..] {
+            cached_materials.push(CachedMaterial {
+                id: draw.id,
+                material: draw.material,
+                params: draw.params,
+                rel_rect: [
+                    draw.rect[0] - ac.origin[0],
+                    draw.rect[1] - ac.origin[1],
+                    draw.rect[2],
+                    draw.rect[3],
+                ],
+                radius: draw.radius,
+                continuous: draw.continuous,
+                rel_opacity: (draw.opacity * inv_opacity).clamp(0.0, 1.0),
+                #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
+                windows_backdrop: self.windows_material_draws.iter().any(|w| w.id == draw.id),
+            });
+        }
+        cached_fallbacks.extend_from_slice(&self.material_fallbacks[ac.fallback_start..]);
         self.node_caches.insert(ac.node_id, NodeCache {
             signature: sig,
             raster_scale: ac.cur_scale,
@@ -385,31 +492,33 @@ impl RuntimeCore {
             phase: RasterPhase::Raster { paint_hash: ac.paint_hash },
             rel_bounds,
             glyphs,
-            commit_gen: self.commit_gen,
+            commit_gen,
+            materials: cached_materials,
+            material_fallbacks: cached_fallbacks,
         });
-        if is_resident && self.surfaces.len() == surface_start {
-            self.instances.truncate(start + 1);
+        if is_resident && surfaces.len() == surface_start {
+            instances.truncate(start + 1);
         }
-        self.seal_cache_marker(start, [b0, b1, bw, bh], ac.node_id, sig);
+        Self::seal_cache_marker(instances, marks, track_marks, start, [b0, b1, bw, bh], ac.node_id, sig);
     }
 
     /// Finishes a cached layer's marker at `rect`, naming its cache entry and signature, and
     /// closes the layer.
-    fn seal_cache_marker(&mut self, start: usize, rect: [f32; 4], id: NodeId, sig: u64) {
-        let marker = &mut self.instances[start];
+    fn seal_cache_marker(instances: &mut Vec<Instance>, marks: &mut Vec<u32>, track_marks: bool, start: usize, rect: [f32; 4], id: NodeId, sig: u64) {
+        let marker = &mut instances[start];
         marker.rect = rect;
         marker.params[3] = 1.0;
         marker.radii = crate::render::pack_u64_f32(id.0);
         marker.uv = crate::render::pack_u64_f32(sig);
-        self.instances.push(Instance::end_layer());
-        if self.track_marks {
-            let mark = self.marks.get(start).copied().unwrap_or(0);
-            self.marks.resize(self.instances.len(), mark);
+        instances.push(Instance::end_layer());
+        if track_marks {
+            let mark = marks.get(start).copied().unwrap_or(0);
+            marks.resize(instances.len(), mark);
         }
     }
 
-    fn evict_cache(&mut self, id: NodeId) {
+    fn evict_cache(&mut self, text: &mut TextSystem, id: NodeId) {
         self.node_caches.remove(&id);
-        self.text.atlas.resident_caches.remove(&id.0);
+        text.atlas.resident_caches.remove(&id.0);
     }
 }

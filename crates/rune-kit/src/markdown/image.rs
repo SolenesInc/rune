@@ -36,9 +36,6 @@ pub struct MissingImage<'a> {
     pub decoding: bool,
 }
 
-/// The width the broken-image glyph takes before an image's alt text.
-pub(super) const BROKEN_GLYPH: f32 = 16.0;
-
 /// Chromium's 16 point broken-image glyph, as straight-alpha RGBA.
 const BROKEN: &[u8; 1024] = include_bytes!("broken-image.rgba");
 
@@ -62,7 +59,19 @@ impl Markdown {
 
     /// Draws `f(image, frame)` in place of each image that shows its picture, so an app can
     /// open it larger on a press (`markdown.css`'s `cursor: zoom-in`, a button named by its alt
-    /// text) or key it for a flight into a viewer.
+    /// text), key it for a flight into a viewer, or attach an opt-in
+    /// [`ImageMenu`](rune::ImageMenu) (`el.image_menu(ImageMenu::new(frame.image)...)`).
+    ///
+    /// ```
+    /// # use rune::ImageMenu;
+    /// # use rune_kit::{Kit, Markdown};
+    /// # let kit = Kit::neutral(true);
+    /// let _doc = Markdown::new("![Diagram](https://example.com/diagram.svg)")
+    ///     .image_frame(|el, frame| {
+    ///         el.image_menu(ImageMenu::new(frame.image).address(frame.src))
+    ///     })
+    ///     .build(&kit);
+    /// ```
     pub fn image_frame(mut self, f: impl Fn(El, &ImageFrame<'_>) -> El + 'static) -> Self {
         self.on_image = Some(Rc::new(f));
         self
@@ -79,13 +88,9 @@ impl Markdown {
 }
 
 impl Renderer {
-    /// The decoded picture the app has for `src`, and its size in pixels.
-    pub(super) fn picture(&self, src: &str) -> Option<([u32; 2], Image)> {
-        self.images.as_ref().and_then(|f| f(src)).filter(|i| i.is_ready() && i.error().is_none()).and_then(|i| Some((i.size()?, i)))
-    }
-
     pub(super) fn image(&self, src: &str, alt: &str, title: &str) -> El {
-        let Some(([w, _], picture)) = self.picture(src) else {
+        let shown = self.images.as_ref().and_then(|f| f(src)).filter(|i| i.is_ready() && i.error().is_none()).and_then(|i| Some((i.size()?, i)));
+        let Some(([w, _], picture)) = shown else {
             let glyph = self.broken(alt);
             return match &self.missing_image {
                 Some(frame) => {

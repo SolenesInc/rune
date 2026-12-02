@@ -4,8 +4,15 @@ use super::{FileDialogError, FileDialogOptions};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-/// `x11:<hex xid>`, or empty for no parent.
-pub(super) fn parent_window(xid: u32) -> String { if xid == 0 { String::new() } else { format!("x11:{xid:x}") } }
+/// The portal's `parent_window`: the focused X11 window, else the focused Wayland window's
+/// xdg-foreign handle, else none.
+pub(super) fn parent_window(xid: u32, wayland: Option<&str>) -> String {
+    match (xid, wayland) {
+        (0, Some(handle)) if !handle.is_empty() => format!("wayland:{handle}"),
+        (0, _) => String::new(),
+        (xid, _) => format!("x11:{xid:x}"),
+    }
+}
 
 pub(super) type Filter = (String, Vec<(u32, String)>);
 /// Portal filters are glob (0) or MIME (1) patterns; Rune's filters are extensions.
@@ -42,6 +49,17 @@ pub(super) fn path_bytes(path: &Path) -> Option<Vec<u8>> {
 pub(super) fn outcome(status: u32, uris: &[String]) -> Result<Option<PathBuf>, FileDialogError> {
     match status {
         0 => uris.first().map(|uri| uri_path(uri)).transpose(),
+        1 | 2 => Ok(None),
+        n => Err(FileDialogError(format!("file dialog portal response {n}"))),
+    }
+}
+
+/// Multi-file `Response` signal: decodes every `file://` URI in `uris`, returning `Ok(None)` on
+/// cancellation or an empty choice and failing if any URI is non-local.
+pub(super) fn outcome_many(status: u32, uris: &[String]) -> Result<Option<Vec<PathBuf>>, FileDialogError> {
+    match status {
+        0 if uris.is_empty() => Ok(None),
+        0 => uris.iter().map(|uri| uri_path(uri)).collect::<Result<Vec<_>, _>>().map(Some),
         1 | 2 => Ok(None),
         n => Err(FileDialogError(format!("file dialog portal response {n}"))),
     }
@@ -95,6 +113,19 @@ mod tests {
         assert!(uri_path("https://example.com/a").is_err());
     }
     #[test]
+    fn outcome_many_decodes_all_uris_and_rejects_non_local_ones() {
+        assert_eq!(
+            outcome_many(0, &uris(&["file:///home/a/My%20Export%20%E5%BD%95.csv", "file://localhost/tmp/a%2fb"])).unwrap(),
+            Some(vec![PathBuf::from("/home/a/My Export 录.csv"), PathBuf::from("/tmp/a/b")])
+        );
+        assert_eq!(outcome_many(0, &[]).unwrap(), None);
+        assert!(outcome_many(0, &uris(&["file:///tmp/ok", "https://example.com/bad"])).is_err());
+        assert!(outcome_many(0, &uris(&["file://server/share/a"])).is_err());
+        assert_eq!(outcome_many(1, &uris(&["file:///tmp/a"])).unwrap(), None);
+        assert_eq!(outcome_many(2, &[]).unwrap(), None);
+        assert!(outcome_many(3, &[]).is_err());
+    }
+    #[test]
     fn cancelled_or_ended_dialog_is_no_choice() {
         assert_eq!(outcome(1, &uris(&["file:///tmp/a"])).unwrap(), None);
         assert_eq!(outcome(2, &[]).unwrap(), None);
@@ -115,7 +146,10 @@ mod tests {
         assert_eq!(path_bytes(Path::new("/home/a/Downloads")).as_deref(), Some(&b"/home/a/Downloads\0"[..]));
         assert_eq!(path_bytes(Path::new("")), None);
         assert_eq!(path_bytes(Path::new("/tmp/a\0b")), None);
-        assert_eq!(parent_window(0), "");
-        assert_eq!(parent_window(0x3a0000f), "x11:3a0000f");
+        assert_eq!(parent_window(0, None), "");
+        assert_eq!(parent_window(0x3a0000f, None), "x11:3a0000f");
+        assert_eq!(parent_window(0, Some("7f2d3a1e-9b")), "wayland:7f2d3a1e-9b");
+        assert_eq!(parent_window(0, Some("")), "");
+        assert_eq!(parent_window(0x3a0000f, Some("7f2d3a1e-9b")), "x11:3a0000f", "a focused X11 window stays the parent");
     }
 }

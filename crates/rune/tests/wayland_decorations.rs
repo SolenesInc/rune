@@ -4,6 +4,7 @@
 //! about 2 s after attn's window opened. This compositor holds what each surface last committed, as
 //! Weston does, and records each resize under a held buffer.
 #![cfg(target_os = "linux")]
+#![allow(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, IntoRawFd};

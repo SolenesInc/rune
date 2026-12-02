@@ -1,4 +1,5 @@
-//! Strips active content from HTML that came from another app.
+//! Strips active content from HTML that came from another app, and packs/unpacks Windows
+//! `CF_HTML` (`HTML Format`).
 //!
 //! A small tokenizer, not a parser: it keeps text and ordinary tags and drops anything that
 //! can run code or load something. Where it can't tell, it drops more, never less. What it
@@ -344,111 +345,76 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// Packs an HTML fragment into a Windows `CF_HTML` (`HTML Format`) payload whose header
+/// offsets (`StartHTML`, `EndHTML`, `StartFragment`, `EndFragment`) are UTF-8 byte offsets
+/// from the start of the payload, including the header. arboard writes Windows copies itself;
+/// this builds payloads for [`unpack_cf_html`]'s tests.
 #[cfg(test)]
-mod tests {
-    use super::sanitize_html as clean;
+pub(crate) fn pack_cf_html(fragment: &str) -> String {
+    const PREFIX: &str = "<html>\r\n<body>\r\n<!--StartFragment-->";
+    const SUFFIX: &str = "<!--EndFragment-->\r\n</body>\r\n</html>";
+    const START_HTML: usize = 105;
+    let start_frag = START_HTML + PREFIX.len();
+    let end_frag = start_frag + fragment.len();
+    let end_html = end_frag + SUFFIX.len();
+    let out = format!(
+        "Version:0.9\r\nStartHTML:{START_HTML:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n{PREFIX}{fragment}{SUFFIX}"
+    );
+    debug_assert_eq!(&out.as_bytes()[start_frag..end_frag], fragment.as_bytes());
+    debug_assert_eq!(out.len(), end_html);
+    out
+}
 
-    #[test]
-    fn formatting_survives() {
-        let html = r#"<p class="p1"><b>Bold</b> <i>it</i> <a href="https://example.com/a?b=1">link</a><br/><span style="font-weight: 700; color: #333">x</span></p>"#;
-        assert_eq!(clean(html), r#"<p class="p1"><b>Bold</b> <i>it</i> <a href="https://example.com/a?b=1">link</a><br /><span style="font-weight: 700; color: #333">x</span></p>"#);
-        assert_eq!(clean("<ul><li>1 &lt; 2 &amp; 3 > 0</li></ul>"), "<ul><li>1 &lt; 2 &amp; 3 > 0</li></ul>");
-        assert_eq!(clean("<style>p.p1 {margin: 0; font: 12px Helvetica}</style><p>a</p>"), "<style>p.p1 {margin: 0; font: 12px Helvetica}</style><p>a</p>");
-        assert_eq!(clean("a < b"), "a &lt; b");
-        assert_eq!(clean(r#"<img src="data:image/png;base64,AAAA" alt='a "q"'>"#), r#"<img src="data:image/png;base64,AAAA" alt="a &quot;q&quot;">"#);
-        assert_eq!(clean(r#"<img srcset="data:image/png;base64,AAAA 1x, https://example.com/a.png 2x">"#), r#"<img srcset="data:image/png;base64,AAAA 1x, https://example.com/a.png 2x">"#);
-    }
+/// Extracts the HTML fragment (or document) from a Windows `CF_HTML` (`HTML Format`) buffer.
+/// Tolerates `-1` offsets (`StartHTML:-1`, `StartFragment:-1`, etc.), `0000000000` offsets,
+/// trailing NUL padding, `<!--StartFragment-->` / `<!--EndFragment-->` comments, and
+/// out-of-bounds offsets from other apps.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn unpack_cf_html(raw: &[u8]) -> Option<String> {
+    let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len()).min(MAX_RICH_BYTES);
+    let raw = &raw[..len];
+    if raw.is_empty() { return None; }
+    let text = std::str::from_utf8(raw).ok()?;
 
-    #[test]
-    fn active_content_goes() {
-        let cases = [
-            ("<p>a<script>alert(1)</script>b</p>", "<p>ab</p>"),
-            ("<p>a<SCRIPT type=x>alert(1)</ScRiPt >b</p>", "<p>ab</p>"),
-            ("<script/src=x></script>ok", "ok"),
-            ("<scr\0ipt>alert(1)</scr\0ipt>ok", "ok"),
-            ("<img src=x onerror=alert(1)>", "<img src=\"x\">"),
-            ("<img src=x on\0error=alert(1)>", "<img src=\"x\">"),
-            ("<img src=x OnError = 'alert(1)' >", "<img src=\"x\">"),
-            ("<a href=\"javascript:alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\" JaVa&#x09;Script&colon;alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"jav&#97;script:alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"javascript&#0000000000000000000000000000000000058;alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"javascript&#x00000000000000000000000000000000003a;alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"javascript&unknownentity;alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"//evil.example/x\">x</a>", "<a>x</a>"),
-            ("<a href='vbscript:x'>x</a>", "<a>x</a>"),
-            ("<img src=\"data:image/svg+xml;base64,AAAA\">", "<img>"),
-            ("<img src=\"data:image/png.svg;base64,AAAA\">", "<img>"),
-            ("<a href=\"data:text/html,<script>\">x</a>", "<a>x</a>"),
-            ("<iframe srcdoc=\"<script>\"></iframe>t", "t"),
-            ("<svg><a xlink:href=\"javascript:x\"/><script>x</script></svg>t", "t"),
-            ("<math><mi href=javascript:x>x</mi></math>t", "t"),
-            ("<meta http-equiv=refresh content=\"0;url=javascript:x\"><base href=//evil><link rel=import href=x>t", "t"),
-            ("<embed src=x.swf><object data=x>fallback</object>t", "t"),
-            ("<div style=\"background:url(javascript:x)\">t</div>", "<div>t</div>"),
-            ("<div style=\"width: expression(alert(1))\">t</div>", "<div>t</div>"),
-            ("<div style=\"x: ex/**/pression(1)\">t</div>", "<div>t</div>"),
-            ("<div style=\"font-family:'/*';background:url(https://evil.example/x);/*'\">t</div>", "<div>t</div>"),
-            ("<div style=\"&commat;import 'https://evil.example/x.css'\">t</div>", "<div>t</div>"),
-            ("<div style=\"background:u\\72l(x)\">t</div>", "<div>t</div>"),
-            ("<div style=\"background:u\0rl(x)\">t</div>", "<div>t</div>"),
-            ("<style>@import 'x.css';</style>t", "t"),
-            ("<style>a{font-family:'/*'}@import 'x.css';/*'}*/</style>t", "t"),
-            ("<style>a{background:&#x75;rl(x)}</style>t", "t"),
-            ("<style>p{}</style><script>x</script>t", "<style>p{}</style>t"),
-            ("<style>p{}</style ><b>t</b>", "<style>p{}</style><b>t</b>"),
-            ("<!--<script>x</script>-->t", "t"),
-            ("<!--><script>x</script>t", "t"),
-            ("<!---><script>x</script>t", "t"),
-            ("<!-- --!><script>x</script>t", "t"),
-            ("<![CDATA[<script>x</script>]]>t", "t"),
-            ("<!--[if gte mso 9]><xml>x</xml><![endif]-->t", "t"),
-            ("<![if !supportLists]>t<![endif]>", "t"),
-            ("<!DOCTYPE html><html><body>t</body></html>", "<html><body>t</body></html>"),
-            ("<title><!--</title><script>x</script>-->t", "t"),
-            ("<textarea><div title=\"</textarea><script>x</script>\"></div></textarea>t", "<div title=\"&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\"></div>t"),
-            ("<xmp><script>x</script></xmp>t", "t"),
-            ("<plaintext><script>x</script>", ""),
-            ("<form action=https://evil.example><button formaction=javascript:y>b</button></form>", "<button>b</button>"),
-            ("<details open ontoggle=x>t</details>", "<details open>t</details>"),
-            ("<scr<script>ipt>alert(1)</script>", "<scr>ipt>alert(1)"),
-            ("<img srcset=\"a.png 1x, javascript:x 2x\">", "<img>"),
-            ("t<script>never closed", "t"),
-            ("t<img src=x", "t"),
-            ("t<a href=\"unterminated>", "t"),
-            ("a\0b", "ab"),
-        ];
-        for (dirty, want) in cases { assert_eq!(clean(dirty), want, "{dirty}"); }
-    }
-
-    #[test]
-    fn clean_is_stable() {
-        for html in [
-            "<p><b>x</b><img src=y onload=z></p>",
-            "<a href='mailto:a@b.c'>m</a>",
-            "<style>a{}</style>",
-            "<div title=\"<script>alert(1)</script>\">x</div>",
-            "<scr<script>ipt>alert(1)</script>",
-        ] {
-            let once = clean(html);
-            assert_eq!(clean(&once), once, "{html}");
+    let (mut start_html, mut end_html, mut start_frag, mut end_frag) = (None, None, None, None);
+    let mut header_end = 0;
+    let mut saw_header = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.starts_with('<') { break; }
+        let Some((key, val)) = trimmed.split_once(':') else { break };
+        saw_header = true;
+        header_end += line.len();
+        let offset = val.trim().parse::<i64>().ok().and_then(|n| usize::try_from(n).ok());
+        match key.trim() {
+            "StartHTML" => start_html = offset,
+            "EndHTML" => end_html = offset,
+            "StartFragment" => start_frag = offset,
+            "EndFragment" => end_frag = offset,
+            _ => {}
         }
     }
 
-    #[test]
-    fn stays_linear_and_panic_free_on_huge_and_nested_inputs() {
-        let start = std::time::Instant::now();
-        let many_scripts = "<script>alert(1)</script><b>ok</b>".repeat(5_000);
-        assert_eq!(clean(&many_scripts), "<b>ok</b>".repeat(5_000));
-
-        let deep = format!("{}text{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
-        assert_eq!(clean(&deep), deep);
-
-        let unclosed = "<a href=\"https://example.com\" ".repeat(5_000);
-        assert_eq!(clean(&unclosed), "");
-
-        let multibyte = "café 🦀 <b title=\"🎉\">bold</b>".repeat(2_000);
-        assert!(clean(&multibyte).contains("🦀"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(2), "sanitizer took {:?}", start.elapsed());
+    let slice = |s: usize, e: usize| {
+        (s >= header_end && s <= e && e <= text.len() && text.is_char_boundary(s) && text.is_char_boundary(e)).then(|| &text[s..e])
+    };
+    if let (Some(s), Some(e)) = (start_frag, end_frag) && let Some(frag) = slice(s, e) && !frag.is_empty() {
+        return Some(frag.to_owned());
     }
+    const START_MARK: &str = "<!--StartFragment-->";
+    const END_MARK: &str = "<!--EndFragment-->";
+    if let Some(s) = text.find(START_MARK).map(|i| i + START_MARK.len())
+        && let Some(e) = text[s..].find(END_MARK).map(|i| s + i)
+    {
+        return Some(text[s..e].to_owned());
+    }
+    if let (Some(s), Some(e)) = (start_html, end_html) && let Some(doc) = slice(s, e) && !doc.is_empty() {
+        return Some(doc.to_owned());
+    }
+    let body = if saw_header { &text[header_end..] } else { text }.trim();
+    (!body.is_empty()).then(|| body.to_owned())
 }
+
+#[cfg(test)]
+#[path = "html_tests.rs"]
+mod tests;

@@ -7,7 +7,6 @@
 //!   on a 25-card text-heavy canvas, plus a settled rest frame at an off-bucket scale (1.13).
 //! - `font_sweep_10s`: 10 s (1,200 frames at 120 Hz) continuous authored font-size sweep forcing
 //!   repeated glyph-atlas page recycling, verifying zero dropped glyphs after sweep.
-use std::time::Instant;
 
 use rune::render::{Gpu, KIND_GLYPH, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::text::TextSystem;
@@ -128,8 +127,7 @@ fn run_case(gpu: &Gpu, out: &Offscreen, case: &str) {
             break;
         }
     }
-    let core = &mut *rt;
-    renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (out.width, out.height));
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (out.width, out.height));
     {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &out.view, rt.clear_color());
@@ -150,16 +148,15 @@ fn run_case(gpu: &Gpu, out: &Offscreen, case: &str) {
             let k = 0.25 * 16.0f32.powf(u);
             zoom.set(k);
         } else {
-            rt.state_mut().font_scale = 0.6 + u * 1.4;
+            rt.state.font_scale = 0.6 + u * 1.4;
             rt.invalidate();
         }
-        let t0 = Instant::now();
+        let t0 = rune::time::now();
         rt.frame(1.0 / 120.0);
         let b_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-        let e0 = Instant::now();
-        let core = &mut *rt;
-        renderer.prepare(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (out.width, out.height));
+        let e0 = rune::time::now();
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (out.width, out.height));
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &out.view, rt.clear_color());
         renderer.submit(&gpu.queue, enc);
@@ -188,7 +185,7 @@ fn run_case(gpu: &Gpu, out: &Offscreen, case: &str) {
             "settled live_scale must re-rasterize crisp 1:1 glyphs"
         );
     } else {
-        rt.state_mut().font_scale = 1.0;
+        rt.state.font_scale = 1.0;
         rt.invalidate();
         rt.frame(1.0 / 120.0);
         let glyphs = rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH).count();

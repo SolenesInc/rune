@@ -10,7 +10,7 @@ use super::*;
 
 /// The end edge's strip and the bottom's, in points, as `taken` says: the vertical overflow's
 /// and the sideways one's.
-pub(super) fn room_sides(room: f32, taken: [bool; 2]) -> [f32; 2] {
+pub(in crate::runtime) fn room_sides(room: f32, taken: [bool; 2]) -> [f32; 2] {
     taken.map(|t| if t { room } else { 0.0 })
 }
 
@@ -88,9 +88,7 @@ impl Measurement<'_> {
                 style,
                 std::iter::successors(nodes[i].parent, |&p| nodes[p].parent).map(|p| nodes[p].taffy),
             );
-            if let Some(c) = nodes[i].cold.get_mut_if_some() {
-                c.room_taken = taken;
-            }
+            nodes[i].cold_mut().room_taken = taken;
             changed = true;
         }
         changed

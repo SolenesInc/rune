@@ -1,15 +1,12 @@
 //! A counting global allocator: live and peak heap bytes, the largest single request, and the
 //! bytes held in big blocks, plus net bytes per thread tag. A few relaxed atomics per call.
 //!
-//! ```ignore
+//! ```
 //! #[cfg(debug_assertions)]
 //! #[global_allocator]
 //! static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
+//! # fn main() {}
 //! ```
-//!
-//! A binary that counts only on some runs installs it [`Counting::dormant`] and calls
-//! [`Counting::start`] on the runs that read the counters; until then each call is one relaxed
-//! load on the way to the inner allocator.
 //!
 //! Tags attribute heap to threads: `procwatch::alloc::tag_thread("audio")` at a thread's start
 //! counts what that thread allocates minus what it frees. A producer whose buffer is freed
@@ -18,6 +15,13 @@
 //! [`thread_allocations`] counts this thread's allocations, so a test can assert a hot path
 //! allocates nothing while other tests run in parallel. [`thread_allocated_bytes`] counts the
 //! bytes they asked for, for a per-frame allocation figure.
+//!
+//! A binary that counts only on some runs installs it [`Counting::dormant`] and calls
+//! [`Counting::start`] on the runs that read the counters; until then each call is one relaxed
+//! load on the way to the inner allocator.
+
+#[cfg(feature = "alloc-sites")]
+pub mod sites;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -46,8 +50,8 @@ thread_local! {
 
 fn counted(size: usize) {
     ALLOCS.fetch_add(1, Relaxed);
-    let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
-    let _ = THREAD_BYTES.try_with(|c| c.set(c.get().wrapping_add(size as u64)));
+    THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1)).ok();
+    THREAD_BYTES.try_with(|c| c.set(c.get().wrapping_add(size as u64))).ok();
 }
 
 /// Allocations (and reallocations) made on this thread so far; 0 unless [`Counting`] is the
@@ -137,34 +141,46 @@ fn shrank(size: usize) {
 }
 
 // SAFETY: every call goes straight to `inner`; the counters never touch the heap.
+#[allow(unsafe_code)]
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if !self.counts() {
+            // SAFETY: forwards the caller's `GlobalAlloc::alloc` contract and valid `layout` to `inner`.
             return unsafe { self.inner.alloc(layout) };
         }
         installed();
+        // SAFETY: forwards the caller's `GlobalAlloc::alloc` contract and valid `layout` to `inner`.
         let p = unsafe { self.inner.alloc(layout) };
         if !p.is_null() {
             counted(layout.size());
             grew(layout.size());
+            #[cfg(feature = "alloc-sites")]
+            sites::allocated(p, layout.size());
         }
         p
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if !self.counts() {
+            // SAFETY: forwards the caller's `GlobalAlloc::alloc_zeroed` contract and valid `layout` to `inner`.
             return unsafe { self.inner.alloc_zeroed(layout) };
         }
         installed();
+        // SAFETY: forwards the caller's `GlobalAlloc::alloc_zeroed` contract and valid `layout` to `inner`.
         let p = unsafe { self.inner.alloc_zeroed(layout) };
         if !p.is_null() {
             counted(layout.size());
             grew(layout.size());
+            #[cfg(feature = "alloc-sites")]
+            sites::allocated(p, layout.size());
         }
         p
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(feature = "alloc-sites")]
+        sites::freed(ptr);
+        // SAFETY: caller guarantees `ptr` was allocated by `inner` with `layout` and is no longer used.
         unsafe { self.inner.dealloc(ptr, layout) };
         if self.counts() {
             shrank(layout.size());
@@ -172,17 +188,23 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(feature = "alloc-sites")]
+        sites::freed(ptr);
+        // SAFETY: caller guarantees `ptr` was allocated by `inner` with `layout` and `new_size` meets `GlobalAlloc::realloc`.
         let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
         if !p.is_null() && self.counts() {
             counted(new_size);
             shrank(layout.size());
             grew(new_size);
+            #[cfg(feature = "alloc-sites")]
+            sites::allocated(p, new_size);
         }
         p
     }
 }
 
 /// Counts this thread's heap under `name` from now on (net bytes: allocated minus freed here).
+#[allow(unsafe_code)]
 pub fn tag_thread(name: &'static str) {
     let index = (1..TAGS)
         .find(|&i| {
@@ -197,6 +219,7 @@ pub fn tag_thread(name: &'static str) {
                 Err(other) => {
                     // SAFETY: `fresh` was never shared.
                     drop(unsafe { Box::from_raw(fresh) });
+                    // SAFETY: `other` was loaded with Acquire from `TAG_NAMES[i]`, which only stores leaked `&'static str` boxes.
                     unsafe { *other == name }
                 }
             }
@@ -219,6 +242,7 @@ pub struct Heap {
 }
 
 /// The counters, or `None` when [`Counting`] isn't the global allocator.
+#[allow(unsafe_code)]
 pub fn heap() -> Option<Heap> {
     if INSTALLED.load(Relaxed) == 0 {
         return None;

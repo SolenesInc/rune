@@ -1,15 +1,14 @@
 //! Drives every short sequence of titlebar presses through the runtime and checks the press
-//! state and the request handed to the shell against a literal transcription of the code
-//! before `TitlebarPress` replaced it: `action: Option<TitlebarAction>` and a `PressRun` for
-//! the pair.
+//! state, the request handed to the shell and the window menu against a literal transcription of
+//! the code before `TitlebarPress` replaced it: `action: Option<TitlebarAction>`, a `PressRun`
+//! for the pair, `secondary_on_region: bool` and `window_menu`.
 //!
 //! The reference sees only the letters. It keeps its own run of presses (with `PressRun`'s count,
-//! as it was), its own band and its own request slot, and the runtime's answers are compared
-//! with it after every letter.
+//! as it was), its own band, its own secondary flag and its own request slot, and the runtime's
+//! answers are compared with it after every letter, on both a custom titlebar that draws caption
+//! buttons and one that draws none.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
+use super::walk_support::{self, Prefixes, Walker};
 use super::*;
 
 /// Sequences of up to this many letters.
@@ -27,7 +26,7 @@ const REGION: (f32, f32) = (100.0, 50.0);
 const REGION_FAR: (f32, f32) = (140.0, 50.0);
 /// A press on the button inside the region.
 const BUTTON: (f32, f32) = (20.0, 50.0);
-/// A press on nothing, in the native band.
+/// A press on nothing, in the native band and clear of the caption buttons.
 const EMPTY_BAND: (f32, f32) = (20.0, 10.0);
 /// A press on nothing, below the band.
 const EMPTY_BELOW: (f32, f32) = (100.0, 160.0);
@@ -39,16 +38,20 @@ enum Letter {
     Button,
     EmptyBand,
     EmptyBelow,
-    SecDown,
-    SecUp,
+    SecDownRegion,
+    SecDownButton,
+    SecUpRegion,
+    SecUpButton,
     Clear,
     Tick,
     TakeAction,
+    TakeMenu,
 }
 
-const ALPHABET: [Letter; 10] = [
+const ALPHABET: [Letter; 13] = [
     Letter::Region, Letter::RegionFar, Letter::Button, Letter::EmptyBand, Letter::EmptyBelow,
-    Letter::SecDown, Letter::SecUp, Letter::Clear, Letter::Tick, Letter::TakeAction,
+    Letter::SecDownRegion, Letter::SecDownButton, Letter::SecUpRegion, Letter::SecUpButton,
+    Letter::Clear, Letter::Tick, Letter::TakeAction, Letter::TakeMenu,
 ];
 
 /// Whether a press at `point` is this press's second: `press_run::follows`, transcribed.
@@ -69,11 +72,13 @@ struct Dev {
     action: Option<TitlebarAction>,
     run: Option<Run>,
     native_band: f32,
+    secondary_on_region: bool,
+    window_menu: Option<WindowMenu>,
 }
 
 impl Dev {
     fn new(native_band: f32) -> Self {
-        Self { action: None, run: None, native_band }
+        Self { action: None, run: None, native_band, secondary_on_region: false, window_menu: None }
     }
 
     fn press_region(&mut self, now: f64, x: f32, y: f32, interval: f64) {
@@ -88,6 +93,8 @@ impl Dev {
 
     fn clear(&mut self) {
         self.run = None;
+        // differs from dev: a replaced stage no longer owns a secondary press either.
+        self.secondary_on_region = false;
     }
 
     /// `PressRun::press("", ..) >= 2`, after which the next press starts a new pair.
@@ -107,19 +114,32 @@ impl Dev {
         count >= 2
     }
 
+    fn secondary_down(&mut self, region: bool) {
+        self.secondary_on_region = region;
+    }
+
+    fn secondary_up(&mut self, region: bool) {
+        if std::mem::take(&mut self.secondary_on_region) && region { self.window_menu = Some(WindowMenu::Pointer); }
+    }
+
     fn take_action(&mut self) -> Option<TitlebarAction> { self.action.take() }
 
-    /// The press the next one would pair with.
-    fn state(&self) -> Option<(f64, (f32, f32))> {
-        self.run.as_ref().map(|run| (run.at, run.point))
+    fn take_menu(&mut self) -> Option<WindowMenu> { self.window_menu.take() }
+
+    /// The press the next one would pair with, and a secondary press that still owes its release.
+    #[allow(clippy::type_complexity)]
+    fn state(&self) -> (Option<(f64, (f32, f32))>, bool) {
+        (self.run.as_ref().map(|run| (run.at, run.point)), self.secondary_on_region)
     }
 }
 
-/// The same fact, read out of the branch's press.
-fn state_of(press: titlebar::TitlebarPress) -> Option<(f64, (f32, f32))> {
+/// The same two facts, read out of the branch's press.
+#[allow(clippy::type_complexity)]
+fn state_of(press: titlebar::TitlebarPress) -> (Option<(f64, (f32, f32))>, bool) {
     match press {
-        titlebar::TitlebarPress::Rest => None,
-        titlebar::TitlebarPress::Armed(pair) => Some((pair.at, pair.point)),
+        titlebar::TitlebarPress::Rest | titlebar::TitlebarPress::Toggling | titlebar::TitlebarPress::Settled { .. } => (None, false),
+        titlebar::TitlebarPress::Holding(pair) | titlebar::TitlebarPress::Armed(pair) => (Some((pair.at, pair.point)), false),
+        titlebar::TitlebarPress::SecondaryOnRegion(pair) => (pair.map(|pair| (pair.at, pair.point)), true),
     }
 }
 
@@ -129,13 +149,16 @@ struct Walk {
     dev: Dev,
     /// The virtual clock both sides read, as the host's would tick on.
     now: f64,
+    /// Whether the custom titlebar draws caption buttons, which the secondary press needs.
+    caption: bool,
 }
 
 impl Walk {
-    fn new() -> Self {
+    fn new(caption: bool) -> Self {
         fn view(_: &(), _: &mut Cx<()>) -> El {
             col().size(200.0, 200.0)
-                // The band the system drags.
+                // The band the system drags, and room for the caption buttons a custom titlebar
+                // draws over the top right.
                 .child(el().key("top").size(200.0, 32.0))
                 .child(crate::el::row().key("titlebar").size(200.0, 40.0).window_drag()
                     .child(el().key("button").size(40.0, 40.0).on_press(|_: &mut ()| {})))
@@ -144,19 +167,28 @@ impl Walk {
         let mut rt = Runtime::new((), view, (200.0, 200.0), Env::new(true, 1.0));
         rt.double_click_interval = INTERVAL;
         rt.set_native_titlebar_band(BAND);
+        rt.host.titlebar.defer_drag_override = Some(false);
+        if caption { rt.set_caption(Some(crate::titlebar::Caption::new(BAND))); }
         rt.frame(0.0);
-        Self { rt, dev: Dev::new(BAND), now: 0.0 }
+        Self { rt, dev: Dev::new(BAND), now: 0.0, caption }
     }
 
     /// Whatever the last sequence left goes, without stepping: the next starts at `Rest`.
     fn reset(&mut self) {
         self.rt.cancel_pointer();
-        self.rt.titlebar.press = titlebar::TitlebarPress::Rest;
-        self.rt.titlebar.action = None;
-        self.rt.queue.retain(|_| false);
+        self.rt.host.titlebar.press = titlebar::TitlebarPress::Rest;
+        self.rt.host.titlebar.action = None;
+        self.rt.take_window_menu();
+        self.rt.frame.queue.retain(|_| false);
         self.rt.clock = 0.0;
         self.dev = Dev::new(BAND);
         self.now = 0.0;
+    }
+
+    /// Whether a secondary press at `point` lands on the bare region: a custom titlebar that
+    /// draws caption buttons, and a point inside its drag row clear of the button.
+    fn on_region(&self, point: (f32, f32)) -> bool {
+        self.caption && (point == REGION || point == REGION_FAR)
     }
 
     /// A primary press and release at `point`; `ask` is what the reference's press asked for,
@@ -177,10 +209,20 @@ impl Walk {
             Letter::Button => self.press(BUTTON, |_| {}),
             Letter::EmptyBand => self.press(EMPTY_BAND, |dev| dev.press_empty(now, EMPTY_BAND.0, EMPTY_BAND.1, INTERVAL)),
             Letter::EmptyBelow => self.press(EMPTY_BELOW, |dev| dev.press_empty(now, EMPTY_BELOW.0, EMPTY_BELOW.1, INTERVAL)),
-            Letter::SecDown => self.rt.secondary_down(REGION.0, REGION.1),
-            Letter::SecUp => self.rt.secondary_up(REGION.0, REGION.1),
+            Letter::SecDownRegion | Letter::SecDownButton => {
+                let point = if matches!(letter, Letter::SecDownRegion) { REGION } else { BUTTON };
+                self.rt.secondary_down(point.0, point.1);
+                let region = self.on_region(point);
+                self.dev.secondary_down(region);
+            }
+            Letter::SecUpRegion | Letter::SecUpButton => {
+                let point = if matches!(letter, Letter::SecUpRegion) { REGION } else { BUTTON };
+                self.rt.secondary_up(point.0, point.1);
+                let region = self.on_region(point);
+                self.dev.secondary_up(region);
+            }
             Letter::Clear => {
-                self.rt.titlebar.clear();
+                self.rt.host.titlebar.clear();
                 self.dev.clear();
             }
             Letter::Tick => {
@@ -191,16 +233,20 @@ impl Walk {
                 let (ours, reference) = (self.rt.take_titlebar_action(), self.dev.take_action());
                 if ours != reference { return Err(format!("take action {ours:?}, dev {reference:?}")); }
             }
+            Letter::TakeMenu => {
+                let (ours, reference) = (self.rt.take_window_menu(), self.dev.take_menu());
+                if ours != reference { return Err(format!("take menu {ours:?}, dev {reference:?}")); }
+            }
         }
         self.compare(letter)
     }
 
     fn compare(&self, letter: Letter) -> Result<(), String> {
-        if self.rt.titlebar.action != self.dev.action {
-            return Err(format!("after {letter:?}: action {:?}, dev {:?}, press {:?}", self.rt.titlebar.action,
-                self.dev.action, self.rt.titlebar.press));
+        if self.rt.host.titlebar.action != self.dev.action {
+            return Err(format!("after {letter:?}: action {:?}, dev {:?}, press {:?}", self.rt.host.titlebar.action,
+                self.dev.action, self.rt.host.titlebar.press));
         }
-        let (ours, reference) = (state_of(self.rt.titlebar.press), self.dev.state());
+        let (ours, reference) = (state_of(self.rt.host.titlebar.press), self.dev.state());
         if ours != reference { return Err(format!("after {letter:?}: press {ours:?}, dev {reference:?}")); }
         Ok(())
     }
@@ -208,62 +254,67 @@ impl Walk {
 
 #[test]
 fn focus_loss_cancels_titlebar_press() {
-    let mut rt = Walk::new().rt;
+    let mut rt = Walk::new(true).rt;
     let (x, y) = REGION;
     rt.pointer_down(x, y);
+    rt.secondary_down(x, y);
     rt.window_focus(false);
     rt.window_focus(true);
     assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag));
+    rt.secondary_up(x, y);
+    assert_eq!(rt.take_window_menu(), None);
     rt.pointer_down(x, y);
     assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag));
     rt.pointer_down(x, y);
     assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick));
 }
 
-/// Plays every sequence that starts with `sequence`, recording the first one that differs.
-fn visit(walk: &mut Walk, sequence: &mut Vec<Letter>, ran: &mut usize, failure: &mut Option<String>) {
-    if failure.is_some() { return; }
-    *ran += 1;
-    walk.reset();
-    for &letter in sequence.iter() {
-        if let Err(why) = walk.play(letter) {
-            *failure = Some(format!("{sequence:?}: {why}"));
-            return;
-        }
+#[test]
+fn focus_loss_cancels_deferred_titlebar_press() {
+    let mut rt = Walk::new(true).rt;
+    rt.host.titlebar.defer_drag_override = Some(true);
+    let (x, y) = REGION;
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), None);
+    rt.window_focus(false);
+    rt.window_focus(true);
+    rt.pointer_move(x + 20.0, y);
+    assert_eq!(rt.take_titlebar_action(), None, "focus loss cancels deferred hold");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_eq!(rt.take_titlebar_action(), None);
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick));
+}
+
+/// A worker's two windows, one without caption buttons and one with them; a sequence's seed
+/// picks which it plays on. `reset` checks nothing about what the last sequence left, so the
+/// full-length sequences check every shorter one on the way.
+struct Walks {
+    walks: [Walk; 2],
+    on: usize,
+}
+
+/// Whether the custom titlebar draws caption buttons.
+#[derive(Clone, Copy, Debug)]
+struct Caption(bool);
+
+impl Walker for Walks {
+    type Seed = Caption;
+    type Letter = Letter;
+
+    fn start(&mut self, Caption(caption): Caption) -> Result<(), String> {
+        self.on = usize::from(caption);
+        self.walks[self.on].reset();
+        Ok(())
     }
-    if sequence.len() == LENGTH { return; }
-    for letter in ALPHABET {
-        sequence.push(letter);
-        visit(walk, sequence, ran, failure);
-        sequence.pop();
-    }
+
+    fn step(&mut self, letter: Letter) -> Result<(), String> { self.walks[self.on].play(letter) }
 }
 
 #[test]
 fn every_short_sequence_of_titlebar_presses_leaves_what_dev_left() {
-    let jobs = ALPHABET;
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut walk = Walk::new();
-                let (mut ran, mut failure) = (0, None);
-                while let Some(&letter) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    visit(&mut walk, &mut vec![letter], &mut ran, &mut failure);
-                }
-                results.lock().unwrap().push((ran, failure));
-            });
-        }
-    });
-    let mut total = 0;
-    let mut failures = Vec::new();
-    for (ran, failure) in results.into_inner().unwrap() {
-        total += ran;
-        failures.extend(failure);
-    }
-    println!("{total} sequences up to length {LENGTH}");
-    assert!(failures.is_empty(), "sequences differ from dev: {failures:#?}");
+    let new = || Walks { walks: [Walk::new(false), Walk::new(true)], on: 0 };
+    let total = walk_support::walk_all(new, &[Caption(false), Caption(true)], &ALPHABET, LENGTH, Prefixes::Covered);
     assert!(total > 100_000, "only {total} sequences ran");
 }
