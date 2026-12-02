@@ -139,9 +139,10 @@ only there. Remove a row, and its change, once upstream makes it unneeded.
 | The wake gate's stress test drains its trailing wakes once every producer has finished. It drained them as soon as it had all the items, so a producer could still set the pending flag and post its wake between that drain and the consumer's end, and the test failed at its last check: 9 of 4,000 runs on oma under load (4 at this fork's head, 5 at upstream's dev), and once on CI; 0 of 4,000 after (`rune/src/window/wake_tests.rs`) | The test is Rune's; its assertions are unchanged | `window::wake::tests::concurrent_producer_consumer_stress_loses_zero_wakes` |
 | A pick in a frame whose tree is newer than its last paint answers for what the window showed: `Runtime::element_at`, `elements_at` and `contains`, their `_with` and `_in` forms, and `Tx::element_at` and its siblings read each painted element's box, clip and opacity at its index in that paint, and name it, scope it and read its data by the same element in the new tree, leaving out one the new tree no longer has. Upstream's `56e0306df` commits a poll's tree before the handler of a press in the same frame runs, without painting it, and the picks read the paint's arrays at the new tree's indices, so rows a poll added above the target moved the answer onto another element or none (`runtime/pick/fork.rs`, `runtime/pick.rs`, `runtime/input/hit.rs`). attn's tile header drag picks the header the press landed on when a daemon update arrives in the press's frame | Which tree a pick indexes and which paint it reads are inside Rune's frame; the handler sees only the wrong answer | `runtime::tests::pick_after_poll::a_press_s_pick_in_a_frame_a_poll_changed_answers_for_what_the_window_showed` |
 
-Four commits made before this file record themselves by hash: `94fb9287d`,
-`151c66df6` and `b69f3649d` carry the first three rows, and `52b61dfd1` reads a
-painted glyph's kind from `rune::render::KIND_GLYPH` in two kit tests.
+Five commits record themselves by hash: `94fb9287d`, `151c66df6` and
+`b69f3649d` carry the first three rows, `52b61dfd1` reads a painted glyph's kind
+from `rune::render::KIND_GLYPH` in two kit tests, and `8599a9dfc` installs a CJK
+font on the fork tests' Linux runner, which a markdown wrap test needs.
 
 ## Not carried over
 
