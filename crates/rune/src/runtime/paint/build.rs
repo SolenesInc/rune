@@ -4,6 +4,7 @@ use super::*;
 mod layers;
 pub(in crate::runtime) mod pose;
 mod primitives;
+pub(in crate::runtime) mod subtree;
 
 impl RuntimeCore {
     pub(in crate::runtime) fn build(&mut self) -> bool {
@@ -14,6 +15,7 @@ impl RuntimeCore {
         self.instances.clear();
         // Quads a text hasn't drawn with for a while go, with the layouts they hold.
         self.paint.text_quads.begin_frame();
+        self.paint.gradient_glyphs.begin_frame();
         let mut pinned_pages = 0u32;
         for f in self.motion.flights() {
             for q in &f.glyphs {
@@ -37,13 +39,15 @@ impl RuntimeCore {
         self.motion.reset_loops_active();
         self.paint.scale_frame = None;
         self.paint.videos_active = false;
+        self.paint.shader_clocks_active = false;
+        self.paint.element_shaders.clear();
         self.paint.has_compositor_markers = false;
         self.paint.animated_icons = false;
         self.paint.animated_icons_shown = false;
         self.paint.node_animated_icon = false;
         self.paint.caret_blink_seen = false;
         self.paint.icon_anim_wake = None;
-        if self.host.window_focused == Some(true) && self.frame.live.visible() && !self.reduced_motion && self.time_scale > 0.0 {
+        if self.caret_blink_eligible() {
             self.edit.caret_blink.tick_if_due(self.clock, self.host.system_caret_blink);
         }
         let now = crate::time::now();
@@ -59,6 +63,8 @@ impl RuntimeCore {
         self.paint.inh_cold.clear();
         self.paint.turn_scratch.clear();
         self.paint.unturned_drawn.clear();
+        self.paint.self_origin_delta.clear();
+        self.paint.offset_snap_now.clear();
         self.paint.inh_scratch.resize(n_nodes, Inh::default());
         self.paint.drawn.clear();
         self.paint.drawn.resize(n_nodes, [0.0; 4]);
@@ -215,7 +221,7 @@ impl RuntimeCore {
             }
             if raised {
                 let mut pc = pcold_buf.unwrap_or_else(|| *self.paint.inh_cold_of(&pinh));
-                self.reopen_raised_layers(node_parent, &mut pinh, &mut pc, &mut layers, s);
+                self.reopen_raised_layers(node_parent, None, &mut pinh, &mut pc, &mut layers, s);
                 pcold_buf = Some(pc);
             }
             let flight_dest = if is_flight {
@@ -290,11 +296,9 @@ impl RuntimeCore {
             } else {
                 [0.0; 2]
             };
-            let sequence = track
-                .filter(|_| matches!(n.looping.as_ref().map(|l| l.kind), Some(rune_motion::LoopKind::Sequence(_))));
+            let loop_scale = track.and_then(|l| l.scale(lnow, self.reduced_motion));
             let static_k = if n.scale_track { self.scene.get(n.id, P_SCALE).unwrap_or(n.static_scale) } else { n.static_scale };
-            let own_sc_rest = p.transform.scale.x * press_k
-                * sequence.and_then(|l| l.pose(lnow, self.reduced_motion)).map_or(1.0, |p| p.scale);
+            let own_sc_rest = p.transform.scale.x * press_k * loop_scale.unwrap_or(1.0);
             let own_sc = own_sc_rest * static_k;
             // An `El::scale` or `El::live_scale` an app drives from a slider, wheel or pinch
             // counts as moving until it holds still, then rasterizes crisp at its resting scale.
@@ -318,7 +322,7 @@ impl RuntimeCore {
             } else { false };
             let own_scale_anim = (has_press_scale && store.is_animating(n.id, P_PRESS_SCALE))
                 || p_scale_anim
-                || sequence.is_some_and(|l| !self.reduced_motion && l.active(lnow));
+                || (loop_scale.is_some() && track.is_some_and(|l| !self.reduced_motion && l.active(lnow)));
             let presence_anim = store.is_animating(n.id, prop::PRESENCE);
             let scale_animating = store.is_animating(n.id, prop::SCALE) || presence_anim || own_scale_anim;
             let presence_scales = presence_anim
@@ -373,8 +377,21 @@ impl RuntimeCore {
             // A pressed element still hits at its resting size, so a press near its edge stays inside.
             let press_anchor = centre_to;
             let blur = pcold.blur + p.blur * sc;
-            // An effect slot's bleed can reach into view from a rect outside it.
-            let filter_margin = blur * s * 3.0 + n.vis.effect.map_or(0.0, |e| e.bleed * sc * s);
+            // An effect slot's, text stroke/shadow's or outer box-shadow's bleed can reach into view.
+            let text_bleed = n.text.as_deref().map_or(0.0, TextSpec::effect_bleed_pt);
+            let shadow_margin = if n.vis.shadows.is_empty() {
+                0.0
+            } else {
+                n.vis.shadows.iter().enumerate().fold(0.0f32, |acc, (k, sh)| {
+                    if sh.inset {
+                        acc
+                    } else {
+                        let at = self.shadow_at(n.id, k, sh);
+                        acc.max((at.x.abs() + at.y.abs() + at.spread.max(0.0) + at.blur * 1.5) * sc * s)
+                    }
+                })
+            };
+            let filter_margin = blur * s * 3.0 + shadow_margin + (n.vis.effect.map_or(0.0, |e| e.bleed) + text_bleed) * sc * s;
 
             let mut raw_edges = p.rect.edges();
             raw_edges[0] += pinh.dx;
@@ -416,9 +433,6 @@ impl RuntimeCore {
                 pose::flight_cover(self.motion.launches(), node_id, n, rect_pt, sc)
             } else { None };
             let r_exact = if snap_disabled { rect_pt.map(|v| v * s) } else { rect_pt.map(snap_px) };
-            // A node the visibility test below culls paints nothing, and any clip it hands down is
-            // off screen too, so it keeps its exact edges.
-            let rigid = [pinh.rigid[0] * s, pinh.rigid[1] * s + pcold.snap_phase];
             let can_snap = !snap_disabled && p.transform.rotate == 0.0
                 && !(paint_state::PaintState::slide_glides(&self.tree.nodes, &self.motion, self.reduced_motion, i)
                     && !paint_state::PaintState::slide_pair(&self.tree.nodes, &self.motion, i));
@@ -430,27 +444,145 @@ impl RuntimeCore {
             let unscaled = (sc - 1.0).abs() <= 1e-5 && anchor == anchor_to;
             let animating = p.flags & (rune_motion::flags::ANIMATED | rune_motion::flags::ANCESTOR_ANIMATED) != 0;
             let opens_snap_layer = (own_sc - 1.0).abs() > 1e-5 || (n.above.is_some() && !unscaled);
-            let snap_layer = if can_snap && opens_snap_layer {
-                self.paint.pixel_snap.layer(n.id, (r_exact, raw_edges.map(snap_px)), rigid, pinh.in_cache() || n.vis_flags.cache())
-            } else {
-                pcold.snap_layer
-            };
             let steps = pinh.snap_steps() || n.vis.cold.get().is_some_and(|c| c.motion_snaps);
             let rest = if snaps && animating && !steps { self.scene.rest(n.id) } else { None };
             let press_gliding = snaps && !steps && press_off_by != [0.0; 2];
             let gliding = snaps && (rest.is_some() || press_gliding || !unscaled);
+            let mut self_origin_state = if n.above.is_some() || is_flight || self.paint.self_origin_delta.is_empty() {
+                ([0.0; 2], [0.0; 2])
+            } else {
+                node_parent.map_or(([0.0; 2], [0.0; 2]), |p| self.paint.self_origin_delta[p])
+            };
+            let mut off_d_rest = if snap_disabled || !can_snap || is_flight || n.above.is_some() {
+                [0.0; 2]
+            } else {
+                pcold.snap_offset
+            };
+            let mut off_d_now = if snap_disabled || !can_snap || is_flight || n.above.is_some() {
+                [0.0; 2]
+            } else if self.paint.offset_snap_now.is_empty() {
+                off_d_rest
+            } else {
+                node_parent.and_then(|p| self.paint.offset_snap_now[p]).unwrap_or(off_d_rest)
+            };
+            let mut parent_off_shift = [off_d_now[0] - off_d_rest[0], off_d_now[1] - off_d_rest[1]];
+            let mut own_offset_snapped = false;
+            let mut self_contained = false;
+            if can_snap
+                && !is_flight
+                && n.above.is_none()
+                && pcold.snap_layer == 0
+                && (pinh.scale - 1.0).abs() <= 1e-5
+                && pcold.anchor == pcold.anchor_to
+                && n.vis.cold.get().and_then(|c| c.paint_contain) == Some(crate::el::PaintContain::SelfOrigin)
+            {
+                let own_rest = rest.or_else(|| (animating && !steps).then(|| self.scene.rest(n.id)).flatten());
+                let press_by = if steps { [0.0; 2] } else { press_off_by };
+                let (ox, oy) = match own_rest {
+                    Some(rt) => (rt.x + pinh.dx - press_by[0], rt.y + pinh.dy - press_by[1]),
+                    None => (raw_edges[0] - press_by[0], raw_edges[1] - press_by[1]),
+                };
+                if ox.is_finite() && oy.is_finite() {
+                    let rest_o = [grid(ox, s), grid(oy, s)];
+                    let live_o = [grid(raw_edges[0], s), grid(raw_edges[1], s)];
+                    pcold.contain_self(&mut pinh.rigid, rest_o);
+                    self_origin_state = (rest_o, [live_o[0] - rest_o[0], live_o[1] - rest_o[1]]);
+                    off_d_rest = [0.0; 2];
+                    off_d_now = [0.0; 2];
+                    parent_off_shift = [0.0; 2];
+                    own_offset_snapped = true;
+                    self_contained = true;
+                }
+            }
+            if !self_contained
+                && can_snap
+                && !is_flight
+                && unscaled
+                && pcold.snap_layer == 0
+                && (pinh.scale - 1.0).abs() <= 1e-5
+                && pcold.anchor == pcold.anchor_to
+                && n.looping.is_none()
+                && let Some(off_now) = self.scene.get(n.id, prop::OFFSET)
+            {
+                let off_anim = self.scene.store().is_animating(n.id, prop::OFFSET);
+                let off_target = if off_anim {
+                    self.scene.store().target(n.id, prop::OFFSET).unwrap_or(off_now)
+                } else {
+                    off_now
+                };
+                let d_now = [pixel_snap::offset_delta_px(off_now.x, s), pixel_snap::offset_delta_px(off_now.y, s)];
+                let d_rest = if n.above.is_some() && off_anim {
+                    d_now
+                } else {
+                    [pixel_snap::offset_delta_px(off_target.x, s), pixel_snap::offset_delta_px(off_target.y, s)]
+                };
+                off_d_rest[0] += d_rest[0];
+                off_d_rest[1] += d_rest[1];
+                off_d_now[0] += d_now[0];
+                off_d_now[1] += d_now[1];
+                own_offset_snapped = true;
+            }
+            if self_origin_state != ([0.0; 2], [0.0; 2]) && cover.is_none() {
+                if self.paint.self_origin_delta.is_empty() {
+                    self.paint.self_origin_delta.resize(n_nodes, ([0.0; 2], [0.0; 2]));
+                }
+                self.paint.self_origin_delta[i] = self_origin_state;
+            }
+            if off_d_now != off_d_rest && cover.is_none() {
+                if self.paint.offset_snap_now.is_empty() {
+                    self.paint.offset_snap_now.resize(n_nodes, None);
+                }
+                self.paint.offset_snap_now[i] = Some(off_d_now);
+            }
+            let r_paint_exact = if off_d_rest == [0.0; 2] || snap_disabled {
+                r_exact
+            } else if unscaled && !is_flight && let Some(exact) = self.scene.exact_rect(n.id) {
+                let mut edges = exact.edges();
+                edges[0] += pinh.dx;
+                edges[2] += pinh.dx;
+                edges[1] += pinh.dy;
+                edges[3] += pinh.dy;
+                if self.paint.row_h[i] >= 0.0 {
+                    edges[3] = edges[1] + self.paint.row_h[i];
+                }
+                pixel_snap::offset_snap_rect(edges, off_d_rest, [n.local.w, n.local.h], s)
+            } else {
+                [
+                    r_exact[0] + off_d_rest[0],
+                    r_exact[1] + off_d_rest[1],
+                    r_exact[2] + off_d_rest[0],
+                    r_exact[3] + off_d_rest[1],
+                ]
+            };
+            // A node the visibility test below culls paints nothing, and any clip it hands down is
+            // off screen too, so it keeps its exact edges.
+            let rigid = [pinh.rigid[0] * s, pinh.rigid[1] * s + pcold.snap_phase];
+            let (self_origin_px, self_delta_px) = (self_origin_state.0.map(|v| v * s), self_origin_state.1.map(|v| v * s));
+            let snap_layer = if can_snap && opens_snap_layer {
+                self.paint.pixel_snap.layer(n.id, (r_paint_exact, raw_edges.map(snap_px)), rigid, pinh.in_cache() || n.vis_flags.cache())
+            } else {
+                pcold.snap_layer
+            };
             let (mut r, snap_rest) = if !snaps {
-                (r_exact, None)
+                (r_paint_exact, None)
             } else if rest.is_none() && !press_gliding && unscaled {
-                self.paint.pixel_snap.at_rest(n.id, r_exact, rigid, pcold.snap_parent)
+                self.paint.pixel_snap.at_rest(n.id, r_paint_exact, rigid, pcold.snap_parent)
             } else {
                 let motion = pixel_snap::motion(&p, rest, s, n.above.is_some(), self.paint.row_h[i] >= 0.0);
                 let motion = pixel_snap::with_offset_motion(motion, raw_edges, press_off_by, s);
-                let raw = if unscaled { r_exact } else { raw_edges.map(snap_px) };
-                self.paint.pixel_snap.snapped(n.id, motion, (r_exact, raw), rigid, (snap_layer, sc), pcold.snap_parent)
+                let raw = if unscaled { r_paint_exact } else { raw_edges.map(snap_px) };
+                let snap_ctx = pixel_snap::RigidSnap {
+                    rigid,
+                    self_origin: self_origin_px,
+                    self_delta: self_delta_px,
+                    off_d_rest,
+                    off_d_now,
+                    parent_off_shift,
+                };
+                self.paint.pixel_snap.snapped(n.id, motion, (r_paint_exact, raw), snap_ctx, (snap_layer, sc), pcold.snap_parent)
             };
             let hairline_alpha = if n.vis.cold.get().is_some_and(|c| c.hairline) {
-                let (hr, a) = pixel_snap::hairline(r, r_exact);
+                let (hr, a) = pixel_snap::hairline(r, r_paint_exact);
                 r = hr;
                 a
             } else {
@@ -469,12 +601,20 @@ impl RuntimeCore {
                 if let Some((mask, _)) = rounded { outer_clip = intersect(outer_clip, mask); }
                 compose_turn(&mut self.paint.turn_scratch, pinh.turn, own_turn, ([r[0], r[1], w, h], turn_pivot, outer_clip))
             };
+            let direct_shape_turn = own_turn.and_then(|angle| {
+                can_direct_rotate_shape(
+                    &self.tree.nodes, i, next, &p, rounded, &self.scene, &self.tree.node_index, default_ring,
+                )
+                .then_some((angle, turn_pivot))
+            });
             if let Some(angle) = own_turn {
-                if !pinh.skip_paint() {
-                    open_turned_layer(&mut self.instances, &mut layers, (i, self.surfaces.len()), [r[0], r[1], w, h],
-                        (angle, turn_pivot), (&mut clip, &mut fade, &mut fade_origin, &mut rounded));
-                } else {
-                    (clip, fade, fade_origin, rounded) = (NO_CLIP, [0.0; 4], NO_CLIP, None);
+                if direct_shape_turn.is_none() {
+                    if !pinh.skip_paint() {
+                        open_turned_layer(&mut self.instances, &mut layers, (i, self.surfaces.len()), [r[0], r[1], w, h],
+                            (angle, turn_pivot), (&mut clip, &mut fade, &mut fade_origin, &mut rounded));
+                    } else {
+                        (clip, fade, fade_origin, rounded) = (NO_CLIP, [0.0; 4], NO_CLIP, None);
+                    }
                 }
                 pinh.clip = NO_CLIP;
                 pcold.fade = [0.0; 4];
@@ -510,7 +650,7 @@ impl RuntimeCore {
                         && screen_r[1] <= vis_clip[3].min(vp[3]) + m
                 }
                 Some(t) => {
-                    let lc = intersect(pinh.clip, clip);
+                    let lc = if direct_shape_turn.is_some() { NO_CLIP } else { intersect(pinh.clip, clip) };
                     let oc = t.outer_clip;
                     r[2] >= lc[0] - m && r[0] <= lc[2] + m && r[3] >= lc[1] - m && r[1] <= lc[3] + m
                         && screen_r[2] >= oc[0].max(vp[0]) - m
@@ -534,7 +674,7 @@ impl RuntimeCore {
                 None => home[2] > clip[0].max(vp[0] - filter_margin) && home[0] < clip[2].min(vp[2] + filter_margin)
                     && home[3] > clip[1].max(vp[1] - filter_margin) && home[1] < clip[3].min(vp[3] + filter_margin),
                 Some(t) => {
-                    let lc = intersect(pinh.clip, clip);
+                    let lc = if direct_shape_turn.is_some() { NO_CLIP } else { intersect(pinh.clip, clip) };
                     let sh = t.bbox(home);
                     let oc = t.outer_clip;
                     home[2] > lc[0] - filter_margin && home[0] < lc[2] + filter_margin
@@ -561,10 +701,10 @@ impl RuntimeCore {
                 primitive_start,
                 surface_start,
             } = self.open_node_layers(layers::NodeLayers {
-                i, s, now, p: &p, pinh: &pinh, pcold: &pcold, r, r_exact, radii, w, h, sc,
+                i, s, now, p: &p, pinh: &pinh, pcold: &pcold, r, r_exact: r_paint_exact, radii, w, h, sc,
                 scale_target: p_scale_tracked.then_some(scale_target),
                 m, effective_opacity, paint_own, hairline_alpha, mark, visible, dissolve,
-                additive_parent, is_flight, own_turn,
+                additive_parent, is_flight, allow_cache: true, own_turn,
                 node_turn: node_turn.as_ref(),
                 next, scale_motion, vp, paint_state_hash, glyph_count,
                 clip: &mut clip,
@@ -611,10 +751,16 @@ impl RuntimeCore {
             // Unpulled out of sight, a video still counts, so a scroll across a clip edge doesn't commit.
             if !painted && let Some((surface, _)) = &n.vis.surface { video_signature = crate::video::fold_unpulled(video_signature, surface); }
             self.paint.node_animated_icon = false;
+            let un_snapped_offset = n.vis.offset != [0.0; 2] && !own_offset_snapped;
+            let shape_origin = if off_d_rest == [0.0; 2] {
+                [rect_pt[0], rect_pt[1]]
+            } else {
+                [r_paint_exact[0] / s, r_paint_exact[1] / s]
+            };
             let (faded_slot, text_start) = if painted {
                 self.paint_node_box(primitives::NodePaint {
-                    i, s, now, pinh: &pinh, pcold: &pcold, r, r_exact, raw_edges,
-                    shape: (snaps, [rect_pt[0], rect_pt[1]], shape_size),
+                    i, s, now, pinh: &pinh, pcold: &pcold, r, r_exact: r_paint_exact, raw_edges,
+                    shape: (snaps, shape_origin, shape_size),
                     radii, w, h, sc,
                     o: o * hairline_alpha,
                     effective_opacity, base_opacity,
@@ -623,10 +769,10 @@ impl RuntimeCore {
                     effect_emitted, cover, scale_motion,
                     snap_rest: snap_rest.as_ref(),
                     next, default_ring, primitive_start, mark, isolate, in_cache, skip_paint,
-                    loop_vis, gliding, turn_index,
+                    loop_vis, gliding, un_snapped_offset, turn_index, direct_shape_turn,
                     // An inactive window's field keeps its focus and its IME area but draws no
                     // caret, as a native field and a browser's: keys go to another window.
-                    caret: input_caret.map(|(caret, _)| caret).filter(|_| self.host.window_focused != Some(false)),
+                    caret: input_caret.map(|(caret, _)| caret).filter(|_| self.caret_window_focused()),
                     video_clock,
                     sel_ranges: &sel_ranges,
                     mark_ranges: &mark_ranges,
@@ -636,6 +782,29 @@ impl RuntimeCore {
             } else {
                 (None, None)
             };
+            let eff_brightness = {
+                let n = &self.tree.nodes[i];
+                let mut own_b = self.scene.get(n.id, P_BRIGHTNESS).unwrap_or(n.vis.brightness);
+                if let Some(vc) = n.vis.cold.get() {
+                    let focus_flat = n.focus.flat_within && self.focus_within(i);
+                    if !focus_flat && let Some(hb) = vc.hover_brightness {
+                        let hov_v = self.scene.get(n.id, P_HOVER).unwrap_or(0.0).clamp(0.0, 1.0);
+                        if hov_v > 0.0 {
+                            own_b += (hb - own_b) * hov_v;
+                        }
+                    }
+                    if let Some(pb) = vc.press_brightness {
+                        let prs_v = self.scene.get(n.id, P_PRESS).unwrap_or(0.0).clamp(0.0, 1.0);
+                        if prs_v > 0.0 {
+                            own_b += (pb - own_b) * prs_v;
+                        }
+                    }
+                }
+                (pcold.brightness * own_b).max(0.0)
+            };
+            if (eff_brightness - 1.0).abs() > 1e-6 {
+                blend::apply_instances_brightness(&mut self.instances[first_instance..], eff_brightness, self.paint.srgb_blend);
+            }
             let packed_fade = crate::render::pack_fade(fade, fade_origin, clip);
             for instance in &mut self.instances[first_instance..] {
                 instance.fade = if instance.clip == clip {
@@ -649,7 +818,7 @@ impl RuntimeCore {
             } else {
                 clip
             };
-            self.clip_text_instances(i, text_start, (r, r_exact), sc, text_clip, fade, fade_origin);
+            self.clip_text_instances(i, text_start, (r, r_paint_exact), sc, text_clip, fade, fade_origin);
             let n = &self.tree.nodes[i];
             if let Some((_, radii)) = rounded {
                 for (idx, instance) in self.instances[primitive_start..].iter_mut().enumerate() {
@@ -673,7 +842,7 @@ impl RuntimeCore {
             if let Some(f) = n.vis.clip.or(n.scroll.map(|_| [0.0; 4])) {
                 let outer = [clip, fade, fade_origin];
                 // A sliding window a step moves clips from its anchor's pose (`slide_anchor`).
-                let rs = self.paint.slide_anchor(&self.tree.nodes, &self.motion, &self.scene, s, self.reduced_motion, i, rect_pt, r_exact, r, if unscaled { 1.0 } else { sc });
+                let rs = self.paint.slide_anchor(&self.tree.nodes, &self.motion, &self.scene, s, self.reduced_motion, i, rect_pt, r_paint_exact, r, if unscaled { 1.0 } else { sc });
                 let rs = n.vis.group_clip_rect(rs, sc * s, group);
                 clip = intersect(rs, clip);
                 let (own, origin) = self.scroll_edge_fade(i, f, rs, sc * s, p.rect.edges()[3]);
@@ -695,7 +864,7 @@ impl RuntimeCore {
             let snap_off = snap_disabled || turn_index != 0;
             let mut next_rigid = pinh.rigid;
             let mut next_cold = pcold;
-            if let Some(o) = n.vis.cold.get().and_then(|c| c.paint_contain) {
+            if let Some(crate::el::PaintContain::Origin(o)) = n.vis.cold.get().and_then(|c| c.paint_contain) {
                 next_cold.contain_at(&mut next_rigid, o);
             }
             if n.scroll.is_some()
@@ -751,7 +920,7 @@ impl RuntimeCore {
                 if self.paint.unturned_drawn.is_empty() {
                     self.paint.unturned_drawn.resize(n_nodes, ([0.0; 4], NO_CLIP));
                 }
-                self.paint.unturned_drawn[i] = (r.map(|v| v / s), full_clip);
+                self.paint.unturned_drawn[i] = (r.map(|v| v / s), if direct_shape_turn.is_some() { NO_CLIP } else { full_clip });
             }
             let group_rect = if hover_owner {
                 if !group_hidden { rect_pt } else { intersect(rect_pt, pcold.group_rect) }
@@ -767,6 +936,7 @@ impl RuntimeCore {
             next_cold.anchor = anchor;
             next_cold.anchor_to = anchor_to;
             next_cold.blur = blur;
+            next_cold.brightness = eff_brightness;
             next_cold.cover = cover_offset;
             next_cold.pressed = pressed;
             next_cold.press_to = press_to;
@@ -776,6 +946,7 @@ impl RuntimeCore {
             next_cold.held = if !held_moving { (scale, anchor, anchor_to) } else { pcold.held };
             next_cold.scale_target = if cover.is_some() { scale } else { scale_target };
             next_cold.press_off_by = if cover.is_some() { [0.0; 2] } else { press_off_by };
+            next_cold.snap_offset = if cover.is_some() { [0.0; 2] } else { off_d_rest };
             next_cold.snap_layer = if cover.is_some() { 0 } else { snap_layer };
             next_cold.snap_parent = snap_rest.filter(|_| {
                 cover.is_none()
@@ -811,7 +982,7 @@ impl RuntimeCore {
                     false,
                     snap_off,
                     steps,
-                    pinh.snap_shifted() || n.vis.offset != [0.0; 2],
+                    pinh.snap_shifted() || un_snapped_offset,
                 ),
             };
             // Shown only under its group's hover, it takes presses where the pointer hovers the
@@ -829,8 +1000,8 @@ impl RuntimeCore {
         if !self.paint.caret_blink_seen {
             self.edit.caret_blink.deactivate();
         }
-        if !self.paint.icon_anim_mounts.is_empty() {
-            self.paint.icon_anim_mounts.retain(|(id, _), _| self.tree.node_index.contains_key(id));
+        if !self.paint.icon_anim_clocks.is_empty() {
+            self.paint.icon_anim_clocks.retain(|(id, _, _), _| self.tree.node_index.contains_key(id));
         }
         if !self.paint.last_anchor_targets.is_empty() {
             self.paint.last_anchor_targets.retain(|id, _| self.tree.node_index.contains_key(id));

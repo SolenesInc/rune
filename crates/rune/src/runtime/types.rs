@@ -174,7 +174,7 @@ pub(crate) struct Node {
     /// Layout target in parent space.
     pub local: MRect,
     /// Padding plus border (left, top, right, bottom): text draws inside it.
-    pub(super) inset: [f32; 4],
+    pub(crate) inset: [f32; 4],
     pub(super) motion: Spring,
     /// `El::scale`: a factor on the element's own scale, springing on `P_SCALE`.
     pub(super) static_scale: f32,
@@ -372,8 +372,9 @@ impl AnimSource {
     pub const VIRTUAL_FILL: u16 = 512;
     pub const TEXT_FILL: u16 = 1024;
     pub const ICON_ANIM: u16 = 2048;
-    pub const NAMES: [&'static str; 12] =
-        ["tracks", "growth", "scroll", "reveal", "loop", "scale-settle", "video", "text-flight", "live", "virtual-fill", "text-fill", "icon-anim"];
+    pub const SHADER_CLOCK: u16 = 4096;
+    pub const NAMES: [&'static str; 13] =
+        ["tracks", "growth", "scroll", "reveal", "loop", "scale-settle", "video", "text-flight", "live", "virtual-fill", "text-fill", "icon-anim", "shader-clock"];
 
     pub fn names(bits: u16) -> Vec<&'static str> {
         Self::NAMES.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, n)| *n).collect()
@@ -449,10 +450,10 @@ pub(super) enum XMotion {
     /// Coasting from a fling or a touch at `v` points a second, decaying.
     Momentum(f32),
     /// Gliding on a spring (`ScrollState::glide_spring`) at `v` points a second to `aim`
-    /// (`Tx::scroll_to`).
-    Glide { v: f32, aim: f64 },
+    /// (`Tx::scroll_to` / `Tx::scroll_to_with_hand`).
+    Glide { v: f32, aim: f64, direct: bool },
     /// Easing to where a notched mouse wheel sent it (`runtime/scroll/wheel.rs`).
-    Wheel(scroll_wheel::WheelCurve),
+    Wheel(scroll_wheel::WheelEase),
 }
 
 /// A scroll viewport's horizontal offset, motion and limit (points).
@@ -571,14 +572,23 @@ pub enum TitlebarAction {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
-    /// View commits run since the runtime started. In debug builds, one self-check commit runs a
-    /// quarter second after the last commit on the next event whose handler called
-    /// [`Tx::live_only`](crate::Tx::live_only) unless
+    /// View commits run since the runtime started (always equals `rebuilds + relayouts + remounts`).
+    /// In debug builds, one self-check commit runs a quarter second after the last commit on the
+    /// next event whose handler called [`Tx::live_only`](crate::Tx::live_only) unless
     /// [`Runtime::check_live_only`](crate::Runtime::check_live_only)`(false)` was called (release
     /// builds never check), so a test counting commits turns the check off.
     pub commits: u64,
     /// Frames that painted the window anew; a frame that keeps the last paint adds none.
     pub paints: u64,
+    /// Commits that ran the app's `view` function (including any relayout or remount that fell
+    /// back to a full rebuild).
+    pub rebuilds: u64,
+    /// Commits that reused the last tree and only re-ran layout (e.g. a window resize with
+    /// unchanged state).
+    pub relayouts: u64,
+    /// Commits that reused the last tree and only remounted entering `virtual_rows` /
+    /// `virtual_items` windows without running `view`.
+    pub remounts: u64,
     pub layout_nodes: usize,
     pub glyphs: usize,
     pub shaped: u32,

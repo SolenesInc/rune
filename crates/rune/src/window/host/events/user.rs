@@ -33,6 +33,7 @@ impl Host {
                     WakeEvent::ResizeAnchor(_, anchor) => self.set_resize_anchor(anchor),
                     WakeEvent::SizeLimits(_, limits) => self.set_size_limits(limits),
                     WakeEvent::AspectRatio(_, ratio) => self.set_aspect_ratio(ratio),
+                    WakeEvent::KeepAwake(_, keep_awake) => self.set_keep_awake(keep_awake),
 
                     _ => {}
                 },
@@ -46,6 +47,7 @@ impl Host {
         match event {
             WakeEvent::App(_) => {
                 self.app_woken.clear();
+                super::super::render::poll_subtree_captures(self);
                 self.drain(event_loop, true);
             }
             WakeEvent::DisplayTick(_) => {
@@ -84,6 +86,7 @@ impl Host {
             WakeEvent::ResizeAnchor(_, anchor) => self.set_resize_anchor(anchor),
             WakeEvent::SizeLimits(_, limits) => self.set_size_limits(limits),
             WakeEvent::AspectRatio(_, ratio) => self.set_aspect_ratio(ratio),
+            WakeEvent::KeepAwake(_, keep_awake) => self.set_keep_awake(keep_awake),
 
             WakeEvent::Frame(_, mut request) => {
                 let rt = self.app.rt_mut();
@@ -117,7 +120,9 @@ impl Host {
             WakeEvent::ResizeSync(_) => {}
             #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
             WakeEvent::MaterialPolicyChanged => {}
-            WakeEvent::Reopen | WakeEvent::Turn | WakeEvent::Quit(_) | WakeEvent::QuitRequest | WakeEvent::FileDrop | WakeEvent::LayerPending | WakeEvent::AppColorScheme | WakeEvent::DisplaysChanged | WakeEvent::Power(_) => {}
+            #[cfg(all(debug_assertions, not(target_os = "android")))]
+            WakeEvent::SaveDevState(_) | WakeEvent::SaveDevStateAndExit => {}
+            WakeEvent::Reopen | WakeEvent::Turn | WakeEvent::Quit(_) | WakeEvent::QuitRequest | WakeEvent::FileDrop | WakeEvent::LayerPending | WakeEvent::SessionLock | WakeEvent::AppColorScheme | WakeEvent::DisplaysChanged | WakeEvent::Power(_) => {}
         }
     }
 }

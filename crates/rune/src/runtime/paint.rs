@@ -6,6 +6,7 @@ pub(super) mod bands;
 pub(super) mod blend;
 pub(super) mod border;
 pub(super) mod build;
+pub(crate) use build::subtree::SubtreeCapture;
 pub(super) mod cache_layer;
 pub(super) mod content;
 pub(super) mod exit_mask;
@@ -26,3 +27,6 @@ pub(super) mod state;
 pub(super) mod text_flights;
 pub(super) mod tracks;
 pub(super) mod web_image;
+
+#[cfg(test)]
+mod rigid_snap_tests;

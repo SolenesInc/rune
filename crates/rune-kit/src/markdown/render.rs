@@ -66,11 +66,12 @@ pub(super) struct Renderer {
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
     /// `Markdown::emoji`.
     pub(super) emoji: Option<emoji::EmojiWire>,
-    /// `Markdown::images` and `Markdown::on_image`.
+    /// `Markdown::images`, `Markdown::image_frame` and `Markdown::missing_image`.
     pub(super) images: Option<image::ImageWire>,
     pub(super) on_image: Option<image::ImagePress>,
+    pub(super) missing_image: MissingImage,
     /// `Markdown::missing_image_frame`.
-    pub(super) missing_image: Option<image::MissingFrame>,
+    pub(super) missing_image_frame: Option<image::MissingFrame>,
     /// `Markdown::diagram_source_frame`.
     #[cfg(feature = "mermaid")]
     pub(super) diagram_source_frame: Option<FrameWire>,

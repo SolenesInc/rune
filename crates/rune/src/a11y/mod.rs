@@ -46,6 +46,8 @@ pub(crate) mod tree;
 pub(crate) use text::OwnTexts;
 #[cfg(test)]
 mod tree_tests;
+#[cfg(test)]
+mod virtual_set_pos_tests;
 
 #[cfg(all(feature = "accessibility", target_os = "macos"))]
 mod macos;

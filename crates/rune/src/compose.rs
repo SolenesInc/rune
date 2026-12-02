@@ -2,6 +2,9 @@
 //! keeps layout, animation, input, the window and the headless tooling. `rune::run` never
 //! builds one, so the default path is unchanged; `rune::run_with` or `App::compositor` attaches
 //! one.
+//!
+//! Rune re-exports `wgpu` at [`crate::wgpu`] so compositors can name the exact `wgpu` version and
+//! features Rune built with without adding a separate `wgpu` dependency.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -19,7 +22,7 @@ use crate::runtime::Runtime;
 ///
 /// ```
 /// # use std::collections::{HashMap, HashSet};
-/// # use rune::{Compositor, Frame, render::EffectSite};
+/// # use rune::{Compositor, Frame, render::EffectSite, wgpu};
 /// # struct App;
 /// # struct Wave;
 /// # impl Wave {
@@ -74,9 +77,10 @@ pub trait Compositor<S: 'static>: 'static {
     /// link running. False lets it go idle (no frames at rest) and rest: a due `wake_after`
     /// runs `poll` alone and draws only when that poll changed something.
     ///
-    /// For exactly one more frame (a render that ran out of room and draws again), return true
-    /// after that render and false after the next: the link draws that frame, then coasts and
-    /// stops as after any motion. For a frame once GPU work finishes (a readback), don't keep this
+    /// For exactly one more frame (a render that ran out of room and draws again), call
+    /// [`Frame::request_redraw`] inside [`Compositor::render`] instead of flipping this flag:
+    /// the host draws one follow-up frame and returns to idle automatically. For a frame once GPU
+    /// work finishes (a readback), don't keep this
     /// true while waiting: wait on a worker with a [`GpuHandle`] (`Queue::on_submitted_work_done`
     /// and `Device::poll`), then wake the window once with the app's `Waker` (`AppSpec::setup`)
     /// or `AppHandle::wake`, so it stays idle meanwhile.
@@ -108,6 +112,24 @@ pub trait Compositor<S: 'static>: 'static {
     fn redraws(&self, rt: &Runtime<S>) -> bool {
         let _ = rt;
         self.draws_own()
+    }
+
+    /// Opts in to partial frames: a frame where only small regions change redraws only them into
+    /// the frame the window keeps, and on Windows presents only them, as a window without a
+    /// compositor does. False by default: every frame draws the whole window.
+    ///
+    /// Return true only when everything the compositor paints into `Frame::target` goes through
+    /// `Frame::draw_ui`, `Renderer::draw`, `Renderer::draw_with` or
+    /// `Renderer::draw_with_backdrop`, and its hooks keep inside `EffectSite::scissor`. Then, on
+    /// a frame whose effect slots each paint what they painted in the last (the same picture for
+    /// a slot whose `EffectSite` is unchanged), call `Frame::effects_unchanged` before drawing:
+    /// `Renderer::draw_with` redraws only what changed, calling the hook for slots that reach it
+    /// (and for slots inside an isolated layer it redraws, with the layer). A frame with effect
+    /// slots that doesn't call it draws whole, as does one with a slot that asks for a backdrop
+    /// (`El::effect_backdrop`), or one drawn with another `clear` than the window's. Windows
+    /// only; overlays and the web draw whole frames.
+    fn partial_frames(&self) -> bool {
+        false
     }
     /// Printed after a headless run (e.g. GPU timings).
     fn summary(&mut self, _device: &wgpu::Device) -> Option<String> {
@@ -193,6 +215,7 @@ impl Lease {
 ///
 /// ```no_run
 /// # use rune::compose::{Compositor, DeviceKey, Frame, GpuHandle};
+/// # use rune::wgpu;
 /// # use std::sync::mpsc::Sender;
 /// struct Pages { key: Option<DeviceKey>, worker: Sender<GpuHandle> }
 ///
@@ -283,6 +306,7 @@ impl<S: 'static> Frame<'_, S> {
     ///
     /// ```no_run
     /// # use rune::compose::{Compositor, DeviceKey, Frame};
+    /// # use rune::wgpu;
     /// # struct Engine;
     /// # impl Engine {
     /// #     fn new(_: wgpu::Instance, _: wgpu::Adapter, _: wgpu::Device, _: wgpu::Queue) -> Self { Self }
@@ -334,6 +358,7 @@ impl<S: 'static> Frame<'_, S> {
     ///
     /// ```no_run
     /// # use rune::compose::Frame;
+    /// # use rune::wgpu;
     /// # fn inspect<S: 'static>(f: &Frame<'_, S>) -> Option<wgpu::AdapterInfo> {
     /// f.adapter().map(wgpu::Adapter::get_info)
     /// # }
@@ -363,6 +388,7 @@ impl<S: 'static> Frame<'_, S> {
     ///
     /// ```no_run
     /// # use rune::compose::Frame;
+    /// # use rune::wgpu;
     /// # fn attach_external<S: 'static>(f: &mut Frame<'_, S>, init_engine: impl FnOnce(&wgpu::Instance, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue)) {
     /// if let (Some(inst), Some(adap)) = (f.instance(), f.adapter()) {
     ///     init_engine(inst, adap, f.device, f.queue);
@@ -439,7 +465,7 @@ impl<S: 'static> Frame<'_, S> {
     ///
     /// ```no_run
     /// # use rune::compose::{Compositor, DeviceKey, Frame};
-    /// # use rune::NativeSurface;
+    /// # use rune::{NativeSurface, wgpu};
     /// struct Scene {
     ///     surface: NativeSurface,
     ///     device_key: Option<DeviceKey>,
@@ -473,10 +499,34 @@ impl<S: 'static> Frame<'_, S> {
         self.ui.surface_texture(self.device, self.queue, surface)
     }
 
+    /// Every effect slot of this frame paints what it painted in the last: with
+    /// [`Compositor::partial_frames`], `Renderer::draw_with` then redraws only the regions that
+    /// changed, and calls the hook only for slots that reach one. Call it before drawing, on
+    /// frames where nothing a slot shows changed (a slot that moved or resized is redrawn where it
+    /// was and is: its instance changed). Without `partial_frames` it does nothing.
+    pub fn effects_unchanged(&mut self) {
+        self.ui.effects_unchanged();
+    }
+
+    /// Schedules one follow-up frame without keeping [`Compositor::animating`] true.
+    ///
+    /// Use this inside [`Compositor::render`] when the compositor needs exactly one more
+    /// frame (for example, to finish a chunk of work or show a newly prepared resource) and
+    /// wants the window to return to idle automatically after that frame instead of tracking
+    /// a one-shot flag in [`Compositor::animating`].
+    ///
+    /// For work finishing later on a background thread, keep [`Compositor::animating`] false
+    /// and wake the window once with [`Waker::wake`](crate::Waker::wake) or
+    /// [`AppHandle::wake`](crate::AppHandle::wake).
+    pub fn request_redraw(&mut self) {
+        self.rt.core_mut().frame.request_compositor_redraw();
+    }
+
     /// The default frame: every instance into the target, cleared to the window colour.
     pub fn draw_ui(&mut self) {
         let clear = self.rt.clear_color();
         self.ui.set_fade_stops(self.rt.fade_stops());
+        self.ui.set_element_shaders(self.rt.element_shaders());
         self.ui.prepare_ui(self.device, self.queue, &mut self.rt.text.atlas, &self.rt.instances, self.size);
         self.ui.draw(self.encoder, self.target, clear);
     }
@@ -493,7 +543,7 @@ impl<S: 'static> Frame<'_, S> {
 /// `origin`, `size`, `in_layer` and `backdrop`.
 ///
 /// ```no_run
-/// # use rune::{Compositor, Frame, render::EffectSite};
+/// # use rune::{Compositor, Frame, render::EffectSite, wgpu};
 /// # const VIEWPORT: u32 = 1;
 /// # struct App;
 /// # struct Scene;

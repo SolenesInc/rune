@@ -149,7 +149,8 @@ fn soft_breaks_in_every_inline_context_match_hard_breaks_and_default_stays_commo
                     diagram_frame: None,
                     code_frame: None, diff_frame: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None,
                     emoji: None, images: None, on_image: None,
-                    missing_image: None,
+                    missing_image: MissingImage::Glyph,
+                    missing_image_frame: None,
                     #[cfg(feature = "mermaid")]
                     diagram_source_frame: None,
                     trailing_last_line: RefCell::new(None),

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use swash::zeno::Point;
+use zeno::Point;
 
 use super::color::{Kind, kind_of};
 use super::{icon_coverage_at, swapped, view_box};

@@ -183,6 +183,7 @@ impl FrameHost for WindowFrame<'_> {
             && self.host.trace.is_none() && self.host.args.trace.is_none()
             && self.host.app.rt().live_visible()
             && self.host.app.rt().host.window_frame.is_none() && !FrameMove::moving(&self.host.frame_move)
+            && !self.host.app.rt().has_pending_frame_captures()
             && renderer.srgb_blend() == self.host.app.rt().srgb_blend();
         #[cfg(target_os = "macos")]
         let quiet = quiet && self.state.shown.is_none() && !l.native.materials.native();
@@ -267,9 +268,10 @@ impl FrameHost for WindowFrame<'_> {
         let next_tick = if self.state.deferred { l.native.pacing.as_ref().map(|p| p.tick_after(now)) } else { l.next_tick(now) };
         #[cfg(not(target_os = "macos"))]
         let next_tick = l.next_tick(now);
+        let comp_redraws = self.host.app.compositor_redraws();
         self.state.looped.is_none()
             && renderer.srgb_blend() == self.host.app.rt().srgb_blend()
-            && l.presented.as_ref().is_some_and(|p| p.unchanged_core(self.host.app.rt(), &l.config, info.animating, next_tick, self.host.app.compositor_redraws()))
+            && l.presented.as_ref().is_some_and(|p| p.unchanged_core(self.host.app.rt(), &l.config, info.animating, next_tick, comp_redraws))
     }
 
     fn on_unchanged(&mut self, _info: &StepInfo) {

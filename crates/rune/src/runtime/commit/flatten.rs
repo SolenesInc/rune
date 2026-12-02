@@ -152,6 +152,9 @@ fn apply_scroll_x_child(style: &mut CompactStyle, sx: ScrollXChild) {
             let w_full = w == Dimension::percent(1.0);
             if w.is_auto() || w_full {
                 style.set_width(Dimension::max_content());
+                if !vertical && style.flex_basis() == Dimension::ZERO {
+                    style.set_flex_basis(auto());
+                }
                 if w_full && style.min_size().width.is_auto() {
                     style.set_min_width(percent(1.0));
                 }
@@ -172,8 +175,12 @@ fn prepare_text(
 ) -> (Option<u64>, bool) {
     if let Some(t) = text
         && let dir = crate::el::step_text_dir(t.dir, crate::el::TextDirEvent::Flatten(flow))
-        // A field Ctrl+Shift set reads that way, every line of it.
-        && let dir = input.and_then(|i| i.edit.forced_dir()).map_or(dir, crate::el::TextDir::Fixed)
+        // A field Ctrl+Shift set reads that way, every line of it — unless byte-order mode locks LTR.
+        && let dir = if dir == crate::el::TextDir::ByteOrder {
+            dir
+        } else {
+            input.and_then(|i| i.edit.forced_dir()).map_or(dir, crate::el::TextDir::Fixed)
+        }
         && t.dir != dir
     {
         t.dir = dir;
@@ -189,9 +196,11 @@ fn prepare_text(
             cold.overlines.clear();
             cold.span_boxes.clear();
             cold.no_wrap_ranges.clear();
+            cold.span_styles.clear();
             cold.inline_boxes.clear();
             cold.inline_anchors.clear();
             cold.trailing_last_line = None;
+            cold.line_widgets.clear();
             cold.line_fills.clear();
             cold.text_indent = 0.0;
             cold.advance_in = None;
@@ -229,7 +238,8 @@ fn prepare_text(
             || !t.cold.blocks.is_empty()
             || !t.cold.soft_breaks.is_empty()
             || !t.cold.uncopied.is_empty()
-            || t.cold.trailing_last_line.is_some();
+            || t.cold.trailing_last_line.is_some()
+            || !t.cold.line_widgets.is_empty();
         if incompatible {
             t.cold.live = None;
         }
@@ -266,7 +276,8 @@ fn prepare_text(
         ^ ((t.elide as u64) << 7)
         ^ if t.cold.text_indent == 0.0 { 0 } else { u64::from(t.cold.text_indent.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95) }
         ^ t.cold.advance_in.as_ref().map_or(0, |(run, at)| run.hash.rotate_left(3) ^ (*at as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-        ^ t.cold.trailing_last_line.map_or(0, |tr| 0x7472_6169_6c69_6e67u64 ^ u64::from(tr.gap.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95) ^ u64::from(tr.child).rotate_left(13)));
+        ^ t.cold.trailing_last_line.map_or(0, |tr| 0x7472_6169_6c69_6e67u64 ^ u64::from(tr.gap.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95) ^ u64::from(tr.child).rotate_left(13))
+        ^ crate::text::mix_line_widgets(0, &t.cold.line_widgets));
     // Secure leaves remeasure without retaining a content-derived dictionary oracle.
     let secure_measure = text.as_ref().is_some_and(|t| t.redacted);
     let measure = if secure_measure { Some(0) } else { measure };
@@ -784,7 +795,15 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
     let room = el.as_el().cold.scroll_edges.room;
     let room_taken = scroll_room::room_taken_before(t.memo_ctx, id, room);
     if room_taken != [false; 2] { scroll_room::pad_room(el.style_mut(&mut s), room, room_taken, 1.0); }
-    if mirror { crate::el::mirror_visual(el.vis_mut(&mut s)); }
+    if mirror {
+        crate::el::mirror_visual(el.vis_mut(&mut s));
+        if el.as_el().text.as_deref().is_some_and(TextSpec::has_text_gradient)
+            && let Some(t) = el.text_mut(&mut s)
+            && let Some(grad) = t.cold.text_gradient.as_deref_mut()
+        {
+            grad.mirror_x();
+        }
+    }
     let hover_within = inherit_hover_within(el.vis(&s), el.as_el().cold.above.as_ref(), parent, t.nodes);
     let pixel_aspect = el.vis(&s).pixels.as_ref()
         .filter(|_| {
@@ -906,7 +925,7 @@ fn flatten_node<E: FlattenEl>(mut el: E, at: Place, t: &mut FlattenTarget<'_, '_
         r => r,
     };
     let row = matches!(style.as_ref().flex_direction(), FlexDirection::Row | FlexDirection::RowReverse);
-    let attach_taffy = t.nodes[me].text.as_ref().is_none_or(|t| t.cold.inline_boxes.is_empty() && t.cold.trailing_last_line.is_none());
+    let attach_taffy = t.nodes[me].text.as_ref().is_none_or(|t| t.cold.inline_boxes.is_empty() && t.cold.trailing_last_line.is_none() && t.cold.line_widgets.is_empty());
     let child_mark = t.taffy.begin_children();
     let env = ChildEnv { me, motion, in_row: child_in_row, row, sx: child_sx, attach_taffy };
     let mut children_dirty = E::flatten_children(children, env, t);

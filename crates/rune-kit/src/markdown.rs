@@ -104,7 +104,7 @@ mod text_links;
 
 pub use drawn::{Drawn, DrawnStep, DrawnText};
 pub use find::{Case, Rendered, find};
-pub use image::{ImageFrame, MissingImage};
+pub use image::{ImageFrame, MissingImage, MissingImageFrame};
 pub use style::MarkdownStyle;
 pub use table::TableShrink;
 pub use task::TaskActiveMark;
@@ -398,7 +398,8 @@ pub struct Markdown {
     on_image: Option<image::ImagePress>,
     #[cfg(feature = "mermaid")]
     diagram_source_frame: Option<FrameWire>,
-    missing_image: Option<image::MissingFrame>,
+    missing_image: MissingImage,
+    missing_image_frame: Option<image::MissingFrame>,
     text_links: Option<TextLinks>,
     trailing_last_line: Option<(f32, El)>,
 }
@@ -413,7 +414,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_highlight: None, presses: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None, trailing_last_line: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: MissingImage::Glyph, missing_image_frame: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None, trailing_last_line: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -821,7 +822,7 @@ impl Markdown {
             && self.emoji.is_none()
             && self.images.is_none()
             && self.on_image.is_none()
-            && self.missing_image.is_none()
+            && self.missing_image_frame.is_none()
             && self.text_links.is_none()
             && self.trailing_last_line.is_none()
             && !(cfg!(feature = "mermaid") && self.src.contains("mermaid"))
@@ -844,6 +845,7 @@ impl Markdown {
                     self.hard_breaks,
                     self.smart,
                 ],
+                self.missing_image,
                 self.tentative,
             ));
             return rune::memo::cached(h, || self.render_uncached(style));
@@ -898,7 +900,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, trailing_last_line: RefCell::new(self.trailing_last_line), flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, missing_image_frame: self.missing_image_frame, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, trailing_last_line: RefCell::new(self.trailing_last_line), flow: Cell::default() };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)

@@ -11,6 +11,22 @@ pub(super) type ImageWire = Rc<dyn Fn(&str) -> Option<Image>>;
 /// Wraps a shown image (see [`Markdown::image_frame`]).
 pub(super) type ImagePress = Rc<dyn Fn(El, &ImageFrame<'_>) -> El>;
 
+/// How [`Markdown`] draws an image (`![alt](src)`) when no ready picture is available
+/// (no [`Markdown::images`] callback, `None`, still decoding, or failed to decode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MissingImage {
+    /// Chromium's 16 pt broken-image glyph followed by the alt text (the default; nothing when
+    /// alt text is empty).
+    #[default]
+    Glyph,
+    /// The alt text alone with no broken-image glyph and no zoom-in cursor, keeping
+    /// `role("image")`, its accessible label, and the image block's margins (nothing when alt
+    /// text is empty).
+    AltText,
+    /// Nothing drawn (`h(0.0)`), even when the image has alt text.
+    Hidden,
+}
+
 /// An image [`Markdown::image_frame`] is wrapping.
 #[non_exhaustive]
 pub struct ImageFrame<'a> {
@@ -23,11 +39,11 @@ pub struct ImageFrame<'a> {
 }
 
 /// Draws an image without its picture (see [`Markdown::missing_image_frame`]).
-pub(super) type MissingFrame = Rc<dyn Fn(El, &MissingImage<'_>) -> El>;
+pub(super) type MissingFrame = Rc<dyn Fn(El, &MissingImageFrame<'_>) -> El>;
 
-/// An image [`Markdown::missing_image_frame`] draws in place of the broken-image glyph.
+/// An image [`Markdown::missing_image_frame`] draws in place of what [`Markdown::missing_image`] draws.
 #[non_exhaustive]
-pub struct MissingImage<'a> {
+pub struct MissingImageFrame<'a> {
     /// Its source as written.
     pub src: &'a str,
     /// Its alt text.
@@ -77,12 +93,29 @@ impl Markdown {
         self
     }
 
-    /// Draws `f(glyph, image)` in place of each image that has no picture to show, which by
-    /// default shows Chromium's broken-image glyph and its alt text (`glyph`, nothing for an
-    /// image without alt text), so an app can say in its own words that the image is missing or
-    /// still loading.
-    pub fn missing_image_frame(mut self, f: impl Fn(El, &MissingImage<'_>) -> El + 'static) -> Self {
-        self.missing_image = Some(Rc::new(f));
+    /// Draws `f(glyph, image)` in place of each image that has no picture to show, where `glyph`
+    /// is what [`Markdown::missing_image`] draws (by default Chromium's broken-image glyph and the
+    /// alt text), so an app can say in its own words that the image is missing or still loading.
+    pub fn missing_image_frame(mut self, f: impl Fn(El, &MissingImageFrame<'_>) -> El + 'static) -> Self {
+        self.missing_image_frame = Some(Rc::new(f));
+        self
+    }
+
+    /// How an image without a ready picture is drawn ([`MissingImage::Glyph`] by default).
+    ///
+    /// Pass [`MissingImage::AltText`] when the app deliberately skips loading images and wants
+    /// only the alt text without a broken-image glyph or zoom-in cursor, or
+    /// [`MissingImage::Hidden`] to omit missing images altogether.
+    ///
+    /// ```
+    /// # use rune_kit::{Kit, Markdown, MissingImage};
+    /// # let kit = Kit::neutral(true);
+    /// let _doc = Markdown::new("![Screenshot](docs/screenshot.png)")
+    ///     .missing_image(MissingImage::AltText)
+    ///     .build(&kit);
+    /// ```
+    pub fn missing_image(mut self, mode: MissingImage) -> Self {
+        self.missing_image = mode;
         self
     }
 }
@@ -92,10 +125,10 @@ impl Renderer {
         let shown = self.images.as_ref().and_then(|f| f(src)).filter(|i| i.is_ready() && i.error().is_none()).and_then(|i| Some((i.size()?, i)));
         let Some(([w, _], picture)) = shown else {
             let glyph = self.broken(alt);
-            return match &self.missing_image {
+            return match &self.missing_image_frame {
                 Some(frame) => {
                     let decoding = self.images.as_ref().and_then(|f| f(src)).is_some_and(|i| !i.is_ready() && i.error().is_none());
-                    frame(glyph, &MissingImage { src, alt, decoding })
+                    frame(glyph, &MissingImageFrame { src, alt, decoding })
                 }
                 None => glyph,
             };
@@ -111,14 +144,28 @@ impl Renderer {
         }
     }
 
-    /// An image without its picture: the broken-image glyph and the alt text after it, one
-    /// line tall; nothing for an image with no alt text, as a browser leaves it out.
+    /// An image without its picture: Chromium's broken-image glyph and alt text by default
+    /// ([`MissingImage::Glyph`]), the alt text alone without glyph or zoom cursor
+    /// ([`MissingImage::AltText`]), or nothing ([`MissingImage::Hidden`], or empty alt text).
     fn broken(&self, alt: &str) -> El {
-        if alt.is_empty() {
+        if self.missing_image == MissingImage::Hidden || alt.is_empty() {
             return el().w_full().h(0.0);
         }
-        let glyph = BROKEN_PIXELS.with(|p| el().size(16.0, 16.0).pixels(p).a11y_hidden());
         let ink = self.flow.get().ink.unwrap_or(self.s.text);
-        row().role("image").label(alt).w_full().cursor(Cursor::ZoomIn).child(glyph).child(self.with_reveal(text(alt.to_owned()).font(self.s.body).color(ink)).shrink())
+        let mut alt_el = self.with_reveal(text(alt.to_owned()).font(self.s.body).color(ink));
+        if self.wrap_anywhere {
+            alt_el = alt_el.wrap_anywhere();
+        }
+        match self.missing_image {
+            MissingImage::Glyph => {
+                let glyph = BROKEN_PIXELS.with(|p| el().size(16.0, 16.0).pixels(p).a11y_hidden());
+                row().role("image").label(alt).w_full().cursor(Cursor::ZoomIn).child(glyph).child(alt_el.shrink())
+            }
+            MissingImage::AltText => {
+                let alt_el = if self.selectable { alt_el.selectable(true).selection_color(self.s.selection) } else { alt_el };
+                row().role("image").label(alt).w_full().child(alt_el.shrink())
+            }
+            MissingImage::Hidden => unreachable!(),
+        }
     }
 }

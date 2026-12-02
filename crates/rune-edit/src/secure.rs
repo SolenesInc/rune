@@ -65,6 +65,8 @@ impl TextEdit {
             self.marks.clear();
             self.blocks.clear();
             self.soft_breaks.clear();
+            self.concealed.clear();
+            self.replacements.clear();
             self.typing = Typing::Inherited;
             self.cancel_composition();
         } else if let Group::Unrecorded = self.group {
@@ -141,7 +143,13 @@ impl TextEdit {
             Masking::Hidden { multiline: false } => {
                 self.text[..Self::clamp_char_boundary(&self.text, byte)].chars().count() * '•'.len_utf8()
             }
-            Masking::Plain | Masking::Shown => byte.min(self.text.len()),
+            Masking::Plain | Masking::Shown => {
+                if self.has_display_transforms() {
+                    self.transform_model_to_display(byte)
+                } else {
+                    byte.min(self.text.len())
+                }
+            }
         }
     }
 
@@ -152,7 +160,13 @@ impl TextEdit {
             Masking::Hidden { multiline: false } => {
                 self.text.char_indices().nth(byte / '•'.len_utf8()).map_or(self.text.len(), |(i, _)| i)
             }
-            Masking::Plain | Masking::Shown => byte.min(self.text.len()),
+            Masking::Plain | Masking::Shown => {
+                if self.has_display_transforms() {
+                    self.transform_display_to_model(byte)
+                } else {
+                    byte.min(self.text.len())
+                }
+            }
         }
     }
 
@@ -160,8 +174,12 @@ impl TextEdit {
     pub fn display_selection_range(&self, a: usize, b: usize) -> (usize, usize) {
         if self.is_hidden_multiline() {
             if a == b || self.text.is_empty() { (0, 0) } else { (0, MULTILINE_SECURE_MASK.len()) }
-        } else {
+        } else if a == b || !self.has_replacements() {
             (self.display_index(a), self.display_index(b))
+        } else if a < b {
+            (self.transform_model_to_display(a), self.transform_model_to_display_end(b))
+        } else {
+            (self.transform_model_to_display_end(a), self.transform_model_to_display(b))
         }
     }
 

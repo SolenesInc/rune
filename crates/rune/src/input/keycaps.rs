@@ -133,6 +133,9 @@ fn key_label(ev: &KeyEvent) -> (String, bool) {
         Key::Dead(c) => key_table::title_case(&c.to_string()),
         // Its own flag is already in `mods`.
         Key::Modifier { modifier: crate::Modifier::Fn, .. } => "fn".into(),
+        Key::Modifier { modifier: crate::Modifier::AltGraph, .. } => "AltGr".into(),
+        Key::Modifier { modifier: crate::Modifier::HyperLeft | crate::Modifier::HyperRight, .. } => "Hyper".into(),
+        Key::Modifier { modifier: crate::Modifier::MetaLeft | crate::Modifier::MetaRight, .. } => "Meta".into(),
         Key::Modifier { .. } => return (key_table::modifier_glyphs(m), false),
         other => key_table::overlay_key_label(other).unwrap_or("").to_owned(),
     };

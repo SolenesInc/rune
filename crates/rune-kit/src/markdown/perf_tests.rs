@@ -139,7 +139,8 @@ fn five_thousand_links_in_one_paragraph_merge_spans_linearly_and_keep_precedence
         emoji: None,
         images: None,
         on_image: None,
-        missing_image: None,
+        missing_image: MissingImage::Glyph,
+        missing_image_frame: None,
         #[cfg(feature = "mermaid")]
         diagram_source_frame: None,
         trailing_last_line: RefCell::new(None),

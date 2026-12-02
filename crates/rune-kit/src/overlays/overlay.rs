@@ -64,7 +64,8 @@ pub enum Placement {
 }
 
 impl Placement {
-    pub(crate) fn split(self) -> (Side, Align) {
+    /// Splits this placement into its primary [`Side`] and cross-axis [`Align`].
+    pub const fn split(self) -> (Side, Align) {
         match self {
             Placement::Top => (Side::Top, Align::Center),
             Placement::TopStart => (Side::Top, Align::Start),
@@ -80,6 +81,38 @@ impl Placement {
             Placement::RightEnd => (Side::Right, Align::End),
             Placement::Center => (Side::Over, Align::Center),
         }
+    }
+
+    /// Reconstructs a [`Placement`] from its [`Side`] and [`Align`].
+    pub const fn from_parts(side: Side, align: Align) -> Self {
+        match (side, align) {
+            (Side::Top, Align::Center) => Placement::Top,
+            (Side::Top, Align::Start) => Placement::TopStart,
+            (Side::Top, Align::End) => Placement::TopEnd,
+            (Side::Bottom, Align::Center) => Placement::Bottom,
+            (Side::Bottom, Align::Start) => Placement::BottomStart,
+            (Side::Bottom, Align::End) => Placement::BottomEnd,
+            (Side::Left, Align::Center) => Placement::Left,
+            (Side::Left, Align::Start) => Placement::LeftStart,
+            (Side::Left, Align::End) => Placement::LeftEnd,
+            (Side::Right, Align::Center) => Placement::Right,
+            (Side::Right, Align::Start) => Placement::RightStart,
+            (Side::Right, Align::End) => Placement::RightEnd,
+            (Side::Over, _) => Placement::Center,
+        }
+    }
+
+    /// Returns this placement flipped to the opposite side while preserving alignment.
+    pub const fn opposite_side(self) -> Self {
+        let (side, align) = self.split();
+        let opp = match side {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+            Side::Over => Side::Over,
+        };
+        Self::from_parts(opp, align)
     }
 }
 

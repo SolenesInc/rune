@@ -51,6 +51,10 @@ impl RuntimeCore {
         exit_parents: &mut HashSet<NodeId>,
     ) {
         let cid = nodes[c].id;
+        if self.commit.virtuals.get(&nodes[c].path).is_some_and(|v| !v.uses_growth_rows()) {
+            self.motion.stacks.remove(&cid);
+            return;
+        }
         let instant = instant || nodes[c].instant_changes;
         let cut = cut || nodes[c].instant_changes;
         // A reader away from the tail is anchored using measured row heights. Land those
@@ -79,8 +83,18 @@ impl RuntimeCore {
             .and_then(|v| self.tree.path_ids.get(&v.scroll_path))
             .and_then(|id| self.scroll.scrolls.get(id)).is_some_and(|s| !s.pinned());
         let reading = reader && !revealed_now;
+        let list = self.commit.virtuals.get(&nodes[c].path);
+        let is_virtual = list.is_some();
+        let mut pinned_id = None;
         scratch.rows.clear();
-        scratch.rows.extend((c + 1..nodes.len()).filter(|&j| nodes[j].parent == Some(c)));
+        for j in c + 1..nodes.len() {
+            if nodes[j].parent != Some(c) { continue; }
+            if is_virtual && !nodes[j].in_flow {
+                pinned_id = Some(nodes[j].id);
+                continue;
+            }
+            scratch.rows.push(j);
+        }
         let rows = &scratch.rows;
         let existed = self.motion.stacks.contains_key(&cid) && !tx.commit.lands();
         let mut stack = self.motion.stacks.remove(&cid).unwrap_or_default();
@@ -120,8 +134,6 @@ impl RuntimeCore {
         // and the space would only push the rows the change brings in down, out of view. A
         // live tail (`live_rows`) closes the rows it loses even when no input caused the
         // commit, as it grows the ones it gains: a Retry row clearing glides shut.
-        let list = self.commit.virtuals.get(&nodes[c].path);
-        let is_virtual = list.is_some();
         let replaced = list.is_some_and(crate::el::virtual_list::VirtualList::replaced_view);
         let (mut opened, mut shut) = (Vec::new(), Vec::new());
         let ink = live_rows.is_some() && tx.growth_asked().iter().any(|(k, i)| *i && nodes[c].named(k));
@@ -141,7 +153,7 @@ impl RuntimeCore {
                     order.push(old);
                 }
                 ni += 1;
-            } else if let Some(g) = self.motion.grows.get(&old).filter(|g| g.h > 0.01) && existed && (!cut || live_rows.is_some()) && !replaced && !(is_virtual && unseen_ids.contains(&old)) {
+            } else if let Some(g) = self.motion.grows.get(&old).filter(|g| g.h > 0.01) && existed && (!cut || live_rows.is_some()) && !replaced && pinned_id != Some(old) && !(is_virtual && unseen_ids.contains(&old)) {
                 // A row fades in place before its space closes, except a fold, which shuts
                 // at once on its own spring under its feather, as it would fold shut in place.
                 // An inked live tail keeps the faded row's visual on its parent so the hold has
@@ -221,7 +233,8 @@ impl RuntimeCore {
                     // A fold opening again while its contents draw lifted, or opening from
                     // rest (not one mounting): `ride_from_end` grows it from its bottom where
                     // its viewport follows its end, and leaves the rest alone.
-                    if t > g.target + 1e-4 && (g.lift() > 0.0 || (g.glide().is_some() && g.target > 1e-4)) { reopened.push((j, g.give.is_some())); }
+                    let lifted = g.lift() > 0.0;
+                    if t > g.target + 1e-4 && (lifted || (g.glide().is_some() && g.target > 1e-4)) { reopened.push((j, g.give.is_some(), lifted)); }
                     let before = g.h;
                     g.retarget(t);
                     if let Some((above, header)) = hidden.filter(|_| shutting && g.shutting_fold()) {
@@ -240,7 +253,7 @@ impl RuntimeCore {
         if !tx.commit.lands() && !first && !self.reduced_motion { self.motion.link_growth_runs(&mut stack, &order, &opened, &shut); } else { stack.runs.clear(); }
         if hidden_cut > 0.0 { self.scroll_by_cut(nodes, c, hidden_cut); }
         if !held_folds.is_empty() { self.give_way(nodes, c, &std::mem::take(&mut held_folds)); }
-        for (j, giving) in reopened.drain(..) { self.ride_from_end(nodes, c, j, giving); }
+        for (j, giving, lifted) in reopened.drain(..) { self.ride_from_end(nodes, c, j, giving, lifted); }
         if let Some(&last) = rows.last()
             && !self.scene.contains(nodes[last].id)
             && let Some(s) = std::iter::successors(nodes[c].parent, |&p| nodes[p].parent)

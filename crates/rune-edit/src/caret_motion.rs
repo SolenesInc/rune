@@ -199,9 +199,30 @@ impl TextEdit {
         self.marks.iter().filter(|m| m.mark.is_pill()).map(|m| (m.start, m.end)).collect()
     }
 
+    fn display_atomic_ranges(&self) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> = self
+            .marks
+            .iter()
+            .filter(|m| m.mark.is_pill())
+            .filter_map(|m| {
+                let a = self.transform_model_to_display(m.start);
+                let b = self.transform_model_to_display_end(m.end);
+                (a < b).then_some((a, b))
+            })
+            .collect();
+        ranges.extend(self.display_replacement_ranges());
+        ranges
+    }
+
     pub(super) fn prev_word(&self, i: usize) -> usize {
         if self.is_masked() {
             return 0;
+        }
+        if self.has_display_transforms() {
+            let disp = self.display_plain();
+            let atomic = self.display_atomic_ranges();
+            let d = prev_word_in(&disp, self.transform_model_to_display(i), &atomic);
+            return self.transform_display_to_model(d);
         }
         let pills = self.pill_ranges();
         prev_word_in(&self.text, i, &pills)
@@ -210,6 +231,12 @@ impl TextEdit {
     pub(super) fn next_word(&self, i: usize) -> usize {
         if self.is_masked() {
             return self.text.len();
+        }
+        if self.has_display_transforms() {
+            let disp = self.display_plain();
+            let atomic = self.display_atomic_ranges();
+            let d = next_word_in(&disp, self.transform_model_to_display(i), &atomic);
+            return self.transform_display_to_model(d);
         }
         let pills = self.pill_ranges();
         next_word_in(&self.text, i, &pills)

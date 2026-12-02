@@ -56,8 +56,8 @@ pub(in crate::runtime) fn single_line_offset(prev: f32, inp: &crate::el::InputSp
 /// The display byte index the caret sits at, inside any IME preedit.
 pub(crate) fn caret_index(e: &crate::edit::TextEdit, content: &str) -> usize {
     match e.preedit() {
-        Some((p, Some((_, c)))) => (e.range().0 + c.min(p.len())).min(content.len()),
-        Some((p, None)) => (e.range().0 + p.len()).min(content.len()),
+        Some((p, Some((_, c)))) => (e.display_preedit_start() + c.min(p.len())).min(content.len()),
+        Some((p, None)) => (e.display_preedit_start() + p.len()).min(content.len()),
         None => e.display_index(e.focus).min(content.len()),
     }
 }
@@ -261,6 +261,16 @@ impl Elision {
         }));
     }
 
+    /// `span_styles` moved onto the drawn string.
+    pub(in crate::runtime) fn span_styles_into(self, styles: &[crate::text::SpanStyle], out: &mut Vec<crate::text::SpanStyle>) {
+        out.clear();
+        if styles.is_empty() { return; }
+        out.extend(styles.iter().filter_map(|s| {
+            let (start, end) = self.mark(s.start() as usize, s.end() as usize, false);
+            (start < end).then(|| s.with_range(start as u32, end as u32))
+        }));
+    }
+
     /// Drawn byte range of a pill covering `start..end` when it lies wholly before or after the
     /// cut; `None` when it falls inside or straddles the cut.
     pub(in crate::runtime) fn pill_range(self, start: usize, end: usize) -> Option<(usize, usize)> {
@@ -354,6 +364,12 @@ fn spec_elide_keys(spec: &TextSpec, scale: f32, mode: u8, param: usize, max_w: f
     if spec.cold.text_indent != 0.0 {
         key ^= u64::from(spec.cold.text_indent.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
+    let cb = spec.cold.code_block_style.layout();
+    if !cb.is_default() && blocks.is_some_and(|b| b.contains(&crate::edit::Block::Code)) {
+        let mut h = rustc_hash::FxHasher::default();
+        std::hash::Hash::hash(&(key, cb.pad_x.map(f32::to_bits), cb.pad_y.map(f32::to_bits), cb.margin_y.to_bits(), cb.line_numbers), &mut h);
+        key = std::hash::Hasher::finish(&h);
+    }
     Some((shape, key))
 }
 
@@ -365,6 +381,7 @@ struct CutScratch {
     span_boxes: Vec<crate::text::SpanBoxRun>,
     inline_boxes: Vec<crate::text::InlineBoxRun>,
     no_wrap_ranges: Vec<(u32, u32)>,
+    span_styles: Vec<crate::text::SpanStyle>,
 }
 
 impl CutScratch {
@@ -376,6 +393,7 @@ impl CutScratch {
             span_boxes: Vec::new(),
             inline_boxes: Vec::new(),
             no_wrap_ranges: Vec::new(),
+            span_styles: Vec::new(),
         }
     }
 
@@ -391,14 +409,15 @@ impl CutScratch {
         e.span_boxes_into(&spec.cold.span_boxes, &mut self.span_boxes);
         e.inline_boxes_into(&spec.cold.inline_boxes, content.len(), &mut self.inline_boxes);
         e.no_wrap_ranges_into(&spec.cold.no_wrap_ranges, &mut self.no_wrap_ranges);
+        e.span_styles_into(&spec.cold.span_styles, &mut self.span_styles);
         self.text.clear();
         self.text.push_str(&content[..e.head]);
         self.text.push_str(Elision::ELLIPSIS);
         self.text.push_str(&content[e.tail..]);
         if spec.cold.live.is_some() {
-            text.layout_cut_live_rich(input, &self.text, &self.spans, &self.pills, &self.span_boxes, &self.inline_boxes, &self.no_wrap_ranges, scale, max_w, align)
+            text.layout_cut_live_rich(input, &self.text, &self.spans, &self.pills, &self.span_boxes, &self.inline_boxes, &self.no_wrap_ranges, &self.span_styles, scale, max_w, align)
         } else {
-            text.layout_cut_rich(input, &self.text, &self.spans, &self.pills, &self.span_boxes, &self.inline_boxes, &self.no_wrap_ranges, scale, max_w, align, true)
+            text.layout_cut_rich(input, &self.text, &self.spans, &self.pills, &self.span_boxes, &self.inline_boxes, &self.no_wrap_ranges, &self.span_styles, scale, max_w, align, true)
         }
     }
 }

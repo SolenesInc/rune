@@ -1,4 +1,4 @@
-use swash::zeno::Point;
+use zeno::Point;
 
 use super::super::icon_coverage_at;
 use super::OwnedIcon;
