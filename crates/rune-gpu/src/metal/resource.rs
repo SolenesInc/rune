@@ -388,7 +388,8 @@ impl MetalTexture {
 /// shared textures).
 fn shared_texture(device: &Obj<dyn MTLDevice>, desc: &wgpu::TextureDescriptor<'_>) -> bool {
     use wgpu::TextureUsages as U;
-    device.supportsFamily(MTLGPUFamily::Apple1)
+    super::fork::SHARED_SAMPLED_TEXTURES
+        && device.supportsFamily(MTLGPUFamily::Apple1)
         && desc.sample_count == 1
         && !desc.format.is_depth_stencil_format()
         && desc.format.block_copy_size(None).is_some()
