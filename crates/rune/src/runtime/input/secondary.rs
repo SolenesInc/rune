@@ -191,7 +191,7 @@ impl RuntimeCore {
         self.release_hover_hold();
         self.kbd.focus.step(focus_machine::FocusEvent::Pointed);
         self.dismiss_help();
-        if let Some(i) = self.modal_blocking_point(x, y) {
+        if let Some(i) = self.modal_isolating_point(x, y) {
             self.pointer.clear_tint();
             let modal = self.tree.nodes[i].handlers.modal.as_ref();
             let can_dismiss_outside = modal.is_some_and(|m| m.outside && m.dismiss.is_some());

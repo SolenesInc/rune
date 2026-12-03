@@ -27,9 +27,20 @@ impl RuntimeCore {
 
     /// The open modal closes on an outside press and passes that press through.
     pub(in crate::runtime) fn modal_presses_through(&self) -> bool {
-        self.active_modal()
-            .and_then(|i| self.tree.nodes.get(i)?.handlers.modal.as_ref())
+        self.active_modal().is_some_and(|i| self.presses_through(i))
+    }
+
+    /// Modal node `i` closes on an outside press and passes that press through.
+    fn presses_through(&self, i: usize) -> bool {
+        self.tree.nodes.get(i)
+            .and_then(|n| n.handlers.modal.as_ref())
             .is_some_and(|m| m.outside && m.dismiss.is_some() && m.press_through)
+    }
+
+    /// The modal whose isolation keeps the pointer from `(x, y)`: [`Self::modal_isolating_point`],
+    /// unless that modal passes the pointer through to what is behind it.
+    pub(in crate::runtime) fn modal_blocking_point(&self, x: f32, y: f32) -> Option<usize> {
+        self.modal_isolating_point(x, y).filter(|&i| !self.presses_through(i))
     }
 
     /// What a primary press on `target`, outside the open modal, does with the modal and the

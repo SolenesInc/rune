@@ -160,7 +160,7 @@ impl RuntimeCore {
         if !touch && target.and_then(|t| self.textbox_input(t)).is_none() {
             self.edit.clear_input_click();
         }
-        if let Some(i) = self.modal_blocking_point(x, y) {
+        if let Some(i) = self.modal_isolating_point(x, y) {
             self.host.titlebar.other_press();
             let outside = self.outside_press(target);
             if outside.dismiss

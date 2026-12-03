@@ -436,7 +436,7 @@ impl RuntimeCore {
 
     /// The innermost active modal whose isolation blocks `(x, y)`, if any: outside a whole-window
     /// modal, or inside a host-scoped modal's host container outside that modal's own surface.
-    pub(in crate::runtime) fn modal_blocking_point(&self, x: f32, y: f32) -> Option<usize> {
+    pub(in crate::runtime) fn modal_isolating_point(&self, x: f32, y: f32) -> Option<usize> {
         let scope = self.kbd.modal_scope.as_ref()?;
         let top_allowed = self.top_hit_where(x, y, |_| true);
         for layer in scope.layers.iter().rev() {

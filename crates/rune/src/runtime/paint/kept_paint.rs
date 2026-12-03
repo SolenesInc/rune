@@ -50,10 +50,11 @@ pub(in crate::runtime) fn check(kept: &[Instance], painted: &[Instance], animati
 
 impl RuntimeCore {
     /// The last frame came to rest on a paint that repeated the one before it: nothing moves,
-    /// and no delayed start, tooltip, held hover or fling waits for a frame.
+    /// and no delayed start, tooltip, held hover, fling or lifted finger's coast waits for a frame.
     pub(in crate::runtime) fn rested(&self) -> bool {
         self.paint.last.repeated && !self.animating && self.motion.loop_wake().is_none() && !self.commit.dirty && !self.commit.relayout
             && !self.tooltip_unsettled() && !self.pointer.hover_held() && !self.scroll.scrolls.values().any(ScrollState::owes_motion)
+            && !matches!(self.pointer.touch_scroll(), Some(scroll_touch::TouchScroll::Coasting { .. }))
     }
 
     /// Nothing the last paint was built from changed: no commit, no state outside commits that

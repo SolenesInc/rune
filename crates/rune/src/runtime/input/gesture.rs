@@ -99,7 +99,7 @@ impl RuntimeCore {
         let owner_allows = matches!(self.scroll.wheel_owner(), WheelOwner::Unpicked)
             || (!phased && matches!(self.scroll.wheel_owner(), WheelOwner::Vertical | WheelOwner::Horizontal(_)));
         if !owner_allows { return false; }
-        let target = if let Some(i) = self.modal_blocking_point(ev.x, ev.y)
+        let target = if let Some(i) = self.modal_isolating_point(ev.x, ev.y)
             && self.tree.nodes[i].handlers.modal.as_ref().is_some_and(|m| m.wheel_outside && m.dismiss.is_some())
         {
             action::WheelRepostTarget::Modal { modal: self.tree.nodes[i].path.clone(), outer: self.outer_modal_path(i) }
