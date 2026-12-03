@@ -326,6 +326,7 @@ impl Panel {
             panel.setFloatingPanel(true);
             panel.setBecomesKeyOnlyIfNeeded(options.keys == KeyPolicy::None);
             panel.setHidesOnDeactivate(false);
+            panel.setCanHide(false);
             panel.setBackgroundColor(Some(&NSColor::clearColor()));
             panel.setCollectionBehavior(NSWindowCollectionBehavior(
                 crate::window::spec::sanitize_collection_behavior(collection_behavior),

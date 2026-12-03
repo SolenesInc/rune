@@ -35,6 +35,8 @@ mod default_menu_macos;
 #[cfg(target_os = "macos")]
 mod help_macos;
 #[cfg(target_os = "macos")]
+mod launcher_panel_hide;
+#[cfg(target_os = "macos")]
 mod launcher_wakes;
 #[cfg(target_os = "macos")]
 mod macos_appearance_kvo;
@@ -107,6 +109,12 @@ fn main() {
             gui_only: true,
             skip_message: "macos_appearance_kvo: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
             run: macos_appearance_kvo::main,
+        },
+        Suite {
+            name: "launcher_panel_hide",
+            gui_only: true,
+            skip_message: "launcher_panel_hide: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
+            run: launcher_panel_hide::main,
         },
         Suite {
             name: "launcher_wakes",
