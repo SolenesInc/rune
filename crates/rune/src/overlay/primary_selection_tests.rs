@@ -368,6 +368,7 @@ mod linux {
         drop(hosts);
         drop(_shutdown);
         drop(host);
+        server_tx.shutdown(std::net::Shutdown::Both)?;
         drop(server_tx);
         server_thread.join().ok();
         Ok(())
