@@ -6,6 +6,8 @@ use super::bench::gpu;
 use super::resource::MetalTexture;
 use super::*;
 
+mod fork;
+
 const SAMPLE_WGSL: &str = r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -35,10 +37,11 @@ fn last(device: &wgpu::Device) -> u64 {
 }
 
 /// Forces Shared sampled textures on any `Apple1`-capable device (including paravirtual macOS CI
-/// GPUs) so every Mac host tests the `MTLStorageMode::Shared` + `replaceRegion` path.
-fn apple_silicon(device: &wgpu::Device) -> bool {
+/// GPUs) so every Mac host tests the `MTLStorageMode::Shared` + `replaceRegion` path, while the
+/// fork lets sampled textures be Shared at all (`fork::SHARED_SAMPLED_TEXTURES`).
+fn shared_textures(device: &wgpu::Device) -> bool {
     let shared = shared_of(device);
-    if !shared.device.supportsFamily(MTLGPUFamily::Apple1) { return false; }
+    if !super::fork::SHARED_SAMPLED_TEXTURES || !shared.device.supportsFamily(MTLGPUFamily::Apple1) { return false; }
     shared.set_shared_textures(true);
     true
 }
@@ -227,7 +230,7 @@ fn fill_rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
 fn idle_shared_texture_writes_in_place_and_reads_exact_pixels() {
     use wgpu::TextureUsages as U;
     let (device, queue) = gpu();
-    if !apple_silicon(&device) { return; }
+    if !shared_textures(&device) { return; }
 
     let shared_tex = make_texture(&device, (64, 64), U::TEXTURE_BINDING | U::COPY_DST);
     let mtl = shared_tex.as_custom::<MetalTexture>().unwrap();
@@ -307,7 +310,7 @@ fn idle_shared_texture_writes_in_place_and_reads_exact_pixels() {
 fn busy_shared_texture_falls_back_to_staged_blit_preserving_order() {
     use wgpu::TextureUsages as U;
     let (device, queue) = gpu();
-    if !apple_silicon(&device) { return; }
+    if !shared_textures(&device) { return; }
 
     let harness = SamplerHarness::new(&device);
     let tex = make_texture(&device, (32, 32), U::TEXTURE_BINDING | U::COPY_DST);
@@ -397,7 +400,7 @@ fn busy_shared_texture_falls_back_to_staged_blit_preserving_order() {
 fn inflight_shared_texture_stress_loop_never_writes_in_place_while_gpu_reads() {
     use wgpu::TextureUsages as U;
     let (device, queue) = gpu();
-    if !apple_silicon(&device) { return; }
+    if !shared_textures(&device) { return; }
 
     const FRAMES: u32 = 200;
     const COLS: u32 = 20;
@@ -552,7 +555,7 @@ fn private_render_target_skips_eager_zero_blit_and_texture_binding_only_uses_sha
     queue.submit([]);
     assert_eq!(last(&device), 0, "creating Private RENDER_ATTACHMENT queues no eager zero_texture upload");
 
-    if apple_silicon(&device) {
+    if shared_textures(&device) {
         // TEXTURE_BINDING-only dummy (no COPY_DST, like backdrop_blur's 1x1 stand-in) uses Shared
         // + CPU zeroing with uses: None.
         let dummy = make_texture(&device, (1, 1), U::TEXTURE_BINDING);
@@ -880,7 +883,7 @@ fn texture_writes_reap_completed_work_without_running_its_callbacks() {
     use super::store_tests::{Heard, complete_unretired};
     use wgpu::TextureUsages as U;
     let (device, queue) = gpu();
-    if !apple_silicon(&device) { return; }
+    if !shared_textures(&device) { return; }
     let harness = SamplerHarness::new(&device);
     let tex = make_texture(&device, (32, 32), U::TEXTURE_BINDING | U::COPY_DST);
     let group = harness.bind(&device, &tex);

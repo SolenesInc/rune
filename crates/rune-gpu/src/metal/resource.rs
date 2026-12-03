@@ -424,7 +424,7 @@ fn device_texture(
         usage |= MTLTextureUsage::PixelFormatView;
     }
     d.setUsage(usage);
-    let shared = crate::shared_texture::use_shared_texture(shared_textures, desc);
+    let shared = crate::shared_texture::use_shared_texture(super::fork::SHARED_SAMPLED_TEXTURES && shared_textures, desc);
     d.setStorageMode(if shared { MTLStorageMode::Shared } else { MTLStorageMode::Private });
     let raw = device.newTextureWithDescriptor(&d).expect("a Metal texture");
     #[cfg(debug_assertions)]

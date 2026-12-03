@@ -55,6 +55,7 @@ mod encode;
 mod encode_tests;
 #[cfg(test)]
 mod errors_tests;
+mod fork;
 mod layout;
 mod pass;
 mod pipeline;
