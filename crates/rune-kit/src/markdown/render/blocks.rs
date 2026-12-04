@@ -706,7 +706,7 @@ impl Renderer {
             Block::Mermaid(src) => {
                 let n = self.next_source.get();
                 self.next_source.set(n + 1);
-                self.mermaid(src, self.sources.get(n).filter(|s| s.len == src.len()), code_map, n)
+                self.mermaid(src, self.sources.get(n).filter(|s| s.len == src.len()), code_map, n, self.diagram_room(top_level))
             }
             Block::Table(t) => {
                 let (head_maps, row_maps) = match map {

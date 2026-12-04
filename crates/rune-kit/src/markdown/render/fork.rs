@@ -24,7 +24,7 @@ fn holds(b: &Block) -> bool {
 
 /// Whether `b`, inside a block that [`holds`] others, runs past the measure to the column's end.
 fn wide(b: &Block) -> bool {
-    matches!(b, Block::Image { .. } | Block::Table(_))
+    matches!(b, Block::Image { .. } | Block::Table(_) | Block::Mermaid(_))
 }
 
 /// How a block sits against [`MarkdownStyle::prose_measure`], and the flow around it.
@@ -91,6 +91,17 @@ impl Renderer {
             Some((_, true)) => bidi::directed(row().w_full().child(el().grow(1.0)).child(drawn), dir).key(key).mt(top),
             _ => drawn.key(key).mt(top),
         }
+    }
+
+    /// The width a diagram here is laid out for: the room a table in its place gets, from its
+    /// start to the column's end, capped by [`MarkdownStyle::diagram_max_width`], which is the
+    /// whole room when no text width is set.
+    pub(in crate::markdown) fn diagram_room(&self, top_level: bool) -> f32 {
+        let cap = self.s.diagram.max_width;
+        self.s.text_width.map_or(cap, |width| {
+            let column = if top_level { width } else { self.s.prose_width.map_or(width, |pw| pw.min(width)) };
+            (column - self.flow.get().inset).max(0.0).min(cap)
+        })
     }
 
     /// The text width a leaf block inside a held block may take: the measure left to it.
