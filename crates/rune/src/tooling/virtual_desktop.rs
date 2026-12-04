@@ -649,17 +649,20 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, mut selected: Option<usize>, args
             m.render(&gpu, slot, px, step, update_ms, frame_start);
             let (ox, oy) = desk.origin_px(i);
             let (sigma, offset, opacity) = if key == Some(i) { KEY_SHADOW } else { SHADOW };
-            slot.write(&gpu.queue, Uniform {
-                origin: [ox, oy], size: [px.0 as f32, px.1 as f32], out_size: [wp as f32, hp as f32],
-                shadow_offset: [0.0, offset * scale], mask_size: [slot.mask.0 as f32, slot.mask.1 as f32],
-                radius: desk.members[i].radius() * scale, pad: slot.pad as f32, sigma: sigma * scale / DOWN as f32,
-                opacity, _unused: [0.0; 2],
-            });
+            if !args.no_draw {
+                slot.write(&gpu.queue, Uniform {
+                    origin: [ox, oy], size: [px.0 as f32, px.1 as f32], out_size: [wp as f32, hp as f32],
+                    shadow_offset: [0.0, offset * scale], mask_size: [slot.mask.0 as f32, slot.mask.1 as f32],
+                    radius: desk.members[i].radius() * scale, pad: slot.pad as f32, sigma: sigma * scale / DOWN as f32,
+                    opacity, _unused: [0.0; 2],
+                });
+            }
             drawn.push((i, desk.members[i].shadow()));
         }
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        comp.draw(&mut enc, &target.view, drawn.iter().map(|&(i, shadow)| (slots[i].as_ref().unwrap(), shadow)));
-        if let Some((ov, ui)) = overlay.as_mut() {
+        // A draw-free run (`--no-draw`, fork) composites and submits nothing.
+        if !args.no_draw { comp.draw(&mut enc, &target.view, drawn.iter().map(|&(i, shadow)| (slots[i].as_ref().unwrap(), shadow))); }
+        if !args.no_draw && let Some((ov, ui)) = overlay.as_mut() {
             let app_dark = key.and_then(|i| desk.members[i].backdrop_dark()).unwrap_or(dark);
             let ort = ov.frame(real_t, step, app_dark);
             if !ort.instances.is_empty() {
@@ -682,7 +685,7 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, mut selected: Option<usize>, args
             for (shot, px) in readback.make_room(&gpu.device) { deliver(shot, px); }
             readback.copy(&mut enc, &target, shot);
         }
-        in_flight.push(gpu.queue.submit([enc.finish()]));
+        if !args.no_draw { in_flight.push(gpu.queue.submit([enc.finish()])); }
         if want_pixels { readback.submitted(); }
         let ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         cpu_ms.push(ms);

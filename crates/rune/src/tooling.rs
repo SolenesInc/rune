@@ -271,6 +271,8 @@ pub(crate) use eased_input::step_resize;
 mod flags;
 #[path = "tooling/fork_chrome_tree.rs"]
 mod fork_chrome_tree;
+#[path = "tooling/fork_no_draw.rs"]
+pub(crate) mod fork_no_draw;
 #[path = "tooling/headless.rs"]
 mod headless;
 #[path = "tooling/loop_check.rs"]

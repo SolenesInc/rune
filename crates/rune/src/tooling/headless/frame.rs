@@ -332,7 +332,7 @@ impl<F: FnMut(FrameShot, Vec<u8>)> FrameHost for HeadlessFrame<'_, '_, F> {
     fn prepare_render(&mut self, _drawable: (), _info: &mut StepInfo) -> RenderPrep<PreparedHeadlessFrame> {
         let _upload = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Upload);
         let s = &mut *self.state;
-        prepare_gpu_resources(&mut s.renderer, s.gpu, self.app.rt_mut(), (s.wp, s.hp), false);
+        if !s.args.no_draw { prepare_gpu_resources(&mut s.renderer, s.gpu, self.app.rt_mut(), (s.wp, s.hp), false); }
         let encoder = s.gpu.device.create_command_encoder(&Default::default());
         let in_range = self.k >= s.start_frame && self.k < s.start_frame + s.frames;
         let shot = Shot {
@@ -357,6 +357,7 @@ impl<F: FnMut(FrameShot, Vec<u8>)> FrameHost for HeadlessFrame<'_, '_, F> {
     fn render(&mut self, prepared: &mut PreparedHeadlessFrame, info: &StepInfo) -> bool {
         let _encode = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Encode);
         let s = &mut *self.state;
+        if s.args.no_draw { return crate::tooling::fork_no_draw::skip_render(self.app.rt_mut(), s.has_comp); }
         let view = s.alpha.as_ref().map_or(&s.target.view, |a| &a.view);
         let comp_animating = if s.has_comp {
             self.app.render_compositor(HeadlessRenderArgs {
@@ -416,6 +417,10 @@ impl<F: FnMut(FrameShot, Vec<u8>)> FrameHost for HeadlessFrame<'_, '_, F> {
     #[inline]
     fn submit_and_present(&mut self, prepared: PreparedHeadlessFrame, _info: &StepInfo) -> Instant {
         let s = &mut *self.state;
+        if s.args.no_draw {
+            self.encoded_stamp = s.reports.stamp();
+            return crate::time::now();
+        }
         let submission = {
             let _submit = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Submit);
             s.renderer.submit(&s.gpu.queue, prepared.encoder)

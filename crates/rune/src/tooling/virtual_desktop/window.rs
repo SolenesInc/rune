@@ -296,6 +296,8 @@ pub(crate) struct Window {
     resize_from: (f32, f32),
     life: Life,
     placed: Option<Value>,
+    /// `--no-draw` (fork): each frame steps and settles, and draws nothing.
+    no_draw: bool,
 }
 
 impl Window {
@@ -332,8 +334,9 @@ impl Window {
             Some(ss) => HostRuntime::from_owned_with_shared(rt, ss, Arc::new(|| {}), shared_defaults.clone()),
             None => HostRuntime::Owned(rt),
         };
+        let no_draw = args.no_draw;
         let typed = Box::new(TypedDesktopApp { rt, shared, shared_defaults: Some(shared_defaults), comp, on_close_request, on_quit_request, on_close, on_reopen, on_power });
-        Self::from_app(typed, WindowInit {
+        let mut window = Self::from_app(typed, WindowInit {
             key,
             shared_core,
             shortcuts_core,
@@ -359,7 +362,9 @@ impl Window {
             keep_running,
             main,
             size,
-        })
+        });
+        window.no_draw = no_draw;
+        window
     }
 
     pub(super) fn from_app(mut app: Box<dyn DesktopApp>, init: WindowInit) -> Self {
@@ -422,6 +427,7 @@ impl Window {
             resize_from: size,
             life: if visible { Life::Shown { sight: crate::window::Sight::Seen } } else { Life::Unopened },
             placed: None,
+            no_draw: false,
         }
     }
 
@@ -862,6 +868,8 @@ impl FrameHost for DesktopFrame<'_> {
 
     #[inline]
     fn needs_reblend(&self) -> bool {
+        // A draw-free window builds no renderer.
+        if self.window.no_draw { return false; }
         let srgb = self.window.app.rt().srgb_blend();
         let format = self.target_format();
         self.window.renderer.as_ref().is_none_or(|r| r.srgb_blend() != srgb || r.format() != format)
@@ -889,13 +897,19 @@ impl FrameHost for DesktopFrame<'_> {
 
     #[inline]
     fn prepare_render(&mut self, _drawable: (), _info: &mut StepInfo) -> RenderPrep<(wgpu::CommandEncoder, Option<crate::frame::capture::GpuCaptureBatch>)> {
-        let renderer = self.window.renderer.as_mut().expect("renderer ensured by pre-reblend");
-        prepare_gpu_resources(renderer, self.gpu, self.window.app.rt_mut(), self.px, false);
+        if !self.window.no_draw {
+            let renderer = self.window.renderer.as_mut().expect("renderer ensured by pre-reblend");
+            prepare_gpu_resources(renderer, self.gpu, self.window.app.rt_mut(), self.px, false);
+        }
         RenderPrep::Ready((self.gpu.device.create_command_encoder(&Default::default()), None))
     }
 
     #[inline]
     fn render(&mut self, (encoder, capture): &mut (wgpu::CommandEncoder, Option<crate::frame::capture::GpuCaptureBatch>), info: &StepInfo) -> bool {
+        if self.window.no_draw {
+            let has_comp = self.window.app.has_compositor();
+            return crate::tooling::fork_no_draw::skip_render(self.window.app.rt_mut(), has_comp);
+        }
         let srgb = self.window.app.rt().srgb_blend();
         let format = self.target_format();
         let view = if srgb { &self.slot.srgb_blend_view } else { &self.slot.view };
@@ -938,6 +952,11 @@ impl FrameHost for DesktopFrame<'_> {
 
     #[inline]
     fn submit_and_present(&mut self, (encoder, capture): (wgpu::CommandEncoder, Option<crate::frame::capture::GpuCaptureBatch>), _info: &StepInfo) -> Instant {
+        if self.window.no_draw {
+            drop((encoder, capture));
+            self.encoded_stamp = self.window.reports.stamp();
+            return crate::time::now();
+        }
         let renderer = self.window.renderer.as_mut().expect("renderer ensured by pre-reblend");
         renderer.submit(&self.gpu.queue, encoder);
         if let Some(batch) = capture {

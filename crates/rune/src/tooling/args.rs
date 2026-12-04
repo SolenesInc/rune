@@ -36,6 +36,8 @@ pub struct Args {
     pub cols: usize,
     pub list_scenes: bool,
     pub first_pixels: bool,
+    /// `--no-draw` (fork): step every frame but encode and submit no GPU work.
+    pub(crate) no_draw: bool,
     pub window: Option<String>,
     pub list_windows: bool,
     /// Draw where macOS will put the traffic lights over headless frames, and report elements
@@ -281,6 +283,7 @@ impl Args {
                 Some(FlagId::Every) => a.every = (num(&val(&mut i)) as usize).max(1),
                 Some(FlagId::ListScenes) => a.list_scenes = true,
                 Some(FlagId::FirstPixels) => a.first_pixels = true,
+                Some(FlagId::NoDraw) => a.no_draw = true,
                 Some(FlagId::Window) => a.window = Some(val(&mut i)),
                 Some(FlagId::ListWindows) => a.list_windows = true,
                 Some(FlagId::Chrome) => a.chrome_overlay = true,
@@ -314,7 +317,7 @@ impl Args {
         if !self.tree_at.is_empty() && self.tree.is_none() { return Err("--tree-at needs --tree"); }
         if self.cpu_boot.is_some() && self.snap.is_none() { return Err("--cpu-boot needs --snap"); }
         if self.window_script.is_some() && self.headless() { return Err("--window-script replays in a real window: it does not combine with a headless run (--script, --snap, --tree, ...)"); }
-        Ok(())
+        super::fork_no_draw::validate(self)
     }
 
     pub fn headless(&self) -> bool {
@@ -435,6 +438,9 @@ pub(super) const HELP: &str = "usage: <app> [window]
                         the low-level mouse hook and press_point, or an engine's native windows
                         (its dialogs, DevTools)
   --first-pixels        report when the first GPU-complete offscreen pixels are readable
+  --no-draw             step every frame but draw nothing on the GPU, for runs that read only
+                        trees; refused with --snap, --out, --video, --strip and --first-pixels,
+                        and for an app with a custom compositor
   --window KEY         select a window for headless tools (run_windows, App::window, open_window)
   --list-windows       list window keys using a deterministic virtual display
   --chrome              draw where macOS puts the traffic lights; list elements overlapping them

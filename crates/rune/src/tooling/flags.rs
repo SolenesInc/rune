@@ -327,6 +327,11 @@ define_flags! {
         value: FlagValue::None,
         description: "report when the first GPU-complete offscreen pixels are readable",
     },
+    NoDraw => {
+        name: "--no-draw",
+        value: FlagValue::None,
+        description: "step every frame but draw nothing on the GPU, for runs that read only trees",
+    },
     Window => {
         name: "--window",
         value: FlagValue::Required("KEY"),
