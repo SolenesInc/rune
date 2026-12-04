@@ -161,6 +161,28 @@ Five commits record themselves by hash: `94fb9287d`, `151c66df6` and
 from `rune::render::KIND_GLYPH` in two kit tests, and `8599a9dfc` installs a CJK
 font on the fork tests' Linux runner, which a markdown wrap test needs.
 
+## Upstream's failing tests
+
+Upstream's own tests that fail at its `dev` alone, with no code of the fork
+involved, on the platform the row names. `scripts/test.sh` skips the tests listed
+for the platform it runs on, so a green `fork tests` run means that nothing of the
+fork's is broken. A test attn needs is not listed here: the fork fixes it.
+
+A row names one test: a unit test by its path in its crate's lib, followed by
+the crate in parentheses when it is not `rune`, such as `(rune-kit)`, or an
+integration test as `crates/<crate>/tests/<path>.rs::<test>`. Then the platform
+where it fails, `Linux` or `macOS`, the upstream commit where it fails alone, and
+the run that shows it. The runner skips by name, as `cargo test -- --skip` does,
+so a listed name also skips each test whose name contains it.
+
+`scripts/test.sh --upstream-red <arguments>` runs only the tests listed for its
+platform and fails when one of them passes or does not run. The `fork tests`
+workflow runs it when started with `upstream_red`, on the runners whose runs the
+rows cite. Each sync runs it and removes the rows of the tests that pass again.
+
+| Test | Platform | Fails alone at upstream | Run |
+|---|---|---|---|
+
 ## Not carried over
 
 `main` was rebuilt on upstream's `dev` at `13a562d91`, taking only the rows

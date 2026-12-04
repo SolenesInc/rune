@@ -9,6 +9,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      upstream_red:
+        description: Run only the tests FORK.md lists under "Upstream's failing tests" (scripts/test.sh --upstream-red)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,4 +44,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: scripts/test.sh -p rune -p rune-gpu -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1
+      - run: scripts/test.sh ${{ inputs.upstream_red && '--upstream-red' || '' }} -p rune -p rune-gpu -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1
