@@ -19,9 +19,14 @@ upstream_red() {
     /^\|[- |]*$/ { table = 1; next }
     !table { next }
     {
-      row_platform = $3; gsub(/^ +| +$/, "", row_platform)
-      if (row_platform != platform || !match($2, /`[^`]+`/)) next
+      if (!match($2, /`[^`]+`/)) next
       test = substr($2, RSTART + 1, RLENGTH - 2)
+      if (index(test, "fork_")) {
+        print "FORK.md lists " test " as upstream'"'"'s, but a test whose path holds fork_ guards a fix in the fork" > "/dev/stderr"
+        refused = 1
+      }
+      row_platform = $3; gsub(/^ +| +$/, "", row_platform)
+      if (row_platform != platform) next
       if (test ~ /^crates\//) {
         name = index(test, "::") ? substr(test, index(test, "::") + 2) : ""
         n = split(substr(test, 1, length(test) - length(name) - (name == "" ? 3 : 5)), part, "/")
@@ -31,11 +36,13 @@ upstream_red() {
       }
       print test
     }
+    END { exit refused }
   ' "$(dirname "$0")/../FORK.md"
 }
 
+listed="$(upstream_red)"
 tests=()
-while IFS= read -r test; do tests+=("$test"); done < <(upstream_red)
+while IFS= read -r test; do [ -z "$test" ] || tests+=("$test"); done <<<"$listed"
 
 if [ "${1-}" != --upstream-red ]; then
   skips=()
