@@ -166,7 +166,9 @@ font on the fork tests' Linux runner, which a markdown wrap test needs.
 Upstream's own tests that fail at its `dev` alone, with no code of the fork
 involved, on the platform the row names. `scripts/test.sh` skips the tests listed
 for the platform it runs on, so a green `fork tests` run means that nothing of the
-fork's is broken. A test attn needs is not listed here: the fork fixes it.
+fork's is broken. A test attn needs is not listed here: the fork fixes it. Nor is
+a test whose path contains `fork_`, which guards a fix of the fork:
+`scripts/test.sh` refuses one.
 
 A row names one test: a unit test by its path in its crate's lib, followed by
 the crate in parentheses when it is not `rune`, such as `(rune-kit)`, or an
