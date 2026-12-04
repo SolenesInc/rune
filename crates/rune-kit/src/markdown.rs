@@ -352,6 +352,9 @@ pub struct DiagramFrame<'a> {
     pub source: &'a str,
     /// The fence is still arriving.
     pub open: bool,
+    /// The width it was laid out for: its block's room, capped by
+    /// [`MarkdownStyle::diagram_max_width`].
+    pub room: f32,
 }
 
 /// Markdown source as an element. See the module docs for cost and keys.
