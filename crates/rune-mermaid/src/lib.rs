@@ -236,7 +236,7 @@ pub fn render_with_hover(src: &str, style: &DiagramStyle, hover: Hover, color: C
 /// Like [`render_with_hover`], returning a [`MermaidError`] explaining why `src` produced no
 /// diagram.
 pub fn try_render_with_hover(src: &str, style: &DiagramStyle, hover: Hover, color: Color) -> Result<El, MermaidError> {
-    render_inner(src, style, hover, color, Mode::Still)
+    render_inner(src, style, hover, color, Mode::Still).map(|(card, _)| card)
 }
 
 /// [`render_with_hover`] for a source still arriving (pass only its complete lines): each node,
@@ -244,14 +244,14 @@ pub fn try_render_with_hover(src: &str, style: &DiagramStyle, hover: Hover, colo
 /// The diagram only grows: what's drawn keeps its order and place, as far as what's new leaves
 /// room, and no gap closes.
 pub fn render_streaming(src: &str, style: &DiagramStyle, hover: Hover, color: Color) -> Option<El> {
-    render_inner(src, style, hover, color, Mode::Growing).ok()
+    render_inner(src, style, hover, color, Mode::Growing).ok().map(|(card, _)| card)
 }
 
 /// [`render_streaming`] for the whole source once it has all arrived: laid out as
 /// [`render_with_hover`] lays it out, so the diagram settles there in one glide, while what's
 /// new since the last build still comes in on its own.
 pub fn render_streamed(src: &str, style: &DiagramStyle, hover: Hover, color: Color) -> Option<El> {
-    render_inner(src, style, hover, color, Mode::Settled).ok()
+    render_inner(src, style, hover, color, Mode::Settled).ok().map(|(card, _)| card)
 }
 
 /// A diagram's title and drawing without its card, for a viewer that frames and scales it
@@ -329,20 +329,28 @@ pub fn try_render_svg_bare(src: &str, style: &DiagramStyle) -> Result<String, Me
     Ok(canvas::svg::render(&scene, style, false))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// Laid out afresh and drawn the frame it mounts.
+/// How [`render_card`] builds a card: whole, or from a source still arriving.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// As [`render_with_hover`]: laid out afresh and drawn the frame it mounts.
     Still,
-    /// Laid out afresh; what's new comes in on its own.
+    /// As [`render_streamed`]: laid out afresh; what's new comes in on its own.
     Settled,
-    /// Held to the build one line shorter ([`layout::steady`]); what's new comes in on its own.
+    /// As [`render_streaming`]: held to the build one line shorter; what's new comes in on its own.
     Growing,
 }
 
-fn render_inner(src: &str, style: &DiagramStyle, hover: Hover, color: Color, mode: Mode) -> Result<El, MermaidError> {
+/// A diagram card as `mode` builds it, with its layout, which says how much smaller than its
+/// natural size it draws to fit `style.max_width` ([`DrawingModel::scale`]) and draws it again
+/// at that size ([`DrawingModel::natural`]). `None` when `src` is outside the supported subset.
+pub fn render_card(src: &str, style: &DiagramStyle, hover: Hover, color: Color, mode: Mode) -> Option<(El, DrawingModel)> {
+    render_inner(src, style, hover, color, mode).ok().map(|(card, scene)| (card, DrawingModel::new(scene, *style)))
+}
+
+fn render_inner(src: &str, style: &DiagramStyle, hover: Hover, color: Color, mode: Mode) -> Result<(El, std::rc::Rc<Scene>), MermaidError> {
     let hover = (hover != Hover::Off).then_some((hover, color));
     let scene = if mode == Mode::Growing { scenes::growing(src, style, hover) } else { scenes::built(src, style, hover, None).0 };
-    scene.map(|s| s.el(style, mode != Mode::Still))
+    scene.map(|s| (s.el(style, mode != Mode::Still), s))
 }
 
 /// Whether `src` parses as a supported diagram under the default item limit (400).
