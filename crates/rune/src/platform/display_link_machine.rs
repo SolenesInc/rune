@@ -506,12 +506,29 @@ pub(crate) fn pacing_of(state: Option<LinkState>, failure: Option<i32>, moving: 
     }
 }
 
+/// Minimum on-screen duration (seconds) passed to Metal's `presentDrawable:afterMinimumDuration:`
+/// when pacing slower than the hardware refresh rate (for example 60 Hz under thermal pressure or
+/// Low Power Mode on a 120 Hz ProMotion panel). `None` at the native hardware rate.
+///
+/// Holding half a hardware refresh below `period` prevents Metal from presenting one hardware
+/// refresh early (`8.33 ms`, followed by `25.00 ms`) when `CVDisplayLink` wakes near WindowServer's
+/// scanout cutoff, while letting every on-time frame land cleanly on its `period` multiple.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) fn present_min_duration(period: Duration, hw_period: Duration) -> Option<f64> {
+    if period <= hw_period || hw_period.is_zero() {
+        return None;
+    }
+    let min = period.saturating_sub(hw_period / 2);
+    (!min.is_zero()).then(|| min.as_secs_f64())
+}
+
 /// Pure, clock-injected core of macOS display-link pacing.
 #[derive(Clone, Debug)]
 pub(crate) struct DisplayLinkCore {
     state: LinkState,
     last_present: Option<Instant>,
     last_target: Option<Instant>,
+    last_present_min_duration: Option<f64>,
     period: Duration,
     capped: bool,
     thermal: ThermalState,
@@ -528,6 +545,7 @@ impl DisplayLinkCore {
             state: LinkState::Stopped,
             last_present: None,
             last_target: None,
+            last_present_min_duration: None,
             period,
             capped: false,
             thermal: ThermalState::Nominal,
@@ -632,6 +650,7 @@ impl DisplayLinkCore {
     }
 
     pub(crate) fn coast(&mut self) -> Effects<LinkEffect> {
+        self.last_present_min_duration = None;
         // CoreVideo fires coasting ticks at the hardware refresh period, so compute the
         // ~150 ms budget from `self.period` even when an ambient or Low Power cap is active.
         step(&mut self.state, LinkEvent::Coast { period: self.period })
@@ -668,7 +687,19 @@ impl DisplayLinkCore {
 
     pub(crate) fn stop(&mut self) -> Effects<LinkEffect> {
         let _ = self.take_urgent();
+        self.last_present_min_duration = None;
         step(&mut self.state, LinkEvent::Stop)
+    }
+
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    pub(crate) fn consume_unpaced(&mut self) {
+        let _ = self.take_urgent();
+        self.last_present_min_duration = None;
+    }
+
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    pub(crate) fn present_min_duration(&self) -> Option<f64> {
+        self.last_present_min_duration
     }
 
     pub(crate) fn claim(&mut self, tick: Option<Instant>, now: Instant) -> Opportunity {
@@ -679,8 +710,18 @@ impl DisplayLinkCore {
             other => other,
         };
         match next {
-            Opportunity::Tick(target) => self.last_target = Some(target),
-            Opportunity::Now | Opportunity::UrgentNow => self.last_target = Some(now),
+            Opportunity::Tick(target) => {
+                self.last_target = Some(target);
+                self.last_present_min_duration = present_min_duration(period, self.period);
+            }
+            Opportunity::Now => {
+                self.last_target = Some(now);
+                self.last_present_min_duration = present_min_duration(period, self.period);
+            }
+            Opportunity::UrgentNow => {
+                self.last_target = Some(now);
+                self.last_present_min_duration = None;
+            }
             Opportunity::Wait => {}
         }
         next
@@ -709,3 +750,7 @@ mod urgent_tests;
 #[cfg(test)]
 #[path = "display_link_power_tests.rs"]
 mod power_tests;
+
+#[cfg(test)]
+#[path = "display_link_present_duration_tests.rs"]
+mod present_duration_tests;

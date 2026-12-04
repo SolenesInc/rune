@@ -5,6 +5,7 @@
 #![allow(unsafe_code)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use objc2_core_foundation::CGSize;
 use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer};
@@ -20,6 +21,7 @@ use super::{MetalDevice, Obj, Shared, send_sync};
 pub(crate) struct MetalSurface {
     layer: Retained<CAMetalLayer>,
     configured: Mutex<Option<(Arc<Shared>, wgpu::TextureFormat)>>,
+    present_min_duration: Arc<AtomicU64>,
 }
 
 #[derive(Debug)]
@@ -27,6 +29,7 @@ pub(crate) struct MetalOutput {
     pub(super) drawable: Option<Obj<dyn CAMetalDrawable>>,
     /// The layer's `presentsWithTransaction` when the drawable was acquired.
     pub(super) transaction: bool,
+    present_min_duration: Arc<AtomicU64>,
     shared: Option<Arc<Shared>>,
 }
 
@@ -45,11 +48,26 @@ pub(super) unsafe fn create(target: wgpu::SurfaceTargetUnsafe) -> DispatchSurfac
     };
     // SAFETY: `into_raw` hands over its retain of a CAMetalLayer.
     let layer = unsafe { Retained::from_raw(layer.into_raw().as_ptr().cast::<CAMetalLayer>()) }.expect("a CAMetalLayer");
-    DispatchSurface::custom(MetalSurface { layer, configured: Mutex::new(None) })
+    DispatchSurface::custom(MetalSurface {
+        layer,
+        configured: Mutex::new(None),
+        present_min_duration: Arc::new(AtomicU64::new(0)),
+    })
 }
 
 impl MetalSurface {
     pub(super) fn layer(&self) -> &CAMetalLayer { &self.layer }
+
+    pub(super) fn set_present_min_duration(&self, secs: Option<f64>) {
+        let bits = secs.filter(|s| s.is_finite() && *s > 0.0).map_or(0, f64::to_bits);
+        self.present_min_duration.store(bits, Ordering::Relaxed);
+    }
+}
+
+impl MetalOutput {
+    pub(super) fn present_min_duration(&self) -> f64 {
+        f64::from_bits(self.present_min_duration.load(Ordering::Relaxed))
+    }
 }
 
 /// The `NSWindow` hosting `layer`: the first ancestor layer whose delegate answers `window` is
@@ -188,12 +206,12 @@ impl SurfaceInterface for MetalSurface {
             Some((shared, format)) => (Some(shared), format),
             None => (None, wgpu::TextureFormat::Bgra8Unorm),
         };
-        let none = |status, shared| (None, status, DispatchSurfaceOutputDetail::custom(MetalOutput { drawable: None, transaction: false, shared }));
+        let none = |status, shared| (None, status, DispatchSurfaceOutputDetail::custom(MetalOutput { drawable: None, transaction: false, present_min_duration: Arc::clone(&self.present_min_duration), shared }));
         if occluded(&self.layer) { return none(wgpu::SurfaceStatus::Occluded, shared) }
         if let Some(shared) = &shared { shared.pace(); }
         let Some(drawable) = autoreleasepool(|_| self.layer.nextDrawable()) else { return none(wgpu::SurfaceStatus::Timeout, shared) };
         let texture = MetalTexture { raw: Arc::new(TextureRaw::drawable(drawable.texture(), format)), shared: None };
-        let output = MetalOutput { drawable: Some(drawable), transaction: self.layer.presentsWithTransaction(), shared };
+        let output = MetalOutput { drawable: Some(drawable), transaction: self.layer.presentsWithTransaction(), present_min_duration: Arc::clone(&self.present_min_duration), shared };
         (Some(DispatchTexture::custom(texture)), wgpu::SurfaceStatus::Good, DispatchSurfaceOutputDetail::custom(output))
     }
 }

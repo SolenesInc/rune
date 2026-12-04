@@ -441,6 +441,8 @@ pub(super) fn present_submitted(
     #[cfg(target_os = "macos")]
     {
         let _ = (prewarm, window_backdrop);
+        let min_duration = live.pacing.as_ref().and_then(|p| p.present_min_duration());
+        crate::gpu::set_present_min_duration(&live.surface, min_duration);
         let (draws, scale) = crate::system_material::present_draws(rt);
         live.materials.present(draws, scale, || gpu.queue.present(frame));
         true

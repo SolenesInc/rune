@@ -302,7 +302,13 @@ impl DisplayLink {
     pub(crate) fn admit_once(&mut self) { self.core.admit_once(); }
 
     /// Consumes any pending one-shot urgent admission when a frame draws without `next_frame`.
-    pub(crate) fn consume_urgent(&mut self) { let _ = self.core.take_urgent(); }
+    pub(crate) fn consume_urgent(&mut self) { self.core.consume_unpaced(); }
+
+    /// Minimum on-screen duration (seconds) for the frame last claimed, when pacing slower than
+    /// the hardware refresh rate (`None` at the native refresh rate or after urgent admission).
+    pub(crate) fn present_min_duration(&self) -> Option<f64> {
+        self.core.present_min_duration()
+    }
 
     /// Whether a one-shot urgent admission is currently armed.
     pub(crate) fn is_urgent(&self) -> bool { self.core.is_urgent() }
@@ -313,7 +319,7 @@ impl DisplayLink {
     pub(crate) fn next_frame(&mut self) -> Opportunity {
         let was_coasting = !self.core.paced();
         if !self.start() {
-            let _ = self.core.take_urgent();
+            self.core.consume_unpaced();
             return Opportunity::Now;
         }
         let (host_target, host_fired) = self.callback.take_target();
