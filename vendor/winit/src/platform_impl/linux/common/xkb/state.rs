@@ -11,6 +11,7 @@ use xkbcommon_dl::{
 };
 
 use crate::platform_impl::common::xkb::keymap::XkbKeymap;
+use crate::platform_impl::common::xkb::vmod_probe::probe_vmod_mask;
 #[cfg(x11_platform)]
 use crate::platform_impl::common::xkb::XKBXH;
 use crate::platform_impl::common::xkb::{make_string_with, XKBH};
@@ -26,7 +27,7 @@ struct ResolvedModMasks {
 impl ResolvedModMasks {
     fn from_keymap(keymap: &XkbKeymap) -> Self {
         let probe = unsafe { (XKBH.xkb_state_new)(keymap.as_ptr()) };
-        let mut mask_for = |name: &[u8]| -> Option<xkb::xkb_mod_mask_t> {
+        let mask_for = |name: &[u8]| -> Option<xkb::xkb_mod_mask_t> {
             let idx =
                 unsafe { (XKBH.xkb_keymap_mod_get_index)(keymap.as_ptr(), name.as_ptr() as *const c_char) };
             if idx == xkb::XKB_MOD_INVALID {
@@ -38,30 +39,14 @@ impl ResolvedModMasks {
             if probe.is_null() {
                 return None;
             }
-            let active_with = |depressed: u32| -> bool {
-                unsafe {
-                    (XKBH.xkb_state_update_mask)(probe, depressed, 0, 0, 0, 0, 0);
-                    (XKBH.xkb_state_mod_index_is_active)(
-                        probe,
-                        idx,
-                        xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
-                    ) > 0
-                }
-            };
-            let mut mask = 0u32;
-            for bit in 0..8u32 {
-                if active_with(1u32 << bit) {
-                    mask |= 1u32 << bit;
-                }
-            }
-            if mask == 0 && active_with(0xff) {
-                for bit in 0..8u32 {
-                    if !active_with(0xff & !(1u32 << bit)) {
-                        mask |= 1u32 << bit;
-                    }
-                }
-            }
-            Some(mask)
+            probe_vmod_mask(|depressed| unsafe {
+                (XKBH.xkb_state_update_mask)(probe, depressed, 0, 0, 0, 0, 0);
+                (XKBH.xkb_state_mod_index_is_active)(
+                    probe,
+                    idx,
+                    xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
+                ) > 0
+            })
         };
         let raw_alt = mask_for(b"Alt\0");
         let raw_super = mask_for(b"Super\0");

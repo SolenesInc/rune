@@ -5832,3 +5832,107 @@ index 33d49f099..e3e02aff9 100644
              pointer_constraints: PointerConstraintsState::new(globals, queue_handle)
                  .map(Arc::new)
                  .ok(),
+diff --git a/src/platform_impl/linux/common/xkb/mod.rs b/src/platform_impl/linux/common/xkb/mod.rs
+index 706397f6f..64cd06ed8 100644
+--- a/src/platform_impl/linux/common/xkb/mod.rs
++++ b/src/platform_impl/linux/common/xkb/mod.rs
+@@ -22,6 +22,7 @@ use crate::platform_impl::KeyEventExtra;
+ mod compose;
+ mod keymap;
+ mod state;
++mod vmod_probe;
+ 
+ use compose::{ComposeStatus, XkbComposeState, XkbComposeTable};
+ use keymap::XkbKeymap;
+diff --git a/src/platform_impl/linux/common/xkb/state.rs b/src/platform_impl/linux/common/xkb/state.rs
+index b1704f22e..db4ec1702 100644
+--- a/src/platform_impl/linux/common/xkb/state.rs
++++ b/src/platform_impl/linux/common/xkb/state.rs
+@@ -11,6 +11,7 @@ use xkbcommon_dl::{
+ };
+ 
+ use crate::platform_impl::common::xkb::keymap::XkbKeymap;
++use crate::platform_impl::common::xkb::vmod_probe::probe_vmod_mask;
+ #[cfg(x11_platform)]
+ use crate::platform_impl::common::xkb::XKBXH;
+ use crate::platform_impl::common::xkb::{make_string_with, XKBH};
+@@ -26,7 +27,7 @@ struct ResolvedModMasks {
+ impl ResolvedModMasks {
+     fn from_keymap(keymap: &XkbKeymap) -> Self {
+         let probe = unsafe { (XKBH.xkb_state_new)(keymap.as_ptr()) };
+-        let mut mask_for = |name: &[u8]| -> Option<xkb::xkb_mod_mask_t> {
++        let mask_for = |name: &[u8]| -> Option<xkb::xkb_mod_mask_t> {
+             let idx =
+                 unsafe { (XKBH.xkb_keymap_mod_get_index)(keymap.as_ptr(), name.as_ptr() as *const c_char) };
+             if idx == xkb::XKB_MOD_INVALID {
+@@ -38,30 +39,14 @@ impl ResolvedModMasks {
+             if probe.is_null() {
+                 return None;
+             }
+-            let active_with = |depressed: u32| -> bool {
+-                unsafe {
+-                    (XKBH.xkb_state_update_mask)(probe, depressed, 0, 0, 0, 0, 0);
+-                    (XKBH.xkb_state_mod_index_is_active)(
+-                        probe,
+-                        idx,
+-                        xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
+-                    ) > 0
+-                }
+-            };
+-            let mut mask = 0u32;
+-            for bit in 0..8u32 {
+-                if active_with(1u32 << bit) {
+-                    mask |= 1u32 << bit;
+-                }
+-            }
+-            if mask == 0 && active_with(0xff) {
+-                for bit in 0..8u32 {
+-                    if !active_with(0xff & !(1u32 << bit)) {
+-                        mask |= 1u32 << bit;
+-                    }
+-                }
+-            }
+-            Some(mask)
++            probe_vmod_mask(|depressed| unsafe {
++                (XKBH.xkb_state_update_mask)(probe, depressed, 0, 0, 0, 0, 0);
++                (XKBH.xkb_state_mod_index_is_active)(
++                    probe,
++                    idx,
++                    xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
++                ) > 0
++            })
+         };
+         let raw_alt = mask_for(b"Alt\0");
+         let raw_super = mask_for(b"Super\0");
+diff --git a/src/platform_impl/linux/common/xkb/vmod_probe.rs b/src/platform_impl/linux/common/xkb/vmod_probe.rs
+new file mode 100644
+index 000000000..9c96ccf3b
+--- /dev/null
++++ b/src/platform_impl/linux/common/xkb/vmod_probe.rs
+@@ -0,0 +1,26 @@
++//! Reads which real modifiers carry an XKB virtual modifier.
++
++/// The real modifiers that make a virtual modifier active, or `None` when it never reads active,
++/// not even with all eight real modifiers held. libxkbcommon before 1.8 never reports a virtual
++/// modifier active, so there every virtual modifier is `None` and the `Mod1`/`Mod4` fallbacks
++/// apply.
++pub(super) fn probe_vmod_mask(mut is_active: impl FnMut(u32) -> bool) -> Option<u32> {
++    let mut mask = 0u32;
++    for bit in 0..8u32 {
++        if is_active(1u32 << bit) {
++            mask |= 1u32 << bit;
++        }
++    }
++    if mask != 0 {
++        return Some(mask);
++    }
++    if !is_active(0xff) {
++        return None;
++    }
++    for bit in 0..8u32 {
++        if !is_active(0xff & !(1u32 << bit)) {
++            mask |= 1u32 << bit;
++        }
++    }
++    Some(mask)
++}
