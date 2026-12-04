@@ -504,6 +504,7 @@ impl<F: FnMut(FrameShot, Vec<u8>)> FrameHost for HeadlessFrame<'_, '_, F> {
             if at_snap || has_extra {
                 let mut tree = tree_json_core(self.app.rt(), self.real_t);
                 if let Some(placed) = &s.placed { tree["placed"] = placed.clone(); }
+                if s.args.chrome_overlay { tree["chrome"] = crate::tooling::fork_chrome_tree::chrome_json(self.app.rt(), s.size.0); }
                 if let Some(outcome) = s.settle_outcome {
                     let wait_ms = (outcome.wait_ms * 1000.0).round() / 1000.0;
                     tree["settle"] = json!({

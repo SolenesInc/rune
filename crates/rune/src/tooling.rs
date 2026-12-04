@@ -269,6 +269,8 @@ mod eased_input;
 pub(crate) use eased_input::step_resize;
 #[path = "tooling/flags.rs"]
 mod flags;
+#[path = "tooling/fork_chrome_tree.rs"]
+mod fork_chrome_tree;
 #[path = "tooling/headless.rs"]
 mod headless;
 #[path = "tooling/loop_check.rs"]
