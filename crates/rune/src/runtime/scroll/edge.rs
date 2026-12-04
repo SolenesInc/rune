@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn reveal_start_shows_a_row_taller_than_the_viewport_from_its_start_from_either_side() {
+    fn fork_reveal_start_shows_a_row_taller_than_the_viewport_from_its_start_from_either_side() {
         assert_eq!(reveal_start(100.0, 300.0, 500.0, 200.0, 24.0), 300.0, "below: its start");
         assert_eq!(reveal_start(300.0, 300.0, 500.0, 200.0, 24.0), 300.0, "and placing it again leaves it there");
         assert_eq!(reveal_start(400.0, 300.0, 500.0, 200.0, 24.0), 400.0, "a row filling the viewport: no move");

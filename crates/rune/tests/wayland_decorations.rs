@@ -29,7 +29,7 @@ const CONFIGURES: [(i32, i32, bool); 6] =
     [(800, 600, false), (800, 600, true), (1280, 800, true), (1920, 1080, true), (1920, 1080, false), (1200, 700, true)];
 
 #[test]
-fn a_windows_decorations_never_resize_a_pool_under_a_buffer_the_compositor_holds() {
+fn fork_a_windows_decorations_never_resize_a_pool_under_a_buffer_the_compositor_holds() {
     let (server_end, client_end) = UnixStream::pair().unwrap();
     let exit = Arc::new(Mutex::new(None));
     let compositor = std::thread::spawn({

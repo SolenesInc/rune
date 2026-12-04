@@ -48,7 +48,7 @@ fn prefixes(doc: &str) -> impl Iterator<Item = &str> {
 /// Streamed a byte at a time, each string's text is the start of the whole text: no marker
 /// shows and then goes, and no word changes.
 #[test]
-fn an_open_span_never_shows_its_markers() {
+fn fork_an_open_span_never_shows_its_markers() {
     for doc in [
         "…and **Settings › Appearance**…",
         "Open **Settings › Appearance** to change it.",

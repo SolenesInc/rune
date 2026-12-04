@@ -677,7 +677,7 @@ fn layer_occluded_skips_delegates_without_a_window() {
 /// A surface released while its view stays (an overlay that gives its GPU back when hidden)
 /// leaves no layer behind in the view to hold its last drawable.
 #[test]
-fn a_released_surface_leaves_no_layer_in_its_view() {
+fn fork_a_released_surface_leaves_no_layer_in_its_view() {
     use objc2::runtime::{AnyClass, AnyObject};
     // SAFETY: new layers, used on this thread only.
     let (view_layer, layer): (Retained<AnyObject>, Retained<AnyObject>) = unsafe {

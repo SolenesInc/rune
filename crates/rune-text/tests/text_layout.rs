@@ -10,7 +10,7 @@ fn style() -> TextStyle {
 }
 
 #[test]
-fn a_line_s_layout_places_the_caret_after_the_text_before_it_and_a_press_finds_that_byte() {
+fn fork_a_line_s_layout_places_the_caret_after_the_text_before_it_and_a_press_finds_that_byte() {
     let text = "Hello, world";
     let l = layout(text, &[], style(), None);
     let caret = Cursor::from_byte_index(&l, 5, Affinity::Downstream).geometry(&l, 1.0);
@@ -22,7 +22,7 @@ fn a_line_s_layout_places_the_caret_after_the_text_before_it_and_a_press_finds_t
 }
 
 #[test]
-fn a_wrapped_line_s_layout_moves_by_visual_lines_and_matches_what_measure_says() {
+fn fork_a_wrapped_line_s_layout_moves_by_visual_lines_and_matches_what_measure_says() {
     let text = "amber lantern orchard quiet harbor copper meadow signal drift pebble willow ember";
     let width = Some(160.0);
     let l = layout(text, &[], style(), width);
@@ -41,7 +41,7 @@ fn a_wrapped_line_s_layout_moves_by_visual_lines_and_matches_what_measure_says()
 }
 
 #[test]
-fn spans_lay_out_as_rich_draws_them() {
+fn fork_spans_lay_out_as_rich_draws_them() {
     let text = "# Heading";
     let big = [Span::new(2, text.len()).size(30.0)];
     let plain = layout(text, &[], style(), None);

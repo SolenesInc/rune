@@ -62,5 +62,5 @@ impl<S: 'static> Runtime<S> {
 }
 
 #[cfg(test)]
-#[path = "by_path_tests.rs"]
-mod tests;
+#[path = "fork_by_path_tests.rs"]
+mod fork_tests;

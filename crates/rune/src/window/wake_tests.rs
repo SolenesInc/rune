@@ -135,7 +135,7 @@ fn failed_send_resets_pending_flag_so_retry_succeeds() {
 }
 
 #[test]
-fn concurrent_producer_consumer_stress_loses_zero_wakes() {
+fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
     const PRODUCERS: usize = 4;
     const ITEMS_PER_PRODUCER: u64 = 5_000;
     const TOTAL_ITEMS: u64 = (PRODUCERS as u64) * ITEMS_PER_PRODUCER;

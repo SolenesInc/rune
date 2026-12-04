@@ -413,7 +413,7 @@ fn arrow_keys_cross_a_break() {
 }
 
 #[test]
-fn tab_item_window_drag_moves_and_zooms_window_while_keeping_close_middle_hover_menu_and_focus() {
+fn fork_tab_item_window_drag_moves_and_zooms_window_while_keeping_close_middle_hover_menu_and_focus() {
     use rune::runtime::TitlebarAction;
     use rune::{PointerButton, TextEdit, text_input};
 
@@ -495,6 +495,8 @@ fn tab_item_window_drag_moves_and_zooms_window_while_keeping_close_middle_hover_
 
     // 2. Primary press + drag moves the window without selecting or starting a tab drag.
     rt.pointer_down(tx, ty);
+    // Where a press that moves defers its drag, the 12-point move above made the first press a drag,
+    // so click once more before the double-click (`290c7e5f8`).
     if DEFER_MOUSE_DRAG {
         assert_eq!(rt.take_titlebar_action(), None);
         rt.pointer_move(tx + 12.0, ty);

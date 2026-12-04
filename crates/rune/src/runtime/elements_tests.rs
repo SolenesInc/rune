@@ -736,7 +736,7 @@ fn presented_pose_includes_active_stuck_shadows_at_current_fade() {
 }
 
 #[test]
-fn element_info_reports_the_sharpest_level_of_the_picture_an_element_draws() {
+fn fork_element_info_reports_the_sharpest_level_of_the_picture_an_element_draws() {
     let view = |p: &crate::Pixels, _: &mut Cx<crate::Pixels>| {
         col().key("root").size(300.0, 200.0)
             .child(el().key("shot").size(40.0, 20.0).pixels(p))

@@ -115,5 +115,5 @@ impl SelectionChange {
 }
 
 #[cfg(test)]
-#[path = "authored_tests.rs"]
-mod authored_tests;
+#[path = "fork_authored_tests.rs"]
+mod fork_authored_tests;

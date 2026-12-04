@@ -214,7 +214,7 @@ fn a_scroll_asked_while_covered_lands_when_it_uncovers() {
 /// Settling (a window shown again) leaves a sticky viewport the hand scrolled away from
 /// where it is, and lands one gliding back to its end at the end.
 #[test]
-fn settling_keeps_a_reader_off_the_end_and_lands_a_glide_to_it() {
+fn fork_settling_keeps_a_reader_off_the_end_and_lands_a_glide_to_it() {
     let mut rt = chat(Chat { rows: 40, ..Default::default() });
     for _ in 0..5 {
         rt.wheel(100.0, 100.0, 300.0);

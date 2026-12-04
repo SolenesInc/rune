@@ -66,7 +66,7 @@ mod mac {
 
     pub fn main() {
         if std::env::var_os("RUNE_GUI_TESTS").is_none() {
-            println!("launcher_panel_hide: skipped (set RUNE_GUI_TESTS=1 in a GUI session)");
+            println!("fork_launcher_panel_hide: skipped (set RUNE_GUI_TESTS=1 in a GUI session)");
             return;
         }
         std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(60)); eprintln!("timeout"); std::process::exit(2) });
@@ -82,10 +82,10 @@ mod mac {
             })
             .is_ok();
             if !passed {
-                eprintln!("launcher_panel_hide failed");
+                eprintln!("fork_launcher_panel_hide failed");
                 std::process::exit(1);
             }
-            println!("launcher_panel_hide: ok");
+            println!("fork_launcher_panel_hide: ok");
             handle.quit();
         });
         app.run();

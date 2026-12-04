@@ -238,9 +238,9 @@ mod poll_after_handlers_tests;
 #[cfg(test)]
 mod timer_wake_tests;
 #[cfg(test)]
-mod clip_outset_tests;
+mod fork_clip_outset_tests;
 #[cfg(test)]
-mod group_clip_tests;
+mod fork_group_clip_tests;
 #[cfg(test)]
 mod grid_tests;
 #[cfg(test)]
@@ -250,13 +250,13 @@ mod truncate_tests;
 #[cfg(test)]
 mod truncate_fade_tests;
 #[cfg(test)]
-mod text_ink_tests;
+mod fork_text_ink_tests;
 #[cfg(test)]
 mod line_clamp_tests;
 #[cfg(test)]
 mod aspect_fit_tests;
 #[cfg(test)]
-mod row_or_column_tests;
+mod fork_row_or_column_tests;
 #[cfg(test)]
 mod aspect_ratio_tests;
 #[cfg(test)]
@@ -292,7 +292,7 @@ mod selection_enabled_tests;
 #[cfg(test)]
 mod anchored_grow_tests;
 #[cfg(test)]
-mod anchor_over_tests;
+mod fork_anchor_over_tests;
 #[cfg(test)]
 mod languages_tests;
 #[cfg(test)]

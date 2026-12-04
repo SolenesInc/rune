@@ -18,5 +18,5 @@ pub fn input_arrived(ago: std::time::Duration) -> InputArrival {
 }
 
 #[cfg(test)]
-#[path = "arrival_tests.rs"]
-mod tests;
+#[path = "fork_arrival_tests.rs"]
+mod fork_tests;

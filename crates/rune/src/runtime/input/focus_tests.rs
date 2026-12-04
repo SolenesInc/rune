@@ -256,7 +256,7 @@ fn a_modal_whose_field_opens_focused_returns_focus_to_the_opener() {
 }
 
 #[test]
-fn closing_a_modal_keeps_a_blur_its_press_asked_for_and_otherwise_returns_to_the_opener() {
+fn fork_closing_a_modal_keeps_a_blur_its_press_asked_for_and_otherwise_returns_to_the_opener() {
     fn view(s: &State, _: &mut Cx<State>) -> El {
         col().key("root").size(300.0, 300.0)
             .child(button("opener").on_press(|s: &mut State| s.open = true))
@@ -281,7 +281,7 @@ fn closing_a_modal_keeps_a_blur_its_press_asked_for_and_otherwise_returns_to_the
 }
 
 #[test]
-fn a_modal_that_replaces_another_returns_focus_to_the_first_opener() {
+fn fork_a_modal_that_replaces_another_returns_focus_to_the_first_opener() {
     use crate::{text_input, TextEdit, TextStyle};
     #[derive(Default)]
     struct Modals { palette: bool, settings: bool, blur: bool, field: TextEdit }

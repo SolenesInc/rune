@@ -109,7 +109,7 @@ fn field_runtime(text: &str, focused: bool, scale: f32) -> Runtime<crate::TextEd
 }
 
 #[test]
-fn a_field_that_fits_its_value_never_fades() {
+fn fork_a_field_that_fits_its_value_never_fades() {
     for scale in [1.0, 2.0] {
         for focused in [false, true] {
             let rt = field_runtime("Short", focused, scale);
@@ -119,7 +119,7 @@ fn a_field_that_fits_its_value_never_fades() {
 }
 
 #[test]
-fn a_long_value_at_rest_fades_at_its_end_only() {
+fn fork_a_long_value_at_rest_fades_at_its_end_only() {
     for scale in [1.0, 2.0] {
         let (left, right) = side_fades(&field_runtime(LONG, false, scale));
         assert!(left == 0.0 && right > 0.0, "{scale}x: fades left {left}, right {right}");
@@ -127,7 +127,7 @@ fn a_long_value_at_rest_fades_at_its_end_only() {
 }
 
 #[test]
-fn a_field_scrolled_to_its_caret_at_the_end_fades_its_start_and_keeps_its_end_whole() {
+fn fork_a_field_scrolled_to_its_caret_at_the_end_fades_its_start_and_keeps_its_end_whole() {
     for scale in [1.0, 2.0] {
         let mut rt = field_runtime(LONG, true, scale);
         rt.key(crate::KeyEvent { key: crate::Key::End, mods: Default::default() });
@@ -138,7 +138,7 @@ fn a_field_scrolled_to_its_caret_at_the_end_fades_its_start_and_keeps_its_end_wh
 }
 
 #[test]
-fn a_field_scrolled_to_a_caret_in_the_middle_fades_both_sides() {
+fn fork_a_field_scrolled_to_a_caret_in_the_middle_fades_both_sides() {
     for scale in [1.0, 2.0] {
         let mut rt = field_runtime(LONG, true, scale);
         rt.key(crate::KeyEvent { key: crate::Key::Home, mods: Default::default() });

@@ -19,8 +19,10 @@ fn headless_runtimes_keep_async_system_fallbacks_disabled_and_deterministic() {
     assert!(!headless.text.async_fallbacks_enabled(), "App::headless_runtime must stay synchronous");
 }
 
+/// Forgets the files fontconfig matched for each script first: an earlier test that lays out CJK
+/// fills that process-wide cache, and then no fallback worker runs and this test's wake never comes.
 #[test]
-fn live_runtime_async_system_fallbacks_wake_relayout_and_preserve_waker_on_replace() {
+fn fork_live_runtime_async_system_fallbacks_wake_relayout_and_preserve_waker_on_replace() {
     rune_text::fonts::system_fonts::forget_script_matches_for_test();
     let mut rt = Runtime::new(
         (),

@@ -41,6 +41,9 @@ fn box_ink<S: 'static>(rt: &Runtime<S>, key: &str) -> usize {
         .count()
 }
 
+/// Finds the field's glyph by the centre of its quad, as `box_ink` finds its ink. Upstream took the
+/// first glyph whose left edge is in the box, and with Linux's fonts a disabled field's first glyph
+/// starts a point left of it, so upstream's neighbour chrome tests fail there (`b0d36ad1f`).
 fn glyph_opacity<S: 'static>(rt: &Runtime<S>, path_suffix: &str) -> f32 {
     let r = find_path(rt, path_suffix).rect;
     let glyph = rt
@@ -206,7 +209,7 @@ fn plain_text_input_state_focus_draws_forced_colors_outline() {
 }
 
 #[test]
-fn boxed_text_input_and_text_field_neighbor_chrome_unchanged() {
+fn fork_boxed_text_input_and_text_field_neighbor_chrome_unchanged() {
     struct S {
         rest: TextEdit,
         hover: TextEdit,
@@ -309,7 +312,7 @@ fn boxed_text_input_and_text_field_neighbor_chrome_unchanged() {
 }
 
 #[test]
-fn a_plain_field_s_text_starts_two_points_in_and_a_boxed_field_s_eight() {
+fn fork_a_plain_field_s_text_starts_two_points_in_and_a_boxed_field_s_eight() {
     struct S {
         plain: TextEdit,
         boxed: TextEdit,

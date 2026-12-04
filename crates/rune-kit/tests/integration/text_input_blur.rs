@@ -114,7 +114,7 @@ fn return_submits_without_blur_and_moving_focus_blurs() {
 }
 
 #[test]
-fn a_focused_field_removed_from_the_view_blurs_once() {
+fn fork_a_focused_field_removed_from_the_view_blurs_once() {
     let mut rt = runtime();
     focus(&mut rt, |s| &mut s.input);
     type_text(&mut rt, "kept");

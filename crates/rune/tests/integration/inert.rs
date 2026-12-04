@@ -161,7 +161,7 @@ fn canvas_gestures_help_selection_and_held_hover_respect_inert() {
 }
 
 #[test]
-fn a_disabled_inert_control_still_shows_its_tooltips_and_takes_nothing_else() {
+fn fork_a_disabled_inert_control_still_shows_its_tooltips_and_takes_nothing_else() {
     #[derive(Default)]
     struct Unavailable {
         presses: u32,

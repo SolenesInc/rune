@@ -996,7 +996,7 @@ fn settings_notification_updates_reduced_transparency_and_queues_rebuild() {
 }
 
 #[test]
-fn an_element_that_holds_keys_is_the_focus_while_nothing_has_keyboard_focus() {
+fn fork_an_element_that_holds_keys_is_the_focus_while_nothing_has_keyboard_focus() {
     struct S { doc: bool, field: TextEdit }
     let mut rt = Runtime::new(S { doc: true, field: TextEdit::new("") }, |s: &S, _: &mut Cx<S>| {
         col()
@@ -1031,7 +1031,7 @@ fn an_element_that_holds_keys_is_the_focus_while_nothing_has_keyboard_focus() {
 }
 
 #[test]
-fn an_editor_that_draws_its_own_text_is_a_text_area_with_lines_and_a_caret() {
+fn fork_an_editor_that_draws_its_own_text_is_a_text_area_with_lines_and_a_caret() {
     struct Doc { text: String, caret: usize }
     let mut rt = Runtime::new(Doc { text: "# Plan\nship it\n".into(), caret: 2 }, |s: &Doc, _: &mut Cx<Doc>| {
         col().child(col().key("editor").role("textbox").label("Note").focusable(true).a11y_text(s.text.as_str(), s.caret, s.caret, Vec::new())
@@ -1086,7 +1086,7 @@ fn line_and_word_at_caret<S: 'static>(rt: &Runtime<S>, key: &str) -> (String, St
 }
 
 #[test]
-fn an_editor_that_draws_its_own_text_reads_each_wrapped_line_as_a_line() {
+fn fork_an_editor_that_draws_its_own_text_reads_each_wrapped_line_as_a_line() {
     struct Doc { caret: usize }
     let mut rt = Runtime::new(Doc { caret: 2 }, |s: &Doc, _: &mut Cx<Doc>| {
         col().child(col().key("editor").role("textbox").label("Note").focusable(true).a11y_text("alpha beta gamma\ndelta", s.caret, s.caret, vec![6, 11]))
@@ -1102,7 +1102,7 @@ fn an_editor_that_draws_its_own_text_reads_each_wrapped_line_as_a_line() {
 }
 
 #[test]
-fn a_word_past_a_line_s_255th_character_is_read_as_that_word() {
+fn fork_a_word_past_a_line_s_255th_character_is_read_as_that_word() {
     let words: Vec<String> = (0..100).map(|k| format!("w{k:03}")).collect();
     let line = words.join(" ");
     let caret = line.find("w070").unwrap() + 2;
@@ -1117,7 +1117,7 @@ fn a_word_past_a_line_s_255th_character_is_read_as_that_word() {
 }
 
 #[test]
-fn a_terminal_reads_its_screen_only_while_the_tree_is_read_and_again_when_it_says_it_changed() {
+fn fork_a_terminal_reads_its_screen_only_while_the_tree_is_read_and_again_when_it_says_it_changed() {
     struct Term { screen: String, reads: std::cell::Cell<u32> }
     let mut rt = Runtime::new(Term { screen: "$ ".into(), reads: Default::default() }, |_: &Term, _: &mut Cx<Term>| {
         col().child(crate::el().key("term").role("terminal").label("Shell").holds_keys(true).size(200.0, 100.0)

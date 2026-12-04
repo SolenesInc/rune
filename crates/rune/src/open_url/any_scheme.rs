@@ -28,5 +28,5 @@ impl crate::Tx {
 }
 
 #[cfg(test)]
-#[path = "any_scheme_tests.rs"]
-mod tests;
+#[path = "fork_any_scheme_tests.rs"]
+mod fork_tests;
