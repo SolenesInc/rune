@@ -7,3 +7,12 @@
 /// atlases dropped glyphs. Every sampled texture is `Private` and every write a staged blit, as
 /// before #1764.
 pub(super) const SHARED_SAMPLED_TEXTURES: bool = false;
+
+/// Sets the minimum on-screen duration (seconds) passed to Metal's
+/// `presentDrawable:afterMinimumDuration:` for the next present on `surface`. `None` (or `<= 0`)
+/// presents immediately on the next display refresh with `presentDrawable:`.
+pub fn set_present_min_duration(surface: &wgpu::Surface<'_>, secs: Option<f64>) {
+    if let Some(surface) = surface.as_custom::<super::surface::MetalSurface>() {
+        surface.set_present_min_duration(secs);
+    }
+}

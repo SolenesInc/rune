@@ -104,3 +104,13 @@ pub fn native(queue: &wgpu::Queue) -> bool {
         false
     }
 }
+
+/// Sets the minimum on-screen duration (seconds) for the next present on `surface` when running
+/// on Rune's native Metal backend (`presentDrawable:afterMinimumDuration:`). No-op otherwise.
+#[cfg(target_os = "macos")]
+pub fn set_present_min_duration(surface: &wgpu::Surface<'_>, secs: Option<f64>) {
+    #[cfg(feature = "metal-backend")]
+    metal::set_present_min_duration(surface, secs);
+    #[cfg(not(feature = "metal-backend"))]
+    let _ = (surface, secs);
+}

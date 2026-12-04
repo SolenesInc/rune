@@ -88,6 +88,7 @@ use objc2::runtime::ProtocolObject;
 use wgpu::custom::*;
 
 pub(crate) use device::{MetalDevice, Shared};
+pub use fork::set_present_min_duration;
 
 pub type Obj<P> = Retained<ProtocolObject<P>>;
 

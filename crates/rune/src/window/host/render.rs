@@ -513,6 +513,10 @@ pub(super) fn submit_and_present_window(
     l.window.pre_present_notify();
     #[cfg(target_os = "macos")]
     {
+        if let Some(surface) = l.surface.as_ref() {
+            let min_duration = l.native.pacing.as_ref().and_then(|p| p.present_min_duration());
+            crate::gpu::set_present_min_duration(surface, min_duration);
+        }
         let (draws, scale) = crate::system_material::present_draws(host.app.rt());
         l.native.materials.present(draws, scale, || gpu.queue.present(frame));
     }

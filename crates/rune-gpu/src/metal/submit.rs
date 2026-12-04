@@ -621,7 +621,12 @@ impl QueueInterface for MetalQueue {
                 }
             };
             if !output.transaction {
-                cb.presentDrawable(mtl_drawable);
+                let min_duration = output.present_min_duration();
+                if min_duration > 0.0 && min_duration.is_finite() {
+                    cb.presentDrawable_afterMinimumDuration(mtl_drawable, min_duration);
+                } else {
+                    cb.presentDrawable(mtl_drawable);
+                }
             }
             let wait_cb = output.transaction.then(|| cb.clone());
             self.0.commit_pending(&mut st, value, cb, keep, Some(drawable.clone()));
