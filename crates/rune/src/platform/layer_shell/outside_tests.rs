@@ -500,7 +500,8 @@ fn catcher_maps_after_own_configure_updates_holes_alone_and_destroys_in_order() 
     let _ = layer.dispatch();
 
     let s2 = log.wait_for(|s| {
-        s.events.iter().any(|e| matches!(e, WireEvent::SurfaceAttach { surface_id, buffer_id } if *surface_id == catcher_surface && *buffer_id != 0))
+        let attached = s.events.iter().position(|e| matches!(e, WireEvent::SurfaceAttach { surface_id, buffer_id } if *surface_id == catcher_surface && *buffer_id != 0));
+        attached.is_some_and(|at| s.events[at..].iter().any(|e| *e == WireEvent::SurfaceCommit { surface_id: catcher_surface }))
     });
     assert!(s2.events.iter().any(|e| matches!(e, WireEvent::CreateSinglePixel { rgba: [0, 0, 0, 0], .. })));
     assert!(s2.events.iter().any(|e| matches!(e, WireEvent::SetDestination { width: 1920, height: 1080, .. })));
