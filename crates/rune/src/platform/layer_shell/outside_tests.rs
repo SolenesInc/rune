@@ -445,7 +445,7 @@ fn probe_does_not_bind_catcher_managers() -> std::io::Result<()> {
 }
 
 #[test]
-fn catcher_maps_after_own_configure_updates_holes_alone_and_destroys_in_order() -> std::io::Result<()> {
+fn fork_catcher_maps_after_own_configure_updates_holes_alone_and_destroys_in_order() -> std::io::Result<()> {
     let (client, server) = UnixStream::pair()?;
     let (log, mut tx, server_thread) = spawn_compositor(
         server,

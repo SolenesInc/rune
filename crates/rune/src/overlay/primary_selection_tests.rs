@@ -195,7 +195,7 @@ mod linux {
     /// `wayland_wake::dispatch_pending_queues` in the same turn, writing the UTF-8 text to the
     /// peer's pipe without showing or drawing a frame.
     #[test]
-    fn wayland_hidden_overlay_serves_peer_primary_selection_send_without_drawing() -> std::io::Result<()> {
+    fn fork_wayland_hidden_overlay_serves_peer_primary_selection_send_without_drawing() -> std::io::Result<()> {
         primary_wire::shutdown();
         let (client, mut server) = UnixStream::pair()?;
         let mut server_tx = server.try_clone()?;
