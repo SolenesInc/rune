@@ -25,5 +25,5 @@ fn is_generic_mono(f: &FontFamilyName<'_>) -> bool {
 }
 
 #[cfg(test)]
-#[path = "generic_mono_tests.rs"]
-mod tests;
+#[path = "fork_generic_mono_tests.rs"]
+mod fork_tests;

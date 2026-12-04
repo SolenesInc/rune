@@ -150,7 +150,7 @@ fn host_resume_and_try_create_route_through_resume_action_and_create_visible() {
 }
 
 #[test]
-fn show_key_shows_as_show_does_then_takes_the_keys_without_activating() {
+fn fork_show_key_shows_as_show_does_then_takes_the_keys_without_activating() {
     for found in [HIDDEN, SHOWN, COVERED, MINIMIZED] {
         let show = effects(Reveal::Show, found);
         let key = effects(Reveal::Key, found);

@@ -7,7 +7,7 @@ const INTER: &[u8] = include_bytes!("../../rune/assets/Inter-Regular.ttf");
 const PLEX: &[u8] = include_bytes!("../../rune/assets/IBMPlexMono-Regular.ttf");
 
 #[test]
-fn text_measures_with_the_apps_fonts_only() {
+fn fork_text_measures_with_the_apps_fonts_only() {
     without_system_fonts(PLEX);
     let mut system = TextSystem::new(&[INTER], ("Inter", "Menlo, DejaVu Sans Mono, Liberation Mono, ui-monospace"));
     let fonts = |system: &mut TextSystem, text: &str, style: TextStyle| -> Vec<Vec<u8>> {

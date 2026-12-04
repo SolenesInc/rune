@@ -431,7 +431,7 @@ fn a_compositor_that_redraws_never_counts_as_unchanged() {
 fn sends_the_key_away(_: &mut u32, _: &crate::KeyEvent, tx: &mut Tx) -> bool { tx.live_only(); true }
 
 #[test]
-fn a_key_that_changes_nothing_on_screen_presents_no_frame() {
+fn fork_a_key_that_changes_nothing_on_screen_presents_no_frame() {
     let mut host = CompHost::new(Some(false), still);
     host.rt.on_key = Some(sends_the_key_away);
     host.rt.check_live_only(false);

@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn prose_sets_as_the_tauri_reader_sets_it() {
+    fn fork_prose_sets_as_the_tauri_reader_sets_it() {
         let cases: &[(&str, Option<char>, &str)] = &[
             ("Wait...", None, "Wait…"),
             ("a---b", None, "a—b"),

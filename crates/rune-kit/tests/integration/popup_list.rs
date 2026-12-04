@@ -486,7 +486,7 @@ fn popup_list_build_list_mounts_standalone_listbox_with_handlers_and_empty_state
 }
 
 #[test]
-fn the_popup_body_is_no_unnamed_button_to_a_screen_reader() {
+fn fork_the_popup_body_is_no_unnamed_button_to_a_screen_reader() {
     let rt = runtime(3);
     fn role_of(node: &serde_json::Value, key: &str) -> Option<String> {
         if node["key"] == key {

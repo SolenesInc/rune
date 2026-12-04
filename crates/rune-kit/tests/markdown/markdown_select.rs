@@ -322,7 +322,7 @@ fn glyphs_of(rt: &Runtime<Noted>, key: &str) -> Vec<(f32, f32)> {
 /// A drag that starts on a link selects from it and opens nothing, and its press takes the
 /// keyboard from the field, so the copy chord copies the selection.
 #[test]
-fn a_drag_from_a_link_selects_and_copies_though_a_field_held_the_keyboard() {
+fn fork_a_drag_from_a_link_selects_and_copies_though_a_field_held_the_keyboard() {
     let mut rt = noted_runtime();
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
@@ -338,7 +338,7 @@ fn a_drag_from_a_link_selects_and_copies_though_a_field_held_the_keyboard() {
 
 /// A click on the link still opens it though a field held the keyboard.
 #[test]
-fn a_click_on_a_link_still_opens_it_though_a_field_held_the_keyboard() {
+fn fork_a_click_on_a_link_still_opens_it_though_a_field_held_the_keyboard() {
     let mut rt = noted_runtime();
     let link = link_rect(&rt);
     let at = (link[0] + link[2] / 2.0, link[1] + link[3] / 2.0);

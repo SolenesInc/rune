@@ -12,7 +12,7 @@ mod avif;
 mod cache;
 mod decode;
 #[cfg(test)]
-mod across_tests;
+mod fork_across_tests;
 #[cfg(test)]
 mod decode_tests;
 mod freedesktop;

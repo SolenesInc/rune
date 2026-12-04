@@ -753,5 +753,5 @@ impl RuntimeCore {
 mod key_preview_tests;
 
 #[cfg(test)]
-#[path = "field_key_tests.rs"]
-mod field_key_tests;
+#[path = "fork_field_key_tests.rs"]
+mod fork_field_key_tests;

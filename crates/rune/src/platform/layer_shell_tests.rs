@@ -529,8 +529,10 @@ fn spawn_mock_compositor(mut server: std::os::unix::net::UnixStream) -> (std::sy
     (shell_destroyed, handle)
 }
 
+/// The fork's copy calls `layer_shell()`, which replaced `SharedGlobals::shell()` in upstream's
+/// `1f3a96306`; upstream's still calls `shell()` and does not compile on Linux.
 #[test]
-fn drop_destroys_all_proxies_and_drains_queued_events_so_event_queue_does_not_leak() -> std::io::Result<()> {
+fn fork_drop_destroys_all_proxies_and_drains_queued_events_so_event_queue_does_not_leak() -> std::io::Result<()> {
     use std::os::unix::net::UnixStream;
     use std::ptr::NonNull;
     use std::sync::atomic::Ordering;

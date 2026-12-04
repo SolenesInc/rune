@@ -12,7 +12,7 @@ fn as_mac() {
 }
 
 #[test]
-fn the_platform_variable_runs_the_macs_keymap() {
+fn fork_the_platform_variable_runs_the_macs_keymap() {
     as_mac();
     let chord: Chord = "mod+b".parse().unwrap();
     assert_eq!(chord.label(), "⌘B");
@@ -31,7 +31,7 @@ fn chrome_view(_: &(), cx: &mut Cx<()>) -> El {
 }
 
 #[test]
-fn a_run_without_a_window_reports_the_traffic_lights_and_the_title_bar() {
+fn fork_a_run_without_a_window_reports_the_traffic_lights_and_the_title_bar() {
     as_mac();
     let app = App::new(AppSpec::new("t", (400.0, 300.0), || (), chrome_view)).titlebar(Titlebar::new(38.0).traffic_lights(14.0, 12.0));
     let mut rt = app.headless_runtime((400.0, 300.0), Env::new(true, 2.0));
@@ -71,7 +71,7 @@ fn field_runtime() -> Runtime<Field> {
 }
 
 #[test]
-fn the_field_menu_is_the_macs() {
+fn fork_the_field_menu_is_the_macs() {
     as_mac();
     let mut rt = field_runtime();
     rt.secondary_down(40.0, 28.0);
@@ -83,7 +83,7 @@ fn the_field_menu_is_the_macs() {
 }
 
 #[test]
-fn command_y_is_no_redo_and_reaches_the_app() {
+fn fork_command_y_is_no_redo_and_reaches_the_app() {
     as_mac();
     let mut rt = field_runtime();
     let command_y = KeyEvent { key: Key::Command('y'), mods: Mods { cmd: true, ..Mods::default() } };
@@ -102,7 +102,7 @@ fn script_key(_: &mut (), k: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 #[test]
-fn a_scripts_cmd_is_the_command_key() {
+fn fork_a_scripts_cmd_is_the_command_key() {
     as_mac();
     let dir = std::env::temp_dir().join(format!("rune-platform-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

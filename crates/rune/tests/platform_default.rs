@@ -4,7 +4,7 @@
 use rune::KeyPlatform;
 
 #[test]
-fn a_default_holds_and_a_later_different_one_panics() {
+fn fork_a_default_holds_and_a_later_different_one_panics() {
     unsafe { std::env::remove_var("RUNE_PLATFORM") };
     let other = if cfg!(target_os = "macos") { KeyPlatform::Linux } else { KeyPlatform::Mac };
     KeyPlatform::set_default(other);

@@ -762,7 +762,7 @@ fn memo_root_motion_overrides_invalidate_reuse_when_changed() {
 }
 
 #[test]
-fn a_travelling_exit_asked_to_leave_opaque_slides_out_whole_while_one_in_place_fades() {
+fn fork_a_travelling_exit_asked_to_leave_opaque_slides_out_whole_while_one_in_place_fades() {
     fn view(s: &(bool, Transition), _: &mut Cx<(bool, Transition)>) -> El {
         col().size(200.0, 100.0).clip_rounded(0.0).children(s.0.then(|| el().key("page").size(200.0, 100.0)
             .transition(s.1)))
@@ -790,7 +790,7 @@ fn a_travelling_exit_asked_to_leave_opaque_slides_out_whole_while_one_in_place_f
 }
 
 #[test]
-fn a_child_that_asked_for_no_motion_leaves_at_once_under_its_parents_child_exit() {
+fn fork_a_child_that_asked_for_no_motion_leaves_at_once_under_its_parents_child_exit() {
     fn view(shown: &bool, _: &mut Cx<bool>) -> El {
         let children = shown.then(|| [
             el().key("page").size(100.0, 100.0),

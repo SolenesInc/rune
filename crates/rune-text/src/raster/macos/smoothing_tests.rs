@@ -560,7 +560,7 @@ fn rasterize_cost() {
 /// A glyph from `smoothed_glyph` is dilated by its ink: light ink takes more coverage than dark,
 /// and dark ink more than the outline undilated.
 #[test]
-fn a_smoothed_glyph_grows_with_its_inks_luminance() {
+fn fork_a_smoothed_glyph_grows_with_its_inks_luminance() {
     let font = FontRef::from_index(INTER, 0).unwrap();
     let glyph = font.charmap().map('l');
     let mut cx = ScaleContext::new();

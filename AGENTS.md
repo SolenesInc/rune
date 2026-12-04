@@ -7,11 +7,11 @@ A Rust GPU UI framework (wgpu, winit) for apps that feel like SwiftUI on iOS at 
 
 This is SolenesInc/rune, attn's own fork of upstream anomalyco/rune; attn's `docs/internal/rune-fork.md` has the rules. Apps pin revisions of `main`, which is never rewritten; attn's `scripts/rune-bump` brings a branch into it.
 
-- Every change comes with a test that fails without it and, in the same commit, a row in `FORK.md` that names the test, or an extension of its row. `scripts/rune-bump` runs those tests and fails on a commit that records itself nowhere in `FORK.md`.
+- Every change comes with a test that fails without it, in the same commit, and the test's path contains `fork_`: a `fork_*.rs` file, or a `fork_*` function inside one of upstream's test modules. These tests are the fork's ledger (`FORK.md`); `scripts/fork-tests.sh` runs them, and attn's `scripts/rune-bump` runs them and fails on a commit to `crates/` that adds or changes none.
 - Put new fork code in a file of its own where Rust allows, such as an inherent `impl` in its own module: upstream moves files constantly, and every line of ours in its files conflicts again at the next merge of upstream.
 - Run tests through `scripts/test.sh`, which passes its arguments to `cargo test`. Run the `rune` lib tests with `-- --test-threads=1`: in parallel, the GPU tests can deadlock in `wgpu_hal`.
-- CI is the `fork tests` workflow (the whole suite on Linux and macOS) and the `file size` workflow, on each push to `main` and on request. Windows, web and iOS paths are edited by reading and not compiled.
-- Upstream's changelog does not apply here: `FORK.md` is this repository's record of what changed. Never open issues, pull requests or discussions on anomalyco/rune.
+- CI is the `fork tests` workflow (the whole suite and the fork's tests on Linux and macOS) and the `file size` workflow, on each push to `main` and on request. Windows, web and iOS paths are edited by reading and not compiled.
+- Upstream's changelog does not apply here: the fork's tests are this repository's record of what changed. Never open issues, pull requests or discussions on anomalyco/rune.
 
 ## Layout
 

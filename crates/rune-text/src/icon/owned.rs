@@ -170,5 +170,5 @@ impl IconSource {
 }
 
 #[cfg(test)]
-#[path = "owned_tests.rs"]
-mod tests;
+#[path = "fork_owned_tests.rs"]
+mod fork_tests;

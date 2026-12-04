@@ -41,5 +41,5 @@ pub(crate) fn inspect<S: 'static>(rt: &mut Runtime<S>, f: Inspection<S>) -> bool
 }
 
 #[cfg(test)]
-#[path = "inspect_tests.rs"]
-mod tests;
+#[path = "fork_inspect_tests.rs"]
+mod fork_tests;

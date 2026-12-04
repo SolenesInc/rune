@@ -20,5 +20,5 @@ pub(crate) fn holds_window_layer(data: &[ElData]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "window_layer_tests.rs"]
-mod tests;
+#[path = "fork_window_layer_tests.rs"]
+mod fork_tests;

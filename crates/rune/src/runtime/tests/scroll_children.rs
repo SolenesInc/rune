@@ -279,7 +279,7 @@ fn scroll_into_view_of_a_virtual_row_taller_than_the_viewport_lands_its_end_from
 }
 
 #[test]
-fn scroll_row_into_view_of_a_virtual_row_taller_than_the_viewport_lands_its_start_from_above() {
+fn fork_scroll_row_into_view_of_a_virtual_row_taller_than_the_viewport_lands_its_start_from_above() {
     for tail in [0usize, 1, 2, 5] {
         let (first, again) = reveal_tall_row(tail, |tx| tx.scroll_row_into_view_in("scroll", "r30"));
         assert!(

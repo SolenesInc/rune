@@ -213,7 +213,7 @@ fn a_drawing_is_the_card_without_its_padding() {
 
 /// A drawing says how much it shrank to fit, so a viewer can tell a diagram too small to read.
 #[test]
-fn a_drawing_says_the_scale_it_draws_at() {
+fn fork_a_drawing_says_the_scale_it_draws_at() {
     let narrow = DiagramStyle { max_width: 420.0, ..DiagramStyle::neutral(true) };
     let shrunk = render_drawing(WIDE_SEQUENCE, &narrow, Hover::Off, narrow.text).expect("draws");
     assert!((shrunk.scale - 0.75).abs() < 1e-4, "{}", shrunk.scale);
@@ -383,7 +383,7 @@ fn a_parser_panic_costs_a_diagram_not_the_app() {
 
 
 #[test]
-fn skipped_lists_the_statements_a_drawn_diagram_leaves_out() {
+fn fork_skipped_lists_the_statements_a_drawn_diagram_leaves_out() {
     let cases: &[(&str, &[&str])] = &[
         ("flowchart LR\n  A --> B\n  %% a comment\n  A ==>>>> \n  click A call cb()\n", &["A ==>>>>"]),
         ("sequenceDiagram\n  A->>B: hi\n  A~~B: what\n  Note over A: fine\n", &["A~~B: what"]),

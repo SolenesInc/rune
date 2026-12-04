@@ -800,7 +800,7 @@ fn nested(_: &(), _: &mut Cx<()>) -> El {
 }
 
 #[test]
-fn scroll_into_view_reveals_through_every_scroll_view_around_the_element() {
+fn fork_scroll_into_view_reveals_through_every_scroll_view_around_the_element() {
     let mut rt = Runtime::new((), nested, (300.0, 200.0), Env::new(true, 1.0));
     for _ in 0..4 { rt.frame(0.0); }
     let shown = |rt: &Runtime<()>| {

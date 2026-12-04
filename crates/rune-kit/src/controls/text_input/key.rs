@@ -30,5 +30,5 @@ impl TextField {
 }
 
 #[cfg(test)]
-#[path = "key_tests.rs"]
-mod tests;
+#[path = "fork_key_tests.rs"]
+mod fork_tests;

@@ -715,7 +715,7 @@ fn focused_field(bound: bool) -> Runtime<Field> {
 fn option() -> crate::Mods { crate::Mods { alt: true, ..crate::Mods::default() } }
 
 #[test]
-fn an_option_dead_key_runs_the_shortcut_on_its_key_and_types_nothing() {
+fn fork_an_option_dead_key_runs_the_shortcut_on_its_key_and_types_nothing() {
     let mut rt = focused_field(true);
     let accent = KeyEvent { key: Key::Dead('´'), mods: option() };
     rt.physical_then(PhysicalInput::Key { key: PhysicalKeyCode::KeyE, mods: accent.mods, pressed: true, repeat: false, text: None, consumed_mods: Default::default() },
@@ -726,7 +726,7 @@ fn an_option_dead_key_runs_the_shortcut_on_its_key_and_types_nothing() {
 }
 
 #[test]
-fn a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_the_accent() {
+fn fork_a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_the_accent() {
     let mut rt = focused_field(true);
     rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), Ime::Preedit("´".into(), Some((0, 2)), Vec::new()));
     rt.frame(0.0);
@@ -736,7 +736,7 @@ fn a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_the_acc
 }
 
 #[test]
-fn a_dead_key_no_handler_takes_composes_its_accent_into_the_next_character() {
+fn fork_a_dead_key_no_handler_takes_composes_its_accent_into_the_next_character() {
     let mut rt = focused_field(false);
     rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), Ime::Preedit("´".into(), Some((0, 2)), Vec::new()));
     rt.frame(0.0);

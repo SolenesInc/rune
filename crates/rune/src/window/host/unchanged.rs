@@ -14,5 +14,5 @@ pub(in crate::window) fn report_unchanged(reports: &mut FrameReports, app: &mut 
 }
 
 #[cfg(test)]
-#[path = "unchanged_tests.rs"]
-mod tests;
+#[path = "fork_unchanged_tests.rs"]
+mod fork_tests;

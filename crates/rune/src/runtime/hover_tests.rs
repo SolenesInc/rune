@@ -55,7 +55,7 @@ fn default_hover_matches_explicit_trajectories_through_scroll_and_reversal() {
 /// settle itself starts by laying a row out under the resting pointer: frames that move no time
 /// then bring the window to rest.
 #[test]
-fn settle_all_lands_the_hover_with_the_rest_of_the_motion() {
+fn fork_settle_all_lands_the_hover_with_the_rest_of_the_motion() {
     fn settles(rt: &mut Runtime<State>) -> bool {
         rt.settle_all();
         rt.frame(0.0);

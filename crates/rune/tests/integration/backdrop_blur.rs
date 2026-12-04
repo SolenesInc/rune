@@ -450,7 +450,7 @@ fn reduced_transparency_skips_backdrop_blur_rebuilds_view_and_keeps_fill() {
 }
 
 #[test]
-fn a_blur_reads_as_layered_inside_a_layer_and_not_under_its_own_fade() {
+fn fork_a_blur_reads_as_layered_inside_a_layer_and_not_under_its_own_fade() {
     let mut rt = Runtime::new(Grouped, grouped, (200.0, 120.0), Env::new(false, 1.0));
     rt.frame(0.0);
     assert_eq!(rt.layered_backdrop_blurs.len(), 1, "inside a half-faded group");
@@ -474,7 +474,7 @@ fn opening(s: &Opening, _: &mut Cx<Opening>) -> El {
 }
 
 #[test]
-fn a_blur_under_a_fading_group_reads_as_layered_from_the_fades_first_frame() {
+fn fork_a_blur_under_a_fading_group_reads_as_layered_from_the_fades_first_frame() {
     let mut rt = Runtime::new(Opening::default(), opening, (200.0, 120.0), Env::new(false, 1.0));
     rt.frame(0.0);
     rt.update(|s, _| s.open = true);

@@ -77,8 +77,11 @@ fn create_test_surface(conn: &Connection) -> (wayland_client::globals::GlobalLis
     (globals, queue, compositor, surface)
 }
 
+/// Asks `needs_wake_on_read` where upstream asked `has_pending_events`, which answers only for
+/// events libwayland has not sorted yet, and the host's read had already sorted the token's `done`.
+/// Drops its own surface setup before joining the server thread, which otherwise waits forever.
 #[test]
-fn external_link_wire_sends_serial_surface_without_app_id_destroys_on_done_timeout_flush_and_seat_remove() -> std::io::Result<()> {
+fn fork_external_link_wire_sends_serial_surface_without_app_id_destroys_on_done_timeout_flush_and_seat_remove() -> std::io::Result<()> {
     let (client, mut server) = UnixStream::pair()?;
     let mut server_tx = server.try_clone()?;
     let (op_tx, op_rx) = mpsc::channel::<TokenWireOp>();
