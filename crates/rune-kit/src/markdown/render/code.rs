@@ -455,9 +455,9 @@ impl Renderer {
     /// (or for a type it doesn't draw), its source as a code block. While [`Renderer::streaming`],
     /// a fence whose header may yet draw shows nothing until it does, so the source never
     /// flashes before the diagram.
-    pub(in crate::markdown) fn mermaid(&self, src: &str, source: Option<&Source>, map: Option<&SpanMap>, index: usize) -> El {
+    pub(in crate::markdown) fn mermaid(&self, src: &str, source: Option<&Source>, map: Option<&SpanMap>, index: usize, room: f32) -> El {
         #[cfg(not(feature = "mermaid"))]
-        let _ = index;
+        let _ = (index, room);
         #[cfg(feature = "mermaid")]
         {
             let open = source.is_some_and(|s| s.open);
@@ -465,10 +465,10 @@ impl Renderer {
             // The card sits in a bare holder, so a fence that draws nothing yet holds its place
             // and the card mounts into it (fading in) rather than the block turning into one.
             let holder = || col().w_full().transition(rune::Transition::none());
-            if let Some(d) = crate::mermaid::diagram(lines, &self.s.diagram, self.streaming, open) {
+            if let Some(d) = crate::mermaid::diagram(lines, &DiagramPaint { max_width: room, ..self.s.diagram }, self.streaming, open) {
                 let card = d.key("card");
                 let card = match &self.diagram_frame {
-                    Some(f) => f(card, &DiagramFrame { index, source: lines, open }),
+                    Some(f) => f(card, &DiagramFrame { index, source: lines, open, room }),
                     None => card,
                 };
                 return holder().child(card);
@@ -479,7 +479,7 @@ impl Renderer {
             // Mermaid source fallback stays unwrapped; wrapping applies to regular code blocks.
             let shown = col().w_full().child(self.code(src, source, map, false).key("source"));
             match &self.diagram_source_frame {
-                Some(f) if !open => f(shown, &DiagramFrame { index, source: src, open }),
+                Some(f) if !open => f(shown, &DiagramFrame { index, source: src, open, room }),
                 _ => shown,
             }
         }

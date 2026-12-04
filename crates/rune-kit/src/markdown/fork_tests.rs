@@ -734,3 +734,31 @@ fn drawn_blocks_span_their_lines_and_texts_say_where_they_sit() {
     use DrawnStep::*;
     assert_eq!(at, [&[Block(0)][..], &[Block(1)], &[Block(2), Item(0), Block(0)], &[Block(2), Item(1), Block(0)]]);
 }
+
+
+#[cfg(feature = "mermaid")]
+#[test]
+fn a_diagram_is_laid_out_for_the_room_of_its_block_capped_by_the_diagram_max_width() {
+    const MEASURE: f32 = 620.0;
+    const CHAIN: &str = "flowchart LR\n  A[Plant the seed] --> B[Read the plan] --> C[Change the fork] --> D[Bump the pin] --> E[Land attn] --> F[Review it] --> G[Harvest the seed]\n";
+    fn view((src, column, cap): &(String, f32, f32), _: &mut Cx<(String, f32, f32)>) -> El {
+        let style = MarkdownStyle::from_kit(&Kit::neutral(true)).text_width(*column).prose_measure(MEASURE).diagram_max_width(*cap);
+        col().w_full().child(Markdown::new(src.clone()).style(style).build(&Kit::neutral(true)))
+    }
+    let figure = |src: &str, column: f32, cap: f32| {
+        let mut rt = Runtime::new((src.to_owned(), column, cap), view, (column, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let card = elements.iter().find(|e| e.role == "figure").expect("a drawn diagram");
+        let node = |n: &str| elements.iter().find(|e| e.key.as_deref() == Some(n)).unwrap_or_else(|| panic!("no node {n}")).rect;
+        let (first, last) = (node("n:A"), node("n:G"));
+        (last[0] > first[0] + first[2] && last[1] == first[1], (card.rect[0] + card.rect[2]).round())
+    };
+    let fence = format!("```mermaid\n{CHAIN}```\n");
+    let listed = format!("- An item\n\n  ```mermaid\n{}  ```\n", CHAIN.lines().map(|l| format!("  {l}\n")).collect::<String>());
+    let uncapped = f32::INFINITY;
+    assert_eq!(figure(&fence, 2200.0, uncapped).0, true, "the whole column keeps it left to right");
+    assert_eq!(figure(&listed, 2200.0, uncapped), (true, 2200.0), "in a list it runs from the measure's start to the column's end");
+    assert_eq!(figure(&fence, 400.0, uncapped).0, false, "a narrow column turns it top-down");
+    assert_eq!(figure(&fence, 2200.0, 680.0).0, false, "the diagram max width caps the room");
+}
