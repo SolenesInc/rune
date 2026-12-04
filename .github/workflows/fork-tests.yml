@@ -14,6 +14,9 @@ on:
         description: Run only the tests FORK.md lists under "Upstream's failing tests" (scripts/test.sh --upstream-red)
         type: boolean
         default: false
+      gui_suites:
+        description: macos_harness GUI suites to run with RUNE_GUI_TESTS=1, separated by spaces; attn's scripts/rune-bump names the ones FORK.md lists
+        default: ""
 
 permissions:
   contents: read
@@ -27,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     env:
@@ -44,4 +47,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: scripts/test.sh ${{ inputs.upstream_red && '--upstream-red' || '' }} -p rune -p rune-gpu -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1
+      - if: runner.os == 'macOS' && inputs.gui_suites != ''
+        env:
+          RUNE_GUI_TESTS: 1
+          GUI_SUITES: ${{ inputs.gui_suites }}
+        run: scripts/test.sh -p rune --test macos_harness -- --exact $GUI_SUITES
+      - if: ${{ !cancelled() }}
+        run: scripts/test.sh ${{ inputs.upstream_red && '--upstream-red' || '' }} -p rune -p rune-gpu -p rune-mermaid -p rune-kit --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1

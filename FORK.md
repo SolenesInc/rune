@@ -33,7 +33,12 @@ forms:
 
 Follow a test with `(macOS)` or `(Linux)`, after any crate, when it runs only
 there. `scripts/rune-bump` runs each with `-p <crate>`. A named test must pass;
-a module or file must pass at least one test and fail none.
+a module or file must pass at least one test and fail none. A suite of a
+`harness = false` target, such as `crates/rune/tests/macos_harness/<suite>.rs`,
+passes when it prints `<suite>: ok`; one that skips does not pass. A test for
+the other platform passes in the `fork tests` workflow, which `rune-bump` runs
+on the new `main`, asking its macOS job to run the `macos_harness` suites
+named here with `RUNE_GUI_TESTS=1`.
 
 | Change | Why it lives in Rune | Test |
 |---|---|---|
