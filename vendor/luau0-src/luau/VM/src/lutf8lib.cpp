@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "linterrupt.h"
 
 #define MAXUNICODE 0x10FFFF
 
@@ -70,15 +71,18 @@ static int utflen(lua_State* L)
     luaL_argcheck(L, --posj < (int)len, 3, "final position out of string");
     while (posi <= posj)
     {
-        const char* s1 = utf8_decode(s + posi, NULL);
-        if (s1 == NULL)
-        {                                 // conversion error?
-            lua_pushnil(L);               // return nil ...
-            lua_pushinteger(L, posi + 1); // ... and current position
-            return 2;
+        luaI_interrupt(L);
+        for (int stop = n + LUAI_INTERRUPTITEMS; n < stop && posi <= posj; n++)
+        {
+            const char* s1 = utf8_decode(s + posi, NULL);
+            if (s1 == NULL)
+            {                                 // conversion error?
+                lua_pushnil(L);               // return nil ...
+                lua_pushinteger(L, posi + 1); // ... and current position
+                return 2;
+            }
+            posi = (int)(s1 - s);
         }
-        posi = (int)(s1 - s);
-        n++;
     }
     lua_pushinteger(L, n);
     return 1;
@@ -210,6 +214,7 @@ static int byteoffset(lua_State* L)
         {
             while (n < 0 && posi > 0)
             { // move back
+                luaI_interruptitems(L, n);
                 do
                 { // find beginning of previous character
                     posi--;
@@ -222,6 +227,7 @@ static int byteoffset(lua_State* L)
             n--; // do not move for 1st character
             while (n > 0 && posi < (int)len)
             {
+                luaI_interruptitems(L, n);
                 do
                 { // find beginning of next character
                     posi++;

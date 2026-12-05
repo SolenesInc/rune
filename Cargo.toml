@@ -203,6 +203,13 @@ accesskit_unix = { path = "vendor/accesskit_unix" }
 # a merged cell. Re-made by
 # `scripts/vendor-accesskit-macos.sh <version>` when AccessKit is bumped; apps that build Rune patch it too.
 accesskit_macos = { path = "vendor/accesskit_macos" }
+# luau0-src as published plus `vendor/luau0-src.patch`: Luau's built-in loops that can outlast a
+# script's time limit call the host's interrupt every few thousand bytes or elements, as Luau's
+# pattern matching does, so rune-luau's watchdog cuts `table.sort` of a million numbers instead of
+# holding the thread for its whole run; `scripts/vendor-luau0-src.sh` lists the loops. Re-made by
+# `scripts/vendor-luau0-src.sh <version>` when mlua moves to another luau0-src; apps that build
+# rune-luau patch it too.
+luau0-src = { path = "vendor/luau0-src" }
 
 [workspace.package]
 edition = "2024"

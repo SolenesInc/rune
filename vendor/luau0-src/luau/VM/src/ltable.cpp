@@ -31,6 +31,7 @@
 #include "lmem.h"
 #include "lnumutils.h"
 #include "ltm.h"
+#include "linterrupt.h"
 
 #include <string.h>
 
@@ -1423,7 +1424,12 @@ int luaH_getn(LuaTable* t)
     }
 }
 
-LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+static void copyplain(lua_State* L, void* dst, const void* src, size_t size)
+{
+    memcpy(dst, src, size);
+}
+
+static LuaTable* clonewith(lua_State* L, LuaTable* tt, void (*copy)(lua_State*, void*, const void*, size_t))
 {
     LuaTable* t = luaM_newgco(L, LuaTable, sizeof(LuaTable), L->activememcat, LUA_TTABLE);
     luaC_init(L, t, LUA_TTABLE);
@@ -1444,7 +1450,7 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
         maybesetaboundary(t, getaboundary(tt));
         t->sizearray = tt->sizearray;
 
-        memcpy(t->array, tt->array, t->sizearray * sizeof(TValue));
+        copy(L, t->array, tt->array, t->sizearray * sizeof(TValue));
     }
 
     if (tt->node != dummynode)
@@ -1453,11 +1459,21 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
         t->lsizenode = tt->lsizenode;
         t->nodemask8 = tt->nodemask8;
-        memcpy(t->node, tt->node, size * sizeof(LuaNode));
+        copy(L, t->node, tt->node, size * sizeof(LuaNode));
         t->lastfree = tt->lastfree;
     }
 
     return t;
+}
+
+LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+{
+    return clonewith(L, tt, copyplain);
+}
+
+LuaTable* luaH_cloneinterruptible(lua_State* L, LuaTable* tt)
+{
+    return clonewith(L, tt, luaI_memcpy);
 }
 
 void luaH_clear(LuaTable* tt)

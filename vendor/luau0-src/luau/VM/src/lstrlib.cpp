@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lstring.h"
+#include "linterrupt.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -53,8 +54,13 @@ static int str_reverse(lua_State* L)
     const char* s = luaL_checklstring(L, 1, &l);
     luaL_Strbuf b;
     char* ptr = luaL_buffinitsize(L, &b, l);
-    while (l--)
-        *ptr++ = s[l];
+    while (l > 0)
+    {
+        luaI_interrupt(L);
+        size_t stop = l > LUAI_INTERRUPTBYTES ? l - LUAI_INTERRUPTBYTES : 0;
+        while (l > stop)
+            *ptr++ = s[--l];
+    }
     luaL_pushresultsize(&b, ptr - b.p);
     return 1;
 }
@@ -65,8 +71,13 @@ static int str_lower(lua_State* L)
     const char* s = luaL_checklstring(L, 1, &l);
     luaL_Strbuf b;
     char* ptr = luaL_buffinitsize(L, &b, l);
-    for (size_t i = 0; i < l; i++)
-        *ptr++ = tolower(uchar(s[i]));
+    for (size_t chunk = 0; chunk < l; chunk += LUAI_INTERRUPTBYTES)
+    {
+        luaI_interrupt(L);
+        size_t stop = l - chunk > LUAI_INTERRUPTBYTES ? chunk + LUAI_INTERRUPTBYTES : l;
+        for (size_t i = chunk; i < stop; i++)
+            *ptr++ = tolower(uchar(s[i]));
+    }
     luaL_pushresultsize(&b, l);
     return 1;
 }
@@ -77,8 +88,13 @@ static int str_upper(lua_State* L)
     const char* s = luaL_checklstring(L, 1, &l);
     luaL_Strbuf b;
     char* ptr = luaL_buffinitsize(L, &b, l);
-    for (size_t i = 0; i < l; i++)
-        *ptr++ = toupper(uchar(s[i]));
+    for (size_t chunk = 0; chunk < l; chunk += LUAI_INTERRUPTBYTES)
+    {
+        luaI_interrupt(L);
+        size_t stop = l - chunk > LUAI_INTERRUPTBYTES ? chunk + LUAI_INTERRUPTBYTES : l;
+        for (size_t i = chunk; i < stop; i++)
+            *ptr++ = toupper(uchar(s[i]));
+    }
     luaL_pushresultsize(&b, l);
     return 1;
 }
@@ -106,21 +122,21 @@ static int str_rep(lua_State* L)
     size_t left = l * n;
     size_t step = l;
 
-    memcpy(ptr, s, l);
+    luaI_memcpy(L, ptr, s, l);
     ptr += l;
     left -= l;
 
     // use the increasing 'pattern' inside our target buffer to fill the next part
     while (step < left)
     {
-        memcpy(ptr, start, step);
+        luaI_memcpy(L, ptr, start, step);
         ptr += step;
         left -= step;
         step <<= 1;
     }
 
     // fill tail
-    memcpy(ptr, start, left);
+    luaI_memcpy(L, ptr, start, left);
     ptr += left;
 
     luaL_pushresultsize(&b, l * n);
@@ -1202,6 +1218,7 @@ static int str_split(lua_State* L)
 
             for (const char* iter = haystack; iter < end; iter++)
             {
+                luaI_interruptitems(L, numMatches);
                 lua_pushlstring(L, iter, 1);
                 lua_rawseti(L, -2, ++numMatches);
             }
@@ -1216,12 +1233,16 @@ static int str_split(lua_State* L)
 
             int count = 1;
             for (const char* iter = haystack; (iter = (const char*)memchr(iter, sep, end - iter)) != NULL; iter++)
+            {
+                luaI_interruptitems(L, count);
                 count++;
+            }
 
             lua_createtable(L, count, 0);
 
             for (const char* found; (found = (const char*)memchr(spanStart, sep, end - spanStart)) != NULL; spanStart = found + 1)
             {
+                luaI_interruptitems(L, numMatches);
                 lua_pushlstring(L, spanStart, found - spanStart);
                 lua_rawseti(L, -2, ++numMatches);
             }
@@ -1239,6 +1260,7 @@ static int str_split(lua_State* L)
 
                 for (const char* iter = haystack; iter <= last;)
                 {
+                    luaI_interruptbytes(L, iter - haystack);
                     // the first and the last characters are checked inline to avoid a memcmp call at most positions
                     if (iter[0] == needle[0] && iter[needleLen - 1] == needle[needleLen - 1] && memcmp(iter, needle, needleLen) == 0)
                     {
@@ -1276,6 +1298,7 @@ static int str_split(lua_State* L)
         // buffer.
         for (const char* iter = begin; iter <= end - needleLen; iter++)
         {
+            luaI_interruptbytes(L, iter - begin);
             // Use of memcmp here instead of strncmp is so that we allow embedded
             // nulls to be used in either of the haystack or the needle strings.
             // Most Lua string APIs allow embedded nulls, and this should be no

@@ -31,6 +31,7 @@ LUAI_FUNC int luaH_next(lua_State* L, LuaTable* t, StkId key);
 LUAI_FUNC int luaH_rawfind(LuaTable* t, int startpos, StkId value);
 LUAI_FUNC int luaH_getn(LuaTable* t);
 LUAI_FUNC LuaTable* luaH_clone(lua_State* L, LuaTable* tt);
+LUAI_FUNC LuaTable* luaH_cloneinterruptible(lua_State* L, LuaTable* tt);
 LUAI_FUNC void luaH_clear(LuaTable* tt);
 LUAI_FUNC void luaH_setreadonly(lua_State* L, LuaTable* t, bool readonly);
 LUAI_FUNC int luaH_getreadonly(LuaTable* t);

@@ -10,6 +10,7 @@
 #include "lgc.h"
 #include "ldebug.h"
 #include "lvm.h"
+#include "linterrupt.h"
 
 LUAU_DYNAMIC_FASTFLAGVARIABLE(LuauTableFindImprovement, false)
 
@@ -59,12 +60,14 @@ static int maxn(lua_State* L)
 
     for (int i = 0; i < t->sizearray; i++)
     {
+        luaI_interruptitems(L, i);
         if (!ttisnil(&t->array[i]))
             max = i + 1;
     }
 
     for (int i = 0; i < sizenode(t); i++)
     {
+        luaI_interruptitems(L, i);
         LuaNode* n = gnode(t, i);
 
         if (!ttisnil(gval(n)) && ttisnumber(gkey(n)))
@@ -133,6 +136,11 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         {
             for (int i = 0; i < n; ++i)
             {
+                if ((i & (LUAI_INTERRUPTITEMS - 1)) == 0)
+                {
+                    luaC_barrierfast(L, dst);
+                    luaI_interrupt(L);
+                }
                 TValue* s = &srcarray[f + i - 1];
                 TValue* d = &dstarray[t + i - 1];
                 setobj2t(L, d, s);
@@ -142,6 +150,11 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         {
             for (int i = n - 1; i >= 0; i--)
             {
+                if ((i & (LUAI_INTERRUPTITEMS - 1)) == 0)
+                {
+                    luaC_barrierfast(L, dst);
+                    luaI_interrupt(L);
+                }
                 TValue* s = &srcarray[(f + i) - 1];
                 TValue* d = &dstarray[(t + i) - 1];
                 setobj2t(L, d, s);
@@ -163,6 +176,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         // collect integer key elements that are being moved
         for (int iter = 0; (iter = lua_rawiter(L, srcta, iter)) != -1;)
         {
+            luaI_interruptitems(L, iter);
             int ikey = 0;
             if (tovalidintkey(L, -2, f, e, &ikey))
                 lua_rawseti(L, -3, ikey); // pops value
@@ -175,6 +189,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         // clear the destination range
         for (int iter = 0; (iter = lua_rawiter(L, dstta, iter)) != -1;)
         {
+            luaI_interruptitems(L, iter);
             int ikey = 0;
             if (tovalidintkey(L, -2, t, te, &ikey))
             {
@@ -188,6 +203,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         // copy the elements from the temporary table to the destination table
         for (int iter = 0; (iter = lua_rawiter(L, -1, iter)) != -1;)
         {
+            luaI_interruptitems(L, iter);
             int ikey = lua_tointeger(L, -2);
             lua_rawseti(L, dstta, ikey - f + t);
             lua_pop(L, 1);
@@ -201,6 +217,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         {
             for (int i = 0; i < n; ++i)
             {
+                luaI_interruptitems(L, i);
                 lua_rawgeti(L, srct, f + i);
                 lua_rawseti(L, dstt, t + i);
             }
@@ -209,6 +226,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         {
             for (int i = n - 1; i >= 0; i--)
             {
+                luaI_interruptitems(L, i);
                 lua_rawgeti(L, srct, f + i);
                 lua_rawseti(L, dstt, t + i);
             }
@@ -332,6 +350,7 @@ static int tconcat(lua_State* L)
     luaL_buffinit(L, &b);
     for (; i < last; i++)
     {
+        luaI_interruptitems(L, i);
         addfield(L, &b, i, t);
         if (lsep != 0)
             luaL_addlstring(&b, sep, lsep);
@@ -468,10 +487,14 @@ static void sort_heap(lua_State* L, LuaTable* t, int l, int u, SortPredicate pre
     int count = u - l + 1;
 
     for (int i = count / 2 - 1; i >= 0; --i)
+    {
+        luaI_interruptitems(L, i);
         sort_siftheap(L, t, l, u, pred, i);
+    }
 
     for (int i = count - 1; i > 0; --i)
     {
+        luaI_interruptitems(L, i);
         sort_swap(L, t, l, l + i);
         sort_siftheap(L, t, l, l + i - 1, pred, 0);
     }
@@ -512,17 +535,20 @@ static void sort_rec(lua_State* L, LuaTable* t, int l, int u, int limit, SortPre
             // repeat ++i until a[i] >= P
             while (sort_less(L, t, ++i, p, pred))
             {
+                luaI_interruptitems(L, i);
                 if (i >= u)
                     luaL_error(L, "invalid order function for sorting");
             }
             // repeat --j until a[j] <= P
             while (sort_less(L, t, p, --j, pred))
             {
+                luaI_interruptitems(L, j);
                 if (j <= l)
                     luaL_error(L, "invalid order function for sorting");
             }
             if (j < i)
                 break;
+            luaI_interruptitems(L, i);
             sort_swap(L, t, i, j);
         }
 
@@ -583,6 +609,7 @@ static int tcreate(lua_State* L)
 
         for (int i = 0; i < size; ++i)
         {
+            luaI_interruptitems(L, i);
             TValue* e = &t->array[i];
             setobj2t(L, e, v);
         }
@@ -644,6 +671,7 @@ static int tfind(lua_State* L)
 
     for (int i = init;; ++i)
     {
+        luaI_interruptitems(L, i);
         const TValue* e = luaH_getnum(t, i);
         if (ttisnil(e))
             break;
@@ -698,7 +726,7 @@ static int tclone(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_argcheck(L, !luaL_getmetafield(L, 1, "__metatable"), 1, "table has a protected metatable");
 
-    LuaTable* tt = luaH_clone(L, hvalue(L->base));
+    LuaTable* tt = luaH_cloneinterruptible(L, hvalue(L->base));
 
     TValue v;
     sethvalue(L, &v, tt);

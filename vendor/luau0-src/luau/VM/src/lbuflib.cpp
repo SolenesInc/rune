@@ -3,6 +3,7 @@
 
 #include "lcommon.h"
 #include "lbuffer.h"
+#include "linterrupt.h"
 
 #if defined(LUAU_BIG_ENDIAN)
 #include <endian.h>
@@ -265,7 +266,7 @@ static int buffer_copy(lua_State* L)
     if (isoutofbounds(toffset, tlen, unsigned(size)))
         luaL_error(L, "buffer access out of bounds");
 
-    memmove((char*)tbuf + toffset, (char*)sbuf + soffset, size);
+    luaI_memmove(L, (char*)tbuf + toffset, (char*)sbuf + soffset, size);
     return 0;
 }
 
@@ -283,7 +284,7 @@ static int buffer_fill(lua_State* L)
     if (isoutofbounds(offset, len, unsigned(size)))
         luaL_error(L, "buffer access out of bounds");
 
-    memset((char*)buf + offset, value & 0xff, size);
+    luaI_memset(L, (char*)buf + offset, value & 0xff, size);
     return 0;
 }
 
