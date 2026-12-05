@@ -397,6 +397,9 @@ impl Iterator for Children<'_> {
                     }
                 }
                 ffi::LUA_TSTRING | ffi::LUA_TNUMBER => {
+                    if let Err(message) = crate::limits::count_node(&self.env.built, self.env.node_limit) {
+                        *self.failed = Some(message);
+                    }
                     // SAFETY: reads the slot pushed above.
                     let s = match unsafe { props::read(state, -1) } {
                         Value::Str(s) => s.to_owned(),
