@@ -1,7 +1,8 @@
 //! The watchdog: every entry into a VM gets a budget (250 ms by default) of the thread's own CPU
 //! time, and Luau's interrupt safepoints (loop back edges, calls) raise an error once it is spent,
 //! so `while true do end` stops that script without touching the rest of the app. The check reads
-//! the clocks every 256 safepoints, which keeps it off the profile of ordinary code.
+//! the clocks every 256 safepoints, which keeps it off the profile of ordinary code, and at each
+//! interrupt a long built-in such as `table.sort` raises from inside its loop.
 //!
 //! CPU time, not the wall clock: on a loaded machine the thread may wait for a CPU, and a host call
 //! may wait on the disk or another thread, for longer than the budget, and neither is the script's
@@ -127,10 +128,12 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     if gc >= 0 {
         return;
     }
-    let ticks = TICKS.get().wrapping_add(1);
-    TICKS.set(ticks);
-    if ticks & 255 != 0 {
-        return;
+    if gc != BUILTIN {
+        let ticks = TICKS.get().wrapping_add(1);
+        TICKS.set(ticks);
+        if ticks & 255 != 0 {
+            return;
+        }
     }
     // The deadline stays set past the first error, so a script that catches it with `pcall`
     // gets it again at the next check, until control is back in the host.
@@ -144,6 +147,11 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     // frame with destructors lies between here and that call.
     unsafe { ffi::luaL_error(state, c"%s".as_ptr(), WATCHDOG_C.as_ptr()) }
 }
+
+/// The `gc` argument of an interrupt from inside a long built-in's loop (`LUAI_INTERRUPTBUILTIN` in
+/// the fork's vendor/luau0-src.patch). It comes about every 10 µs of work, not every few
+/// instructions as a safepoint does, so each one reads the clock.
+const BUILTIN: c_int = -2;
 
 const WATCHDOG_C: &std::ffi::CStr = c"script ran longer than its time limit (watchdog)";
 

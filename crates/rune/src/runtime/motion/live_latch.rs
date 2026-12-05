@@ -475,6 +475,10 @@ impl timer_wake::FrameState {
                         };
                         apply(scene, node.id, p, enter, leave, Color::decode, op, |_, _| false);
                     }
+                    Property::Redraw => {
+                        node.vis.redraw_shape();
+                        node.epoch = crate::runtime::paint_keep::next_epoch();
+                    }
                     Property::RangeValue => {
                         // Assistive technology hears where a smoothed value lands, not each spring step.
                         let bits = match op {

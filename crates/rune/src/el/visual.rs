@@ -11,6 +11,8 @@ use crate::el::{Outline, RadialGradient, Shadow};
 use crate::shape::Shape;
 use crate::text::IconSource;
 
+mod fork_redraw;
+
 /// Paint-time pixel-snapping containment mode (`El::paint_contained` / `El::paint_contained_self`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PaintContain {

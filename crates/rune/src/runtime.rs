@@ -252,6 +252,8 @@ mod truncate_fade_tests;
 #[cfg(test)]
 mod fork_text_ink_tests;
 #[cfg(test)]
+mod fork_live_redraw_tests;
+#[cfg(test)]
 mod line_clamp_tests;
 #[cfg(test)]
 mod aspect_fit_tests;

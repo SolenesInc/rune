@@ -179,6 +179,7 @@ impl Base {
             };
             ui.raw_set(node.name.as_str(), f)?;
         }
+        crate::ui::fork_live::install(&lua)?;
         lua.register_module("@rune/ui", &ui)?;
         let view = lua.create_table()?;
         // SAFETY: as for the builtins.

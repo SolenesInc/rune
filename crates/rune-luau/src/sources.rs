@@ -173,7 +173,7 @@ impl Sources {
             }
             let code = compiler
                 .compile(source.as_bytes())
-                .map_err(|e| ScriptError::new(ErrorKind::Syntax, format!("{path}{}", ScriptError::from(e).message)))?;
+                .map_err(|e| ScriptError::new(ErrorKind::Syntax, format!("{path}:{}", ScriptError::from(e).message)))?;
             modules.insert(path.clone(), Module { code: code.into(), native: is_native(source), source: Some(source.clone()) });
         }
         Ok(Compiled { modules, configs, parent_config: self.parent_config.clone(), folder: self.folder.clone(), entry: entry.to_owned() })

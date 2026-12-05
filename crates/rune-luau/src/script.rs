@@ -80,6 +80,10 @@ pub(crate) struct Inner {
     name: Rc<str>,
     pub(crate) prefix: Rc<str>,
     pub(crate) options: ScriptOptions,
+    /// The budget of the next entries ([`Script::set_time_limit`]).
+    pub(crate) limit: Cell<Duration>,
+    /// Nodes built since [`Script::begin_frame`].
+    pub(crate) built: Rc<Cell<usize>>,
     vm: RefCell<Option<Rc<Vm>>>,
     pub(crate) sources: RefCell<Sources>,
     pub(crate) failed: RefCell<Option<ScriptError>>,
@@ -118,6 +122,8 @@ impl Script {
             weak: weak.clone(),
             name: name.into(),
             prefix: format!("luau:{name}:").into(),
+            limit: Cell::new(options.time_limit),
+            built: Rc::default(),
             options,
             vm: RefCell::new(None),
             sources: RefCell::new(sources.clone()),
@@ -339,8 +345,13 @@ impl Inner {
 
     /// One entry into the VM under the watchdog, counted in the metrics. Errors are logged.
     pub(crate) fn timed<R>(&self, vm: &Vm, f: impl FnOnce(&Vm) -> R) -> R {
+        self.timed_in(self.limit.get(), vm, f)
+    }
+
+    /// [`Inner::timed`] under `limit`.
+    fn timed_in<R>(&self, limit: Duration, vm: &Vm, f: impl FnOnce(&Vm) -> R) -> R {
         vm.collect();
-        let _armed = watchdog::arm(self.options.time_limit);
+        let _armed = watchdog::arm(limit);
         let start = rune::time::now();
         let out = f(vm);
         let mut m = self.metrics.get();
@@ -541,13 +552,14 @@ impl Inner {
             None => self.base()?,
         };
         let (mut vm, entry) = Vm::new(base, &Rc::new(compiled), self.clock.get())?;
-        let module = self.timed(&vm, |_| entry.call::<Value>(()))?;
+        let start_limit = self.options.start_limit.unwrap_or(self.options.time_limit);
+        let module = self.timed_in(start_limit, &vm, |_| entry.call::<Value>(()))?;
         vm.set_module(module)?;
         if let Some(start) = self.options.start.clone() {
-            self.timed(&vm, |vm| start(&vm.lua, &vm.module, vm.id))?;
+            self.timed_in(start_limit, &vm, |vm| start(&vm.lua, &vm.module, vm.id))?;
         }
         if let (Some(saved), Some(load)) = (saved, vm.export("loadHotState")) {
-            self.timed(&vm, |_| load.call::<()>(saved))?;
+            self.timed_in(start_limit, &vm, |_| load.call::<()>(saved))?;
         }
         *self.vm.borrow_mut() = Some(Rc::new(vm));
         *self.failed.borrow_mut() = None;
@@ -600,6 +612,8 @@ impl Inner {
             nodes: self.nodes.clone(),
             warned: self.warned.clone(),
             colors: RefCell::new(Vec::new()),
+            built: self.built.clone(),
+            node_limit: self.options.node_limit,
         })
     }
 

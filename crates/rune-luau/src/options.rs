@@ -43,6 +43,8 @@ pub struct ScriptOptions {
     pub(crate) around_read: Option<Rc<AroundReadFn>>,
     pub(crate) nodes: Vec<HostNode>,
     pub(crate) time_limit: Duration,
+    pub(crate) start_limit: Option<Duration>,
+    pub(crate) node_limit: usize,
     pub(crate) memory_limit: usize,
     pub(crate) on_log: Option<Rc<LogFn>>,
     pub(crate) text: TextStyle,
@@ -61,6 +63,8 @@ impl Default for ScriptOptions {
             around_read: None,
             nodes: Vec::new(),
             time_limit: Duration::from_millis(250),
+            start_limit: None,
+            node_limit: usize::MAX,
             memory_limit: 64 << 20,
             on_log: None,
             text: TextStyle::new(13.0, 400.0),
@@ -137,6 +141,22 @@ impl ScriptOptions {
     /// (250 ms); waiting for a CPU or on a host call isn't charged, and 20 budgets of wall time bound it.
     pub fn time_limit(mut self, limit: Duration) -> Self {
         self.time_limit = limit;
+        self
+    }
+
+    /// The budget for starting a VM (running the entry module, the host's start hook and
+    /// `loadHotState`), when it differs from [`ScriptOptions::time_limit`]: a start compiles
+    /// nothing but runs every module's top level once, which costs more than a frame's entry.
+    pub fn start_limit(mut self, limit: Duration) -> Self {
+        self.start_limit = Some(limit);
+        self
+    }
+
+    /// The most nodes a script may build between two [`Script::begin_frame`] calls, over its
+    /// surfaces and the list rows built in that time (no limit by default). The node past it
+    /// fails its render with an error naming the limit, so a huge tree never reaches layout.
+    pub fn node_limit(mut self, nodes: usize) -> Self {
+        self.node_limit = nodes;
         self
     }
 
