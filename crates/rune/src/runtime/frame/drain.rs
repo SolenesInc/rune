@@ -299,7 +299,7 @@ impl RuntimeCore {
                 !c.rt.commit.panic.caught_in_frame()
                     && (*c.handler_ran
                         || c.tx.request_poll
-                        || c.tx.cold().is_some_and(|cold| !cold.keys.is_empty())
+                        || c.tx.cold().is_some_and(|cold| !cold.keys.is_empty() || !cold.agent_input.is_empty())
                         || (c.rt.frame.queue.has_input() && !c.rt.files_held()))
             },
             |c, _| {
@@ -326,6 +326,9 @@ impl RuntimeCore {
                 }
                 for ev in c.tx.take_cold(|cold| &mut cold.keys) {
                     c.rt.queue_key(ev, false);
+                }
+                for input in c.tx.take_cold(|cold| &mut cold.agent_input) {
+                    c.rt.queue_agent_input(input);
                 }
                 let mut drag_cancelled = c.rt.flush_cancel_pointer(
                     c.app,

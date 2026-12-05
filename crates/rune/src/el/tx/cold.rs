@@ -110,6 +110,8 @@ pub(crate) struct TxCold {
     pub(crate) full_screen: Option<FullScreenRequest>,
     /// `Tx::send_key`, in order.
     pub(crate) keys: Vec<crate::KeyEvent>,
+    /// `Tx::press_in` and `Tx::drag_in`, in order.
+    pub(crate) agent_input: Vec<super::agent_input::AgentInput>,
     pub(crate) title: Option<String>,
     pub(crate) color_scheme: Option<crate::ColorScheme>,
     pub(crate) window_backdrop: Option<crate::WindowBackdrop>,
@@ -275,6 +277,7 @@ impl TxCold {
         self.toggle_maximized |= one.toggle_maximized;
         if one.full_screen.is_some() { self.full_screen = one.full_screen; }
         self.keys.extend(one.keys);
+        self.agent_input.extend(one.agent_input);
         if one.title.is_some() { self.title = one.title; }
         if one.color_scheme.is_some() { self.color_scheme = one.color_scheme; }
         if one.window_backdrop.is_some() { self.window_backdrop = one.window_backdrop; }

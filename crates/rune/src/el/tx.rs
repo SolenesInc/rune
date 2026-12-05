@@ -12,6 +12,7 @@ use rune_motion::{Anim, Spring};
 
 use crate::el::*;
 
+mod agent_input;
 mod appearance;
 mod capture;
 mod cold;
@@ -26,6 +27,7 @@ mod rects;
 mod scroll;
 mod window;
 
+pub(crate) use agent_input::AgentInput;
 pub(crate) use capture::{SubtreeCaptureFn, SubtreeCaptureRequest};
 pub(crate) use cold::{SharedWindowRequest, TraceCalls, TxCold};
 pub(crate) use commit::{Commit, MotionSource};

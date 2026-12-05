@@ -4,6 +4,9 @@ use super::*;
 
 pub(crate) mod action;
 pub(super) mod api;
+pub(super) mod agent_input;
+#[cfg(test)]
+mod fork_agent_input_tests;
 pub(super) mod app_drag;
 pub(super) mod app_ime;
 pub(super) mod autoscroll;

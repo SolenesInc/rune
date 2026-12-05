@@ -110,6 +110,7 @@ impl RuntimeCore {
         self.host.titlebar.toggle_maximized |= tx.take_cold(|cold| &mut cold.toggle_maximized);
         if let Some(req) = tx.take_cold(|cold| &mut cold.full_screen) { self.host.titlebar.full_screen = Some(req); }
         for ev in tx.take_cold(|cold| &mut cold.keys) { self.queue_key(ev, false); }
+        for input in tx.take_cold(|cold| &mut cold.agent_input) { self.queue_agent_input(input); }
         self.latch_playground(app, tx);
         for prefix in tx.take_cold(|cold| &mut cold.evict_memos) { self.invalidate_memos_by_prefix(&prefix); }
         let open_urls = tx.take_cold(|cold| &mut cold.open_urls);
