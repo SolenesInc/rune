@@ -60,6 +60,8 @@ mod fork_hostile_tests;
 mod fork_limits_tests;
 #[cfg(test)]
 mod fork_live_tests;
+#[cfg(test)]
+mod fork_syntax_tests;
 
 pub use data::Data;
 pub use error::ErrorKind;
