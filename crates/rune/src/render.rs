@@ -56,6 +56,8 @@ pub(crate) mod csd_corners;
 pub(crate) mod gpu_events;
 pub(crate) mod layer_blur;
 pub(crate) mod subtree_readback;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod fork_subtree_readback_tests;
 pub(crate) mod surface_alpha;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod translucency;

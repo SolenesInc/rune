@@ -98,7 +98,20 @@ impl SubtreeReadbackQueue {
             gpu.queue.on_submitted_work_done(move || wake_done());
             self.in_flight.push(InFlightCapture { id, readback, bgra, srgb_target, status });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.in_flight.is_empty() {
+            Self::poll_until_done(gpu.device.clone());
+        }
         resolved_now
+    }
+
+    /// Polls `device` on a worker until its submitted work is done, so a readback's `map_async`
+    /// callback runs and wakes the host while the host itself, idle, polls nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_until_done(device: wgpu::Device) {
+        let _ = std::thread::Builder::new().name("rune-subtree-readback".into()).spawn(move || {
+            let _ = rune_gpu::health::poll(&device, wgpu::PollType::wait_indefinitely());
+        });
     }
 
     /// Non-blockingly polls in-flight GPU subtree readbacks, harvesting every completed buffer
