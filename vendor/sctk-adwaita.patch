@@ -94,7 +94,7 @@ index 3299790..38975da 100644
          .arg("--reply-timeout=100")
          .arg("--print-reply=literal")
 diff --git a/src/lib.rs b/src/lib.rs
-index a50e538..48ce0a9 100644
+index a50e538..a397dba 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -5,8 +5,8 @@ use std::sync::Arc;
@@ -138,16 +138,23 @@ index a50e538..48ce0a9 100644
  /// XXX this is not result, so `must_use` when needed.
  type SkiaResult = Option<()>;
  
-@@ -105,7 +115,7 @@ where
+@@ -105,13 +115,9 @@ where
      ) -> Result<Self, Box<dyn Error>> {
          let base_surface = WlTyped::wrap::<State>(base_surface.wl_surface().clone());
  
 -        let pool = SlotPool::new(1, shm)?;
 +        let pool = SlotPool::new(POOL_SIZE, shm)?;
  
-         let decorations = Some(DecorationParts::new(
-             &base_surface,
-@@ -143,6 +153,14 @@ where
+-        let decorations = Some(DecorationParts::new(
+-            &base_surface,
+-            &subcompositor,
+-            &queue_handle,
+-        ));
++        let decorations = Some(DecorationParts::new());
+ 
+         let theme = frame_config.theme;
+ 
+@@ -143,6 +149,14 @@ where
          self.dirty = true;
      }
  
@@ -162,15 +169,49 @@ index a50e538..48ce0a9 100644
      fn precise_location(
          &self,
          location: Location,
-@@ -225,7 +243,6 @@ where
-         } else {
-             true
-         };
--        let border_paint = colors.border_paint();
+@@ -206,9 +220,16 @@ where
+         self.dirty = false;
+         let should_sync = mem::take(&mut self.should_sync);
  
+-        // Don't draw borders if the frame explicitly hidden or fullscreened.
+-        if self.state.contains(WindowState::FULLSCREEN) {
+-            decorations.hide();
++        // A fullscreen window shows no part, a maximized one its headerbar alone.
++        let fullscreen = self.state.contains(WindowState::FULLSCREEN);
++        let draw_borders = !self.state.contains(WindowState::MAXIMIZED);
++        decorations.show(
++            |idx| !fullscreen && (draw_borders || idx == DecorationParts::HEADER),
++            &self.base_surface,
++            &self.subcompositor,
++            &self.queue_handle,
++        );
++        if fullscreen {
+             return Some(true);
+         }
+ 
+@@ -218,20 +239,8 @@ where
+             &self.theme.inactive
+         };
+ 
+-        let draw_borders = if self.state.contains(WindowState::MAXIMIZED) {
+-            // Don't draw the borders.
+-            decorations.hide_borders();
+-            false
+-        } else {
+-            true
+-        };
+-        let border_paint = colors.border_paint();
+-
          // Draw the borders.
-         for (idx, part) in decorations
-@@ -265,12 +282,22 @@ where
+-        for (idx, part) in decorations
+-            .parts()
+-            .filter(|(idx, _)| *idx == DecorationParts::HEADER || draw_borders)
+-        {
++        for (idx, part, surface) in decorations.shown() {
+             let scale = self.scale_factor;
+ 
+             let mut rect = part.surface_rect;
+@@ -265,12 +274,22 @@ where
              // do invisible borders to enlarge the input zone.
              pixmap.fill(Color::TRANSPARENT);
  
@@ -194,7 +235,7 @@ index a50e538..48ce0a9 100644
                  );
              }
  
-@@ -292,51 +319,23 @@ where
+@@ -292,68 +311,40 @@ where
                          self.mouse.location,
                      );
                  }
@@ -251,18 +292,71 @@ index a50e538..48ce0a9 100644
 +                        scale,
 +                        rect.width,
 +                    );
-                 }
++                }
 +                DecorationParts::LEFT => {
 +                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, false);
 +                }
 +                DecorationParts::RIGHT => {
 +                    draw_side(&mut pixmap, &mut self.shadow, colors, &self.state, scale, true);
-+                }
+                 }
 +                _ => {}
              };
  
              if should_sync {
-@@ -770,6 +769,212 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
+-                part.subsurface.set_sync();
++                surface.subsurface.set_sync();
+             } else {
+-                part.subsurface.set_desync();
++                surface.subsurface.set_desync();
+             }
+ 
+-            part.surface.set_buffer_scale(scale as i32);
++            surface.surface.set_buffer_scale(scale as i32);
+ 
+-            part.subsurface.set_position(rect.x, rect.y);
+-            buffer.attach_to(&part.surface).ok()?;
++            surface.subsurface.set_position(rect.x, rect.y);
++            buffer.attach_to(&surface.surface).ok()?;
+ 
+-            if part.surface.version() >= 4 {
+-                part.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
++            if surface.surface.version() >= 4 {
++                surface.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+             } else {
+-                part.surface.damage(0, 0, i32::MAX, i32::MAX);
++                surface.surface.damage(0, 0, i32::MAX, i32::MAX);
+             }
+ 
+             if let Some(input_rect) = part.input_rect {
+@@ -365,11 +356,12 @@ where
+                     input_rect.height as i32,
+                 );
+ 
+-                part.surface
++                surface
++                    .surface
+                     .set_input_region(Some(input_region.wl_region()));
+             }
+ 
+-            part.surface.commit();
++            surface.surface.commit();
+         }
+ 
+         Some(should_sync)
+@@ -403,11 +395,7 @@ where
+             let _ = self.pool.resize(1);
+             self.decorations = None;
+         } else if self.decorations.is_none() {
+-            self.decorations = Some(DecorationParts::new(
+-                &self.base_surface,
+-                &self.subcompositor,
+-                &self.queue_handle,
+-            ));
++            self.decorations = Some(DecorationParts::new());
+             self.dirty = true;
+             self.should_sync = true;
+         }
+@@ -770,6 +758,212 @@ fn rounded_headerbar_shape(x: f32, y: f32, width: f32, height: f32, radius: f32)
      pb.finish()
  }
  
@@ -476,7 +570,7 @@ index a50e538..48ce0a9 100644
  fn get_margin_h_lp(state: &WindowState) -> f32 {
      if state.intersects(WindowState::MAXIMIZED | WindowState::TILED) {
 diff --git a/src/parts.rs b/src/parts.rs
-index 7ae54ed..4d92a72 100644
+index 7ae54ed..e8a85e4 100644
 --- a/src/parts.rs
 +++ b/src/parts.rs
 @@ -9,9 +9,23 @@ use smithay_client_toolkit::{
@@ -504,7 +598,58 @@ index 7ae54ed..4d92a72 100644
  /// The decoration's 'parts'.
  #[derive(Debug)]
  pub struct DecorationParts {
-@@ -101,14 +115,11 @@ impl DecorationParts {
+@@ -28,21 +42,12 @@ impl DecorationParts {
+     pub const BOTTOM: usize = 3;
+     pub const HEADER: usize = 4;
+ 
+-    pub fn new<State>(
+-        base_surface: &WlTyped<WlSurface, SurfaceData>,
+-        subcompositor: &SubcompositorState,
+-        queue_handle: &QueueHandle<State>,
+-    ) -> Self
+-    where
+-        State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
+-    {
++    /// The parts, each without a surface until `Self::show` shows it.
++    pub fn new() -> Self {
+         // XXX the order must be in sync with associated constants.
+         let parts = [
+             // Top.
+             Part::new(
+-                base_surface,
+-                subcompositor,
+-                queue_handle,
+                 Rect {
+                     x: -(BORDER_SIZE as i32),
+                     y: -(HEADER_SIZE as i32 + BORDER_SIZE as i32),
+@@ -58,9 +63,6 @@ impl DecorationParts {
+             ),
+             // Left.
+             Part::new(
+-                base_surface,
+-                subcompositor,
+-                queue_handle,
+                 Rect {
+                     x: -(BORDER_SIZE as i32),
+                     y: -(HEADER_SIZE as i32),
+@@ -76,9 +78,6 @@ impl DecorationParts {
+             ),
+             // Right.
+             Part::new(
+-                base_surface,
+-                subcompositor,
+-                queue_handle,
+                 Rect {
+                     x: 0, // Defined by `Self::resize`.
+                     y: -(HEADER_SIZE as i32),
+@@ -94,27 +93,18 @@ impl DecorationParts {
+             ),
+             // Bottom.
+             Part::new(
+-                base_surface,
+-                subcompositor,
+-                queue_handle,
+                 Rect {
                      x: -(BORDER_SIZE as i32),
                      y: 0,     // Defined by `Self::resize`.
                      width: 0, // Defined by `Self::resize`.
@@ -523,7 +668,68 @@ index 7ae54ed..4d92a72 100644
              ),
              // Header.
              Part::new(
-@@ -154,10 +165,11 @@ impl DecorationParts {
+-                base_surface,
+-                subcompositor,
+-                queue_handle,
+                 Rect {
+                     x: 0,
+                     y: -(HEADER_SIZE as i32),
+@@ -128,22 +118,40 @@ impl DecorationParts {
+         Self { parts }
+     }
+ 
+-    pub fn parts(&self) -> std::iter::Enumerate<std::slice::Iter<Part>> {
+-        self.parts.iter().enumerate()
+-    }
+-
+-    pub fn hide(&self) {
+-        for part in self.parts.iter() {
+-            part.subsurface.set_sync();
+-            part.surface.attach(None, 0, 0);
+-            part.surface.commit();
+-        }
++    /// The parts on screen, with their surfaces.
++    pub fn shown(&self) -> impl Iterator<Item = (usize, &Part, &PartSurface)> {
++        self.parts
++            .iter()
++            .enumerate()
++            .filter_map(|(idx, part)| Some((idx, part, part.surface.as_ref()?)))
+     }
+ 
+-    pub fn hide_borders(&self) {
+-        for (_, part) in self.parts().filter(|(idx, _)| *idx != Self::HEADER) {
+-            part.surface.attach(None, 0, 0);
+-            part.surface.commit();
++    /// Gives a surface to each part `shown` keeps, and destroys the surface of every other: a hidden
++    /// part has none. WSLg's compositor shows a surface until it is destroyed, so a part hidden with a
++    /// NULL buffer stayed on screen where the window had been. A part made while a later one is shown
++    /// goes below it, as the parts are stacked in order.
++    pub fn show<State>(
++        &mut self,
++        shown: impl Fn(usize) -> bool,
++        base_surface: &WlTyped<WlSurface, SurfaceData>,
++        subcompositor: &SubcompositorState,
++        queue_handle: &QueueHandle<State>,
++    ) where
++        State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
++    {
++        for idx in 0..self.parts.len() {
++            if !shown(idx) {
++                self.parts[idx].surface = None;
++            } else if self.parts[idx].surface.is_none() {
++                let surface = PartSurface::new(base_surface, subcompositor, queue_handle);
++                if let Some(above) = self.parts[idx + 1..]
++                    .iter()
++                    .find_map(|part| part.surface.as_ref())
++                {
++                    surface.subsurface.place_below(&above.surface);
++                }
++                self.parts[idx].surface = Some(surface);
++            }
+         }
+     }
+ 
+@@ -154,10 +162,11 @@ impl DecorationParts {
          self.parts[Self::HEADER].surface_rect.width = width;
  
          self.parts[Self::BOTTOM].surface_rect.width = width + 2 * BORDER_SIZE;
@@ -539,6 +745,85 @@ index 7ae54ed..4d92a72 100644
  
          self.parts[Self::TOP].surface_rect.width = self.parts[Self::BOTTOM].surface_rect.width;
          self.parts[Self::TOP].input_rect.as_mut().unwrap().width =
+@@ -182,11 +191,11 @@ impl DecorationParts {
+     }
+ 
+     pub fn find_surface(&self, surface: &ObjectId) -> Location {
+-        let pos = match self
+-            .parts
+-            .iter()
+-            .position(|part| &part.surface.id() == surface)
+-        {
++        let pos = match self.parts.iter().position(|part| {
++            part.surface
++                .as_ref()
++                .is_some_and(|part| &part.surface.id() == surface)
++        }) {
+             Some(pos) => pos,
+             None => return Location::None,
+         };
+@@ -212,8 +221,8 @@ pub struct Rect {
+ 
+ #[derive(Debug)]
+ pub struct Part {
+-    pub surface: WlTyped<WlSurface, SurfaceData>,
+-    pub subsurface: WlTyped<WlSubsurface, SubsurfaceData>,
++    /// `None` while the part is hidden.
++    surface: Option<PartSurface>,
+ 
+     /// Positioned relative to the main surface.
+     pub surface_rect: Rect,
+@@ -224,13 +233,28 @@ pub struct Part {
+ }
+ 
+ impl Part {
++    fn new(surface_rect: Rect, input_rect: Option<Rect>) -> Part {
++        Part {
++            surface: None,
++            surface_rect,
++            input_rect,
++        }
++    }
++}
++
++/// A shown part's surface, a subsurface of the window's.
++#[derive(Debug)]
++pub struct PartSurface {
++    pub surface: WlTyped<WlSurface, SurfaceData>,
++    pub subsurface: WlTyped<WlSubsurface, SubsurfaceData>,
++}
++
++impl PartSurface {
+     fn new<State>(
+         parent: &WlTyped<WlSurface, SurfaceData>,
+         subcompositor: &SubcompositorState,
+         queue_handle: &QueueHandle<State>,
+-        surface_rect: Rect,
+-        input_rect: Option<Rect>,
+-    ) -> Part
++    ) -> PartSurface
+     where
+         State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
+     {
+@@ -243,16 +267,14 @@ impl Part {
+         // Sync with the parent surface.
+         subsurface.set_sync();
+ 
+-        Part {
++        PartSurface {
+             surface,
+             subsurface,
+-            surface_rect,
+-            input_rect,
+         }
+     }
+ }
+ 
+-impl Drop for Part {
++impl Drop for PartSurface {
+     fn drop(&mut self) {
+         self.subsurface.destroy();
+         self.surface.destroy();
 diff --git a/src/shadow.rs b/src/shadow.rs
 index efa9133..669736b 100644
 --- a/src/shadow.rs
@@ -1100,6 +1385,20 @@ index 0000000..5163a94
 +    assert!(first.font.is_none());
 +    assert!(crate::config::take(&slot).is_none(), "the early title font must be taken once");
 +}
+diff --git a/src/title.rs b/src/title.rs
+index 1067f65..a7f999d 100644
+--- a/src/title.rs
++++ b/src/title.rs
+@@ -11,6 +11,9 @@ mod crossfont_renderer;
+ #[cfg(all(not(feature = "crossfont"), feature = "ab_glyph"))]
+ mod ab_glyph_renderer;
+ 
++#[cfg(all(not(feature = "crossfont"), feature = "ab_glyph"))]
++pub(crate) use ab_glyph_renderer::{read_title_font, TitleFont};
++
+ #[cfg(all(not(feature = "crossfont"), not(feature = "ab_glyph")))]
+ mod dumb;
+ 
 diff --git a/src/title/ab_glyph_renderer.rs b/src/title/ab_glyph_renderer.rs
 index d8f817f..badf1d7 100644
 --- a/src/title/ab_glyph_renderer.rs
@@ -1144,17 +1443,3 @@ index d8f817f..badf1d7 100644
  
          let size = parse_font(&font)
              .pt_to_px_scale(font_pref_pt_size)
-diff --git a/src/title.rs b/src/title.rs
-index 1067f65..a7f999d 100644
---- a/src/title.rs
-+++ b/src/title.rs
-@@ -11,6 +11,9 @@ mod crossfont_renderer;
- #[cfg(all(not(feature = "crossfont"), feature = "ab_glyph"))]
- mod ab_glyph_renderer;
- 
-+#[cfg(all(not(feature = "crossfont"), feature = "ab_glyph"))]
-+pub(crate) use ab_glyph_renderer::{read_title_font, TitleFont};
-+
- #[cfg(all(not(feature = "crossfont"), not(feature = "ab_glyph")))]
- mod dumb;
- 

@@ -27,6 +27,23 @@ pub fn try_prepare_drawing(src: &str, style: &DiagramStyle, hover: Hover, color:
 }
 
 impl DrawingModel {
+    pub(crate) fn new(scene: Rc<Scene>, style: DiagramStyle) -> Self {
+        Self { scene, style }
+    }
+
+    /// How much smaller than its natural size it draws to fit `style.max_width`, as
+    /// [`Drawing::scale`] says.
+    pub fn scale(&self) -> f32 {
+        self.scene.scale
+    }
+
+    /// This layout drawn at its natural size, without laying it out again: what a fresh layout
+    /// for the same width with `min_scale` 1 draws, its margin aside.
+    pub fn natural(&self) -> Drawing {
+        let (el, size) = self.scene.natural(&self.style);
+        Drawing { scale: 1.0, ..Drawing::new(el, size, self.scene.clone(), self.style) }
+    }
+
     /// `(element key, shown text)` in drawing order. Includes a displayed title, but not
     /// node IDs, source comments or the duplicate paint used to light a label on hover.
     pub fn labels(&self) -> impl Iterator<Item = (&str, &str)> {

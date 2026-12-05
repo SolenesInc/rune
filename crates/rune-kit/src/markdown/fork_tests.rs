@@ -762,3 +762,36 @@ fn a_diagram_is_laid_out_for_the_room_of_its_block_capped_by_the_diagram_max_wid
     assert_eq!(figure(&fence, 400.0, uncapped).0, false, "a narrow column turns it top-down");
     assert_eq!(figure(&fence, 2200.0, 680.0).0, false, "the diagram max width caps the room");
 }
+
+#[cfg(feature = "mermaid")]
+#[test]
+fn the_diagram_frame_carries_its_cards_layout_which_draws_at_natural_size() {
+    const FAN: &str = "flowchart TD\n  R[The root of it all] --> A[First wide branch] & B[Second wide branch] & C[Third wide branch] & D[Fourth wide branch] & E[Fifth wide branch]\n";
+    let framed = |column: f32| {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let shown = seen.clone();
+        let style = MarkdownStyle::from_kit(&Kit::neutral(true)).text_width(column).diagram_max_width(f32::INFINITY);
+        let _ = Markdown::new(format!("```mermaid\n{FAN}```\n"))
+            .style(style.clone())
+            .diagram_frame(move |card, d| {
+                *shown.borrow_mut() = d.layout.clone();
+                card
+            })
+            .build(&Kit::neutral(true));
+        let layout = seen.borrow_mut().take().expect("a drawn diagram comes with its layout");
+        (layout, style)
+    };
+    let (narrow, style) = framed(300.0);
+    let fitted = crate::mermaid::drawing(FAN, &style, 300.0).expect("it draws");
+    assert!(narrow.scale() < 1.0, "a narrow column fits it smaller, at {}", narrow.scale());
+    assert_eq!(narrow.scale(), fitted.scale, "the layout says the scale its card fits at");
+    let natural = crate::mermaid::natural(&narrow, FAN);
+    let fresh = crate::mermaid::drawing(FAN, &style.diagram_min_scale(1.0), 300.0).expect("it draws");
+    assert_eq!(natural.scale, 1.0);
+    let margin = 2.0 * (1.0 / narrow.scale() - 1.0) + 0.01;
+    for axis in 0..2 {
+        let grown = natural.size[axis] - fresh.size[axis];
+        assert!((0.0..=margin).contains(&grown), "drawn at natural size, as a fresh layout is but for its margin: {:?} against {:?}", natural.size, fresh.size);
+    }
+    assert_eq!(framed(2200.0).0.scale(), 1.0, "a wide column draws it at its natural size");
+}

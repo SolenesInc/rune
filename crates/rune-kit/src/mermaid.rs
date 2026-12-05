@@ -89,8 +89,21 @@ pub fn try_drawing(src: &str, style: &MarkdownStyle, max_width: f32) -> Result<D
     let mut full = self::style(paint);
     full.max_width = max_width;
     let mut d = rune_mermaid::try_render_drawing(src, &full, hover(paint), paint.hover)?;
-    d.el = std::mem::replace(&mut d.el, rune::el()).role("figure").label(kind(src)).description(src.trim());
+    d.el = read_as(std::mem::replace(&mut d.el, rune::el()), src);
     Ok(d)
+}
+
+/// `layout`, the layout of `src`'s card, drawn at its natural size without laying it out again
+/// ([`DrawingModel::natural`]), for a viewer that shows a diagram too wide to read fitted.
+pub fn natural(layout: &DrawingModel, src: &str) -> Drawing {
+    let mut d = layout.natural();
+    d.el = read_as(std::mem::replace(&mut d.el, rune::el()), src);
+    d
+}
+
+/// A drawing says nothing to a screen reader: it reads the diagram's kind, then its source.
+fn read_as(drawing: El, src: &str) -> El {
+    drawing.role("figure").label(kind(src)).description(src.trim())
 }
 
 fn hover(paint: &DiagramPaint) -> Hover {
@@ -101,19 +114,19 @@ fn hover(paint: &DiagramPaint) -> Hover {
     }
 }
 
-/// `streaming`: the reply is still arriving, so what's new since the last build comes in on its
-/// own; `open`: `src` is the complete lines of a fence still arriving, so the diagram only grows
-/// ([`rune_mermaid::render_streaming`]) until the fence closes and it settles
-/// ([`rune_mermaid::render_streamed`]).
-pub(crate) fn diagram(src: &str, paint: &DiagramPaint, streaming: bool, open: bool) -> Option<El> {
-    let render = match (streaming, open) {
-        (false, _) => rune_mermaid::render_with_hover,
-        (true, true) => rune_mermaid::render_streaming,
-        (true, false) => rune_mermaid::render_streamed,
+/// The diagram card and its layout ([`rune_mermaid::render_card`]). `streaming`: the
+/// reply is still arriving, so what's new since the last build comes in on its own; `open`: `src`
+/// is the complete lines of a fence still arriving, so the diagram only grows
+/// ([`Mode::Growing`](rune_mermaid::Mode::Growing)) until the fence closes and it settles
+/// ([`Mode::Settled`](rune_mermaid::Mode::Settled)).
+pub(crate) fn diagram(src: &str, paint: &DiagramPaint, streaming: bool, open: bool) -> Option<(El, DrawingModel)> {
+    let mode = match (streaming, open) {
+        (false, _) => rune_mermaid::Mode::Still,
+        (true, true) => rune_mermaid::Mode::Growing,
+        (true, false) => rune_mermaid::Mode::Settled,
     };
-    let card = render(src, &style(paint), hover(paint), paint.hover)?;
-    // A drawing says nothing to a screen reader: it reads the diagram's kind, then its source.
-    Some(card.role("figure").label(kind(src)).description(src.trim()))
+    let (card, layout) = rune_mermaid::render_card(src, &style(paint), hover(paint), paint.hover, mode)?;
+    Some((read_as(card, src), layout))
 }
 
 /// What a diagram's first word says it is, as a reader names it.

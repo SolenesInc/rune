@@ -147,7 +147,9 @@ winit = { path = "vendor/winit" }
 # layout via `dbus-send`, plus the `ab_glyph` titlebar font via `gsettings` and `fc-match` when
 # enabled) on threads of their own instead of in the window's first configure; and the parts draw
 # from one pool reserved up front, not one that grows as they draw, which crashed WSLg's compositor
-# (Weston 9 with its pixman renderer). Re-made by
+# (Weston 9 with its pixman renderer); and a part the window's state hides (a maximized window's
+# borders, every part of a fullscreen one) has its surface destroyed, not unmapped, since WSLg's
+# compositor shows each surface until it is destroyed. Re-made by
 # `scripts/vendor-sctk-adwaita.sh <version>` when sctk-adwaita is bumped; apps that build Rune
 # patch it too.
 sctk-adwaita = { path = "vendor/sctk-adwaita" }

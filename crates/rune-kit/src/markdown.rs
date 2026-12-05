@@ -341,9 +341,10 @@ pub struct DiagramFrame<'a> {
     pub source: &'a str,
     /// The fence is still arriving.
     pub open: bool,
-    /// The width it was laid out for: its block's room, capped by
-    /// [`MarkdownStyle::diagram_max_width`].
-    pub room: f32,
+    /// The card's layout: how much smaller than its natural size it draws to fit its block's room
+    /// ([`crate::mermaid::DrawingModel::scale`]), and the same layout drawn at natural size
+    /// ([`crate::mermaid::natural`]). `None` for a fence shown as its source.
+    pub layout: Option<crate::mermaid::DrawingModel>,
 }
 
 /// Markdown source as an element. See the module docs for cost and keys.

@@ -466,10 +466,10 @@ impl Renderer<'_> {
             // The card sits in a bare holder, so a fence that draws nothing yet holds its place
             // and the card mounts into it (fading in) rather than the block turning into one.
             let holder = || col().w_full().transition(rune::Transition::none());
-            if let Some(d) = crate::mermaid::diagram(lines, &DiagramPaint { max_width: room, ..self.s.diagram }, self.streaming, open) {
+            if let Some((d, layout)) = crate::mermaid::diagram(lines, &DiagramPaint { max_width: room, ..self.s.diagram }, self.streaming, open) {
                 let card = d.key("card");
                 let card = match &self.diagram_frame {
-                    Some(f) => f(card, &DiagramFrame { index, source: lines, open, room }),
+                    Some(f) => f(card, &DiagramFrame { index, source: lines, open, layout: Some(layout) }),
                     None => card,
                 };
                 return holder().child(card);
@@ -480,7 +480,7 @@ impl Renderer<'_> {
             // Mermaid source fallback stays unwrapped; wrapping applies to regular code blocks.
             let shown = col().w_full().child(self.code(src, source, map, false).key("source"));
             match &self.diagram_source_frame {
-                Some(f) if !open => f(shown, &DiagramFrame { index, source: src, open, room }),
+                Some(f) if !open => f(shown, &DiagramFrame { index, source: src, open, layout: None }),
                 _ => shown,
             }
         }

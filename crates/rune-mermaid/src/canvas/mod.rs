@@ -364,19 +364,28 @@ impl Scene {
         if let Some(title) = self.title_el(paint, streaming, None) {
             card = card.gap(TITLE_GAP).child(title);
         }
-        card.child(self.diagram_el(streaming, None))
+        card.child(self.diagram_el(streaming, None, self.scale, self.size))
     }
 
     /// The title and drawing without the card around them, and the size they take.
     pub(crate) fn drawing(&self, paint: &DiagramStyle, marks: Marks<'_>) -> (El, [f32; 2]) {
-        let mut size = self.size;
+        self.drawing_at(paint, marks, self.scale, self.size)
+    }
+
+    /// [`Self::drawing`] at its natural size, as [`Self::full`] lays it out.
+    pub(crate) fn natural(&self, paint: &DiagramStyle) -> (El, [f32; 2]) {
+        self.drawing_at(paint, None, 1.0, self.full)
+    }
+
+    fn drawing_at(&self, paint: &DiagramStyle, marks: Marks<'_>, scale: f32, drawn: [f32; 2]) -> (El, [f32; 2]) {
+        let mut size = drawn;
         let mut out = col().items_center();
         if let Some(title) = self.title_el(paint, false, marks) {
             let t = measure(self.title.as_deref().unwrap_or_default(), title_font(paint)).size;
             size = [size[0].max(t[0] + 2.0), size[1] + t[1] + TITLE_GAP];
             out = out.gap(TITLE_GAP).child(title);
         }
-        (out.child(self.diagram_el(false, marks)), size)
+        (out.child(self.diagram_el(false, marks, scale, drawn)), size)
     }
 
     fn title_el(&self, paint: &DiagramStyle, streaming: bool, marks: Marks<'_>) -> Option<El> {
@@ -384,13 +393,12 @@ impl Scene {
         self.title.as_ref().map(|title| marked(text(title.clone()).key("title").font(title_font(paint)).color(paint.text).transition(still), "title", marks))
     }
 
-    fn diagram_el(&self, streaming: bool, marks: Marks<'_>) -> El {
+    fn diagram_el(&self, streaming: bool, marks: Marks<'_>, scale: f32, size: [f32; 2]) -> El {
         let [w, h] = self.full;
         let still = |t: Transition| if streaming { t } else { Transition::none() };
         // Fit destinations before springing them. Multiplying a springing canvas size by a
         // second, shrinking scale spring makes edges overshoot and reverse between updates.
-        let scale = self.scale;
-        let mut body = el().key("fit").absolute(0.0, 0.0).size(self.size[0], self.size[1]).transition(Transition::none());
+        let mut body = el().key("fit").absolute(0.0, 0.0).size(size[0], size[1]).transition(Transition::none());
         for p in &self.pieces {
             // Shapes and lines draw what the labels and the figure's description say.
             body = body.child(p.el(streaming, scale).a11y_hidden());
@@ -435,7 +443,7 @@ impl Scene {
             let exit = if streaming { Transition { insertion: rune::Effect::IDENTITY, ..Transition::opacity() } } else { Transition::none() };
             body = body.child(el().key(s.key.clone()).absolute(0.0, 0.0).offset(r[0] * scale, r[1] * scale).size(r[2] * scale, r[3] * scale).hover_group().transition(exit).child(glow).a11y_hidden());
         }
-        el().key("diagram").size(self.size[0], self.size[1]).transition(still(Transition::opacity())).child(body)
+        el().key("diagram").size(size[0], size[1]).transition(still(Transition::opacity())).child(body)
     }
 }
 
