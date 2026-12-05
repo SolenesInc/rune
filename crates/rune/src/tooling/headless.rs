@@ -27,7 +27,6 @@ mod windows;
 use app::HeadlessApp;
 use capture::{OutputSink, rebind_capture_target, report_run_summary};
 pub(super) use chrome::paint_traffic_lights;
-#[cfg(test)]
 pub(super) use chrome::traffic_light_overlaps;
 use chrome::report_traffic_light_overlaps;
 use frame::{HeadlessFrame, HeadlessLoop};

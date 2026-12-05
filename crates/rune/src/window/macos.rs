@@ -625,7 +625,6 @@ mod live {
                 info.animating || FrameMove::moving(&self.host.frame_move),
                 next_tick,
                 rests,
-                false,
             );
             if !self.hidden {
                 let _ = rest::step(
