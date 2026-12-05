@@ -84,6 +84,7 @@ impl RuntimeCore {
     pub(crate) fn window_focus(&mut self, app: &mut dyn AppDriver, focused: bool) -> bool {
         // Every focus gain, even one a hide without blur left unreported.
         if focused { self.kbd.keys_lost = false; self.kbd.focus_lost_sent = false; }
+        self.host.press_activation.on_focus(focused);
         self.sync_pointer_focus(focused);
         let changed = self.host.window_focused != Some(focused);
         if changed {
@@ -219,6 +220,11 @@ impl RuntimeCore {
     /// Next requested wake on the unscaled app clock. None lets the shell sleep indefinitely.
     pub fn wake_deadline(&self) -> Option<f64> {
         self.logical_wake_deadline()
+    }
+
+    /// Includes wakes queued by handlers that have not yet been scheduled on the clock.
+    pub(crate) fn has_pending_wakes(&self) -> bool {
+        !self.frame.pending.wakes.is_empty() || self.wake_deadline().is_some()
     }
 
     /// The native window or overlay's frame counts; `None` headless.

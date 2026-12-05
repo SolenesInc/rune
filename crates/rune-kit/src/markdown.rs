@@ -82,6 +82,7 @@ mod alert_icon;
 mod autolink;
 mod bidi;
 mod cache;
+mod dialect;
 mod drawn;
 mod emoji;
 mod find;
@@ -102,37 +103,38 @@ mod table;
 mod task;
 mod text_links;
 
+pub use dialect::Dialect;
 pub use drawn::{Drawn, DrawnStep, DrawnText};
-pub use find::{Case, Rendered, find};
+pub use find::{Case, Rendered, find, find_with};
 pub use image::{ImageFrame, MissingImage, MissingImageFrame};
 pub use style::MarkdownStyle;
 pub use table::TableShrink;
 pub use task::TaskActiveMark;
+pub use text_links::TextLink;
 #[cfg(feature = "mermaid")] pub(crate) use style::DiagramPaint;
 
 use crate::budget::Budget;
 use crate::syntax::{Highlighter, SyntaxTheme};
 pub use crate::syntax::Syntax;
-use links::{CodeLink, HIGHLIGHT_PRESS, LinkHelp, LinkLook, LinkRing, LinkWire};
-pub use cache::parse_cached;
+use links::{CodeLink, HIGHLIGHT_PRESS, LinkHelp, LinkLook, LinkRing, LinkTargets, LinkWire};
+pub use cache::{parse_cached, parse_cached_with};
 #[cfg(test)]
 use memo::{block_builds, reset_block_builds};
 pub use highlight::{Highlight, HighlightItem};
-pub use parser::parse;
+pub use parser::{parse, parse_with};
 
 use autolink::autolink_inline;
 #[cfg(test)]
-use cache::stream_cached;
-use cache::{doc_cached, doc_cached_with_meta, stream_cached_with_meta};
-#[cfg(test)]
-use cache::{CACHE, PARSES, REPARSED_BLOCKS, STREAMS};
+use cache::{CACHE, PARSES, REPARSED_BLOCKS, STREAMS, doc_cached, stream_cached};
+use cache::{doc_cached_with_meta, stream_cached_with_meta};
 use task::{TaskPaint, TaskState, active_box, active_mark};
 use parser::{BlockMap, CLOSE, Cut, LINK_CLOSE, PAD, ParsedDoc, Source, SpanMap, parse_doc_with, unpadded};
 #[cfg(test)]
 use parser::parse_doc;
 use render::{Renderer, hash_of, rendered_keys, source_copy};
+#[cfg(test)]
+use render::test_renderer;
 use stream::parse_streaming_with;
-use text_links::TextLinks;
 
 /// An inline style run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,21 +235,6 @@ pub struct Table {
     pub open: bool,
 }
 
-/// How a source parses: whether bare URLs link ([`Markdown::autolink`]), soft breaks break
-/// lines ([`Markdown::hard_breaks`]) and prose takes typographic punctuation
-/// ([`Markdown::smart_punctuation`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct Reading {
-    pub(super) autolink: bool,
-    pub(super) hard_breaks: bool,
-    pub(super) smart: bool,
-}
-
-impl Reading {
-    /// Bare URLs link; soft breaks are spaces and text stays as written.
-    pub(super) const LINKED: Reading = Reading { autolink: true, hard_breaks: false, smart: false };
-}
-
 type TaskWire = Rc<dyn Fn(El, Rc<str>, usize, bool) -> El>;
 #[cfg(feature = "mermaid")]
 type FrameWire = Rc<dyn Fn(El, &DiagramFrame<'_>) -> El>;
@@ -256,7 +243,9 @@ type DiffFrameFn = Rc<dyn Fn(El, &DiffFrame<'_>) -> El>;
 type CodeWrapFn = Rc<dyn Fn(usize, &str) -> bool>;
 pub(super) struct CodeWire {
     pub(super) frame: Option<CodeFrameFn>,
+    pub(super) frame_key: Option<u64>,
     pub(super) wrap: Option<CodeWrapFn>,
+    pub(super) wrap_key: Option<u64>,
     pub(super) wrap_default: bool,
 }
 /// Whether each `<details>` block is open, and what pressing its summary does.
@@ -363,7 +352,7 @@ pub struct Markdown {
     style: Option<MarkdownStyle>,
     block_keys: Vec<(usize, String)>,
     highlights: Vec<(Vec<Range<usize>>, Highlight)>,
-    autolink: bool,
+    dialect: Dialect,
     reveal: f32,
     streaming: bool,
     on_link: Option<LinkWire>,
@@ -377,21 +366,25 @@ pub struct Markdown {
     on_task: Option<TaskWire>,
     tasks_read_only: bool,
     link_ring: Option<LinkRing>,
+    link_targets: Option<LinkTargets>,
     code_link: Option<CodeLink>,
+    text_links: Option<text_links::TextLinksWire>,
     selectable: bool,
     copy_source: bool,
     scroll_wide: bool,
     wrap_code: bool,
     wrap_anywhere: bool,
-    hard_breaks: bool,
-    smart: bool,
     tentative: Option<rune::Direction>,
     highlighter: Highlighter,
     #[cfg(feature = "mermaid")]
     diagram_frame: Option<FrameWire>,
+    #[cfg(feature = "mermaid")]
+    diagram_frame_key: Option<u64>,
     code_frame: Option<CodeFrameFn>,
+    code_frame_key: Option<u64>,
     diff_frame: Option<DiffFrameFn>,
     code_wrap: Option<CodeWrapFn>,
+    code_wrap_key: Option<u64>,
     quote_frame: Option<QuoteWire>,
     front_matter_frame: Option<FrontMatterWire>,
     details: Option<DetailsWire>,
@@ -403,8 +396,9 @@ pub struct Markdown {
     diagram_source_frame: Option<FrameWire>,
     missing_image: MissingImage,
     missing_image_frame: Option<image::MissingFrame>,
-    text_links: Option<TextLinks>,
     trailing_last_line: Option<(f32, El)>,
+    justify: bool,
+    reveal_lines: Option<f32>,
 }
 
 #[cfg(test)]
@@ -414,10 +408,13 @@ thread_local! {
 
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
-        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_highlight: None, presses: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
-            on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
+        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), dialect: Dialect::default(), reveal: -1.0, streaming: false, on_link: None, on_highlight: None, presses: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, link_targets: None, code_link: None, text_links: None,
+            on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: MissingImage::Glyph, missing_image_frame: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None, trailing_last_line: None }
+            diagram_frame: None,
+            #[cfg(feature = "mermaid")]
+            diagram_frame_key: None,
+            code_frame: None, code_frame_key: None, diff_frame: None, code_wrap: None, code_wrap_key: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, emoji: None, images: None, on_image: None, missing_image: MissingImage::Glyph, missing_image_frame: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, trailing_last_line: None, justify: false, reveal_lines: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -446,13 +443,6 @@ impl Markdown {
     pub fn highlight_key(index: usize) -> String {
         format!("md-mark-{index}")
     }
-    /// Whether bare `https://…`, `http://…` and `www.…` URLs in plain text are autolinked
-    /// (`true` by default).
-    /// This is URL-only: bare email addresses remain text; `<name@example.org>` still links.
-    pub fn autolink(mut self, on: bool) -> Self {
-        self.autolink = on;
-        self
-    }
     /// Stable keys as `(source_byte_offset, key)` pairs. The offset is the start of the first
     /// source line of a rendered top-level block (including any indentation), not its ordinal.
     /// Recompute offsets against the current source after edits; keep the IDs themselves stable.
@@ -477,6 +467,18 @@ impl Markdown {
     /// Streaming word reveal in seconds (see [`El::reveal`]); 0 shows words at once.
     pub fn reveal(mut self, word_fade: f32) -> Self {
         self.reveal = word_fade.max(0.0);
+        self
+    }
+    /// Justify paragraphs and list items total-fit ([`El::justify_total_fit`]), keeping inline
+    /// code and links whole. Headings, code, tables and quotes with code stay ragged.
+    pub fn justify(mut self, on: bool) -> Self {
+        self.justify = on;
+        self
+    }
+    /// Shows the first `lines` lines of the document's last paragraph (a fraction fades in part
+    /// of the next), so a paragraph that arrives whole reveals line by line in place.
+    pub fn reveal_lines(mut self, lines: Option<f32>) -> Self {
+        self.reveal_lines = lines.filter(|l| l.is_finite()).map(|l| l.max(0.0));
         self
     }
     /// The source is still arriving: a table's last row, with no newline after it yet, is left
@@ -593,27 +595,6 @@ impl Markdown {
         self
     }
 
-    /// Renders CommonMark soft line breaks (single newlines inside paragraphs, list items,
-    /// block quotes, headings and table cells) as line breaks (`'\n'`) instead of spaces
-    /// (`false` by default, following CommonMark).
-    ///
-    /// Useful for user-typed chat messages where Shift+Return inserts a single newline. Inline
-    /// code spans and code blocks are unaffected, a line break immediately after a lifted block
-    /// image is still skipped, and [`Self::copy_source`]`(true)` keeps copying the original
-    /// source unmodified.
-    ///
-    /// ```
-    /// # use rune_kit::{Kit, Markdown};
-    /// # let kit = Kit::neutral(true);
-    /// let view = Markdown::new("First line\nSecond line")
-    ///     .hard_breaks(true)
-    ///     .build(&kit);
-    /// ```
-    pub fn hard_breaks(mut self, on: bool) -> Self {
-        self.hard_breaks = on;
-        self
-    }
-
     /// Sets prose with typographic punctuation, as a page's prose transform does: `...` as `…`,
     /// `---` as `—`, `--` between digits as `–`, straight quotes as curly ones (opening after a
     /// space or `(`, `[`, `{`, closing otherwise), and 32 emoji shortcodes such as `:tada:` as
@@ -621,7 +602,7 @@ impl Markdown {
     /// source it came from, so selections and highlights still reach the source. `false` by
     /// default.
     pub fn smart_punctuation(mut self, on: bool) -> Self {
-        self.smart = on;
+        self.dialect.smart = on;
         self
     }
 
@@ -663,6 +644,15 @@ impl Markdown {
         self
     }
 
+    /// Cache key for [`Self::diagram_frame`]: pass everything the frame closure captures beyond
+    /// `DiagramFrame` itself (palette, lightbox hidden id, etc.) so settled diagrams stay memoised
+    /// across streaming tokens and rebuild only when the key changes.
+    #[cfg(feature = "mermaid")]
+    pub fn diagram_frame_key(mut self, key: impl Hash) -> Self {
+        self.diagram_frame_key = Some(crate::syntax::hash_of(key));
+        self
+    }
+
     /// Draws `f(card, frame)` in place of each code block's card, so an app can put its own
     /// controls on it (a Copy button). Diagrams that draw as their source and diff fences don't
     /// come here (see [`Self::diff_frame`]).
@@ -678,6 +668,21 @@ impl Markdown {
     /// ```
     pub fn code_frame(mut self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self {
         self.code_frame = Some(Rc::new(f));
+        self
+    }
+
+    /// Cache key for [`Self::code_frame`]: pass everything the frame closure captures beyond
+    /// `CodeFrame` itself (palette, active copy ticks, wrap default, device scale) so settled code
+    /// blocks stay memoised across streaming tokens and rebuild only when the key changes.
+    pub fn code_frame_key(mut self, key: impl Hash) -> Self {
+        self.code_frame_key = Some(crate::syntax::hash_of(key));
+        self
+    }
+
+    /// Cache key for [`Self::code_wrap`]: pass a digest of any per-block wrap overrides so settled
+    /// code blocks stay memoised while no override changes.
+    pub fn code_wrap_key(mut self, key: impl Hash) -> Self {
+        self.code_wrap_key = Some(crate::syntax::hash_of(key));
         self
     }
 
@@ -811,7 +816,9 @@ impl Markdown {
             && self.link_look.is_none()
             && self.link_help.is_none()
             && self.link_ring.is_none()
+            && self.link_targets.is_none()
             && self.code_link.is_none()
+            && self.text_links.is_none()
             && self.on_task.is_none()
             && !(self.selectable && self.copy_source)
             && self.highlighter.is_builtin()
@@ -826,7 +833,6 @@ impl Markdown {
             && self.images.is_none()
             && self.on_image.is_none()
             && self.missing_image_frame.is_none()
-            && self.text_links.is_none()
             && self.trailing_last_line.is_none()
             && !(cfg!(feature = "mermaid") && self.src.contains("mermaid"))
             && !has_math;
@@ -837,17 +843,17 @@ impl Markdown {
                 &self.block_keys,
                 &self.highlights,
                 self.reveal.to_bits(),
+                self.dialect,
                 [
-                    self.autolink,
                     self.tasks_read_only,
                     self.link_menu,
                     self.selectable,
                     self.scroll_wide,
                     self.wrap_code,
                     self.wrap_anywhere,
-                    self.hard_breaks,
-                    self.smart,
+                    self.justify,
                 ],
+                self.reveal_lines.map(f32::to_bits),
                 self.missing_image,
                 self.tentative,
             ));
@@ -856,31 +862,17 @@ impl Markdown {
         self.render_uncached(style)
     }
 
-    fn render_uncached(self, style: &MarkdownStyle) -> El {
+    fn render_uncached(mut self, style: &MarkdownStyle) -> El {
         #[cfg(test)]
         RENDERS.with(|n| n.set(n.get() + 1));
-        let how = Reading { autolink: self.autolink, hard_breaks: self.hard_breaks, smart: self.smart };
-        let ((blocks, sources, tasks, starts, maps), meta) = match (self.autolink, self.streaming) {
-            (true, false) => doc_cached_with_meta(&self.src, how),
-            (true, true) => stream_cached_with_meta(&self.src, how),
-            (false, streaming) => {
-                let (b, s, t, _, st, m) = if streaming {
-                    parse_streaming_with(&self.src, how)
-                } else {
-                    parse_doc_with(&self.src, how)
-                };
-                let meta: Rc<[Rc<memo::PreBlock>]> = b.iter().enumerate().map(|(i, blk)| memo::precompute_block(blk, m.get(i))).collect();
-                ((Rc::new(b), s.into(), t.into(), st.into(), m.into()), meta)
-            }
+        let ((blocks, sources, tasks, starts, maps), meta) = if self.streaming {
+            stream_cached_with_meta(&self.src, self.dialect)
+        } else {
+            doc_cached_with_meta(&self.src, self.dialect)
         };
-        let (blocks, meta) = match &self.text_links {
-            Some(f) => {
-                let mut linked = (*blocks).clone();
-                text_links::link_blocks(&mut linked, &**f);
-                let meta: Rc<[Rc<memo::PreBlock>]> = linked.iter().enumerate().map(|(i, blk)| memo::precompute_block(blk, maps.get(i))).collect();
-                (Rc::new(linked), meta)
-            }
-            None => (blocks, meta),
+        let (blocks, maps, meta) = match &self.text_links {
+            Some(wire) => text_links::apply(&blocks, &maps, &meta, wire),
+            None => (blocks, maps, meta),
         };
         let keys = if self.block_keys.is_empty() {
             Vec::new()
@@ -897,13 +889,22 @@ impl Markdown {
         let dirs = bidi::Dirs::new(&blocks);
         let root_dir = dirs.of_slice(&blocks).or(self.tentative);
         let code_frame = (self.code_frame.is_some() || self.code_wrap.is_some() || self.wrap_code)
-            .then(|| CodeWire { frame: self.code_frame, wrap: self.code_wrap, wrap_default: self.wrap_code });
-        let r = Renderer { s: style.clone(), highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_highlight: self.on_highlight, on_link_secondary: self.on_link_secondary, on_link_hover: self.on_link_hover, link_menu: self.link_menu, link_look: self.link_look, link_help: self.link_help, link_ring: self.link_ring, code_link: self.code_link,
-            on_task: self.on_task, tasks_read_only: self.tasks_read_only, selectable: self.selectable, scroll_wide: self.scroll_wide, wrap_anywhere: self.wrap_anywhere, hard_breaks: self.hard_breaks, tentative: self.tentative,
-            highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
+            .then(|| CodeWire {
+                frame: self.code_frame.clone(),
+                frame_key: self.code_frame_key,
+                wrap: self.code_wrap.clone(),
+                wrap_key: self.code_wrap_key,
+                wrap_default: self.wrap_code,
+            });
+        let r = Renderer {
+            trailing_last_line: RefCell::new(self.trailing_last_line.take()),
+            cfg: &self, s: style, sources,
+            next_source: Cell::new(0), next_diff: Cell::new(0),
+            tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
-            #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, missing_image_frame: self.missing_image_frame, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, trailing_last_line: RefCell::new(self.trailing_last_line), flow: Cell::default() };
+            code_frame,
+            flow: Cell::default(),
+        };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)
@@ -919,6 +920,10 @@ impl Markdown {
 mod fork_tests;
 #[cfg(test)]
 mod hard_breaks_tests;
+#[cfg(test)]
+mod html_as_text_tests;
+#[cfg(test)]
+mod justify_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]

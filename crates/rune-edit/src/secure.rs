@@ -67,12 +67,13 @@ impl TextEdit {
             self.soft_breaks.clear();
             self.concealed.clear();
             self.replacements.clear();
+            self.plain_map.forget();
             self.typing = Typing::Inherited;
             self.cancel_composition();
         } else if let Group::Unrecorded = self.group {
             // A group opened while secure starts recording from here.
             self.sync_invariants();
-            self.group = Group::Open(self.snapshot_now());
+            self.group = Group::Open(self.snapshot_now(), Vec::new());
         }
     }
 

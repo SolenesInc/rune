@@ -190,10 +190,20 @@ impl TextSystem {
             || matches!(family, rune_core::tok::Family::Named(list) if crate::fonts::generic_mono::names_generic_mono(list))
     }
 
+    /// Generation counter incremented whenever [`Self::drop_shaped`] clears shaped caches (font
+    /// families, runtime faces, async fallbacks, script fallbacks, emoji family, or language
+    /// changes). Retained text layouts from an older epoch must be re-shaped.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_epoch(&self) -> u64 {
+        self.shaped_epoch
+    }
+
     /// Drops every layout, run and measurement shaped so far, for new families or a new
     /// language. Glyphs stay in the atlas under their own font's key until they age out.
     pub(crate) fn drop_shaped(&mut self) {
         self.shaped_epoch = self.shaped_epoch.wrapping_add(1);
+        self.has_unresolved_fallback = false;
         self.layouts.clear();
         self.shapes.clear();
         self.superseded.clear();
@@ -206,6 +216,14 @@ impl TextSystem {
         self.primary_traks.clear();
         self.primary_axes.clear();
         self.glyph_cache.clear();
+    }
+
+    /// Drops shaped caches after synchronous fallback registration only when an earlier layout in
+    /// this epoch produced `.notdef` glyphs or deferred an async fallback lookup.
+    pub(crate) fn drop_shaped_if_unresolved(&mut self) {
+        if self.has_unresolved_fallback {
+            self.drop_shaped();
+        }
     }
 
     /// Whether families, the emoji family, or runtime faces changed since this text system last

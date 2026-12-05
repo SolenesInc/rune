@@ -67,6 +67,7 @@ mod commit;
 mod cx;
 pub(crate) use cx::PrimaryPointer;
 mod drag_out_host;
+mod edge_pump;
 mod elements;
 pub(crate) mod event_log;
 mod font_families;
@@ -75,6 +76,10 @@ mod frame;
 mod hot_state;
 mod init;
 mod input;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) use input::app_ime::{KeyboardEdit, KeyboardTarget};
+#[cfg(any(target_os = "ios", test))]
+pub(crate) use input::field_menu::EditAction;
 mod interaction;
 mod key_index;
 pub(crate) mod layout_read;
@@ -85,11 +90,13 @@ mod node_index;
 mod node_lists;
 use node_index::NodeIndex;
 mod paint;
+pub(crate) use paint::build::drag_preview::PreparedDragPreview;
 pub(crate) use paint::SubtreeCapture;
 mod paint_probe;
 pub(crate) mod panic_recovery;
 mod pick;
 mod playground;
+mod rect;
 mod rest;
 pub use rest::register_thread_rest_hook;
 mod scroll;
@@ -151,7 +158,7 @@ use input::{
 use input::action::*;
 use input::pointer::CLICK_SLOP;
 
-pub(crate) use motion::live_check::fold_live;
+pub(crate) use motion::live_check::{fold_live, fold_local};
 pub use motion::motion_elements::MotionElement;
 #[cfg(test)]
 use motion::live_check;
@@ -212,16 +219,16 @@ pub(crate) use web::runtime as web_runtime;
 pub(crate) use anchor::anchor_position;
 use anchor::{anchor_ancestors, anchor_index, anchor_index_live, anchor_index_live_in, step_up};
 pub use cx::{Cx, Env, Waker, commit_generation};
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) use cx::CxCore;
 pub(crate) use cx::caret_of;
 use cx::COMMITS;
+pub use frame::scene_setup::{SceneClock, scene_clock, scene_focus, scene_hover};
+pub(crate) use frame::scene_setup::{SceneSetup, with_scene_clock, with_scene_setup};
 pub use elements::{ElementInfo, MatchedHandover, Pose, ResolvedTextStyle};
 pub use panic_recovery::{PanicPhase, PanicReport};
 pub use pick::{Pick, Picked};
 #[cfg(debug_assertions)]
 pub(crate) use layout_read::{anchor_read_key, split_scoped_key, window_read_key};
-pub(crate) use turn::intersect;
+pub(crate) use rect::intersect;
 use turn::{Turn, compose_turn, open_turned_layer, screen_clip_of};
 pub(crate) use types::{AnimSource, Node};
 pub use types::{FrameStats, TitlebarAction};
@@ -387,6 +394,55 @@ macro_rules! runtime_core_fields {
                 }
             }
 
+            /// [`Self::from_parts`] built in its heap allocation, the state moved there from its
+            /// own box: neither `S` nor `Runtime<S>` passes through the stack, where an unoptimised
+            /// build gives every by-value move its own slot (a large state overflowed Windows' 1 MB
+            /// main-thread stack at launch).
+            #[allow(unsafe_code)]
+            pub(crate) fn boxed_from_parts(
+                core: RuntimeCore,
+                state: Box<S>,
+                poll: Option<fn(&mut S, f64, &mut Tx) -> bool>,
+                on_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
+                hooks: RuntimeHooks<S>,
+            ) -> Box<Self> {
+                assert_prefix_layout::<S>();
+                // Every field below is written: a field added to `Runtime<S>` fails this pattern.
+                #[allow(dead_code)]
+                fn every_field_is_written<S: 'static>(rt: Runtime<S>) {
+                    let Runtime {
+                        $(
+                            $(#[cfg($($cfg)*)])*
+                            $name: _,
+                        )*
+                        _core_end: _,
+                        state: _,
+                        poll: _,
+                        on_key: _,
+                        hooks: _,
+                    } = rt;
+                }
+                let mut rt = Box::<Self>::new_uninit();
+                let p = rt.as_mut_ptr();
+                let state = Box::into_raw(state);
+                // SAFETY: `p` is a fresh, aligned allocation for one `Runtime<S>`. Its `#[repr(C)]`
+                // prefix is laid out exactly as `RuntimeCore` up to `size_of::<RuntimeCore>()`, which
+                // every tail field starts at or past (`assert_prefix_layout`), so writing `core`
+                // through the cast initializes every core field and `_core_end`, and the tail
+                // writes initialize the rest without overlap. `state` came from `Box::into_raw`: its
+                // bytes are copied out once and its allocation freed as `MaybeUninit<S>`, without
+                // dropping the `S` now owned by the runtime. Nothing here can panic part-way.
+                unsafe {
+                    p.cast::<RuntimeCore>().write(core);
+                    std::ptr::addr_of_mut!((*p).state).copy_from_nonoverlapping(state, 1);
+                    drop(Box::from_raw(state.cast::<std::mem::MaybeUninit<S>>()));
+                    std::ptr::addr_of_mut!((*p).poll).write(poll);
+                    std::ptr::addr_of_mut!((*p).on_key).write(on_key);
+                    std::ptr::addr_of_mut!((*p).hooks).write(hooks);
+                    rt.assume_init()
+                }
+            }
+
             #[allow(clippy::type_complexity)]
             pub(crate) fn into_parts(
                 self,
@@ -405,6 +461,24 @@ macro_rules! runtime_core_fields {
                     _core_end: self._core_end,
                 };
                 (core, self.state, self.poll, self.on_key, self.hooks)
+            }
+
+            /// Swaps this runtime's non-state parts (`RuntimeCore` prefix, `poll`, `on_key`, and
+            /// `hooks`) with another window's parts while keeping `self.state` in place.
+            pub(crate) fn swap_parts(
+                &mut self,
+                core: &mut RuntimeCore,
+                poll: &mut Option<fn(&mut S, f64, &mut Tx) -> bool>,
+                on_key: &mut Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
+                hooks: &mut RuntimeHooks<S>,
+            ) {
+                $(
+                    $(#[cfg($($cfg)*)])*
+                    std::mem::swap(&mut self.$name, &mut core.$name);
+                )*
+                std::mem::swap(&mut self.poll, poll);
+                std::mem::swap(&mut self.on_key, on_key);
+                std::mem::swap(&mut self.hooks, hooks);
             }
         }
 
@@ -539,7 +613,12 @@ impl<S: 'static> Runtime<S> {
     /// rt.frame(0.0);
     /// ```
     pub fn new(state: S, view: fn(&S, &mut Cx<S>) -> El, viewport: (f32, f32), env: Env) -> Self {
-        Self::with_text(state, view, viewport, env, TextSystem::default())
+        let mut text = TextSystem::default();
+        // Standalone runtimes are headless/deterministic like `App::headless_runtime`, so
+        // `FontSmoothing::On` does not query macOS `AppleFontSmoothing` (avoiding the
+        // `CFPreferences` / `CFBundleGetMainBundle` executable-directory scan in test binaries).
+        text.set_respect_user_font_smoothing(false);
+        Self::with_text(state, view, viewport, env, text)
     }
 
     /// Creates a standalone runtime with a caller-supplied [`TextSystem`].
@@ -549,6 +628,13 @@ impl<S: 'static> Runtime<S> {
     /// blend in linear light.
     pub fn with_text(state: S, view: fn(&S, &mut Cx<S>) -> El, viewport: (f32, f32), env: Env, text: TextSystem) -> Self {
         Self::from_core(RuntimeCore::new(viewport, env, text), state, view)
+    }
+
+    /// [`Self::with_text`] from a boxed state into a boxed runtime (as `from_core`, through
+    /// [`Self::boxed_from_parts`]), which callers then move as a pointer
+    /// (`tooling::runtime_for_configured`).
+    pub(crate) fn boxed(state: Box<S>, view: fn(&S, &mut Cx<S>) -> El, viewport: (f32, f32), env: Env, text: TextSystem) -> Box<Self> {
+        Self::boxed_from_parts(RuntimeCore::new(viewport, env, text), state, None, None, RuntimeHooks::new(view))
     }
 
     #[inline(always)]

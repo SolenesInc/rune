@@ -98,25 +98,7 @@ pub(super) fn compute_gdi_dest_rect(
 /// Composites straight-alpha RGBA8 pixels onto opaque white paper and converts to top-down 32-bit
 /// BGRX (`[B, G, R, 0xFF]`) for Win32 `StretchDIBits`.
 pub(super) fn rgba_to_top_down_bgrx_on_white(rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
-        let a = px[3];
-        let (r, g, b) = if a == 255 {
-            (px[0], px[1], px[2])
-        } else if a == 0 {
-            (255, 255, 255)
-        } else {
-            let alpha = u16::from(a);
-            let inv = 255 - alpha;
-            (
-                ((u16::from(px[0]) * alpha + 255 * inv + 127) / 255) as u8,
-                ((u16::from(px[1]) * alpha + 255 * inv + 127) / 255) as u8,
-                ((u16::from(px[2]) * alpha + 255 * inv + 127) / 255) as u8,
-            )
-        };
-        out.extend_from_slice(&[b, g, r, 0xFF]);
-    }
-    out
+    crate::pixels::to_bgrx_on_white(rgba)
 }
 
 /// Encodes `text` as a NUL-terminated UTF-16 buffer, stripping interior NULs.
@@ -287,7 +269,7 @@ pub(super) mod native {
                 (Some(p_dlg), Some(p_err)) => {
                     // SAFETY: function pointers from `comdlg32.dll` match the documented Win32
                     // `PrintDlgW` and `CommDlgExtendedError` signatures; module stays loaded.
-                    Some(unsafe {
+                    let api = unsafe {
                         ComDlgApi {
                             print_dlg_w: std::mem::transmute::<
                                 unsafe extern "system" fn() -> isize,
@@ -298,7 +280,8 @@ pub(super) mod native {
                                 CommDlgExtendedErrorFn,
                             >(p_err),
                         }
-                    })
+                    };
+                    Some(api)
                 }
                 _ => {
                     // SAFETY: `module` was loaded above and no pointers are retained.
@@ -336,7 +319,7 @@ pub(super) mod native {
                 (Some(s_doc), Some(s_page), Some(e_page), Some(e_doc), Some(a_doc)) => {
                     // SAFETY: function pointers from `gdi32.dll` match the documented Win32
                     // GDI printing signatures; module stays loaded for the process lifetime.
-                    Some(unsafe {
+                    let api = unsafe {
                         GdiPrintApi {
                             start_doc_w: std::mem::transmute::<
                                 unsafe extern "system" fn() -> isize,
@@ -359,7 +342,8 @@ pub(super) mod native {
                                 PageOpFn,
                             >(a_doc),
                         }
-                    })
+                    };
+                    Some(api)
                 }
                 _ => {
                     // SAFETY: `module` was loaded above and no pointers are retained.

@@ -169,18 +169,28 @@ pub(crate) enum WebBackend {
 }
 
 /// Adapter options for a web GPU backend (`WebGPU` with `compatible_surface: None`, or `WebGL2`
-/// with `compatible_surface: Some(&surface)`).
+/// with `compatible_surface: Some(&surface)`), using the active startup power preference
+/// ([`crate::set_gpu_power_preference`]).
 ///
-/// Leaves `power_preference` at [`wgpu::PowerPreference::None`] so `navigator.gpu.requestAdapter`
-/// omits `powerPreference` and lets the browser choose the GPU (e.g. Chromium picks `LowPower` on
-/// battery and `HighPerformance` on AC power, avoids forcing an integrated GPU that cannot import
-/// textures across to a discrete display GPU on Linux, and avoids Chrome's Windows console warning
-/// for explicit `powerPreference`).
+/// By default `power_preference` is [`wgpu::PowerPreference::None`] so
+/// `navigator.gpu.requestAdapter` omits `powerPreference` and lets the browser choose the GPU
+/// (e.g. Chromium picks `LowPower` on battery and `HighPerformance` on AC power, avoids forcing
+/// an integrated GPU that cannot import textures across to a discrete display GPU on Linux, and
+/// avoids Chrome's Windows console warning for explicit `powerPreference`). When an app
+/// explicitly configures `LowPower` or `HighPerformance`, that preference is passed through.
 pub(crate) fn adapter_options<'a, 'b>(
     compatible_surface: Option<&'a wgpu::Surface<'b>>,
 ) -> wgpu::RequestAdapterOptions<'a, 'b> {
+    adapter_options_with(compatible_surface, crate::gpu::power::current())
+}
+
+/// Pure form of [`adapter_options`] parameterized by `power_preference` for unit tests.
+pub(crate) fn adapter_options_with<'a, 'b>(
+    compatible_surface: Option<&'a wgpu::Surface<'b>>,
+    power_preference: wgpu::PowerPreference,
+) -> wgpu::RequestAdapterOptions<'a, 'b> {
     wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::None,
+        power_preference,
         compatible_surface,
         force_fallback_adapter: false,
         apply_limit_buckets: false,
@@ -478,6 +488,7 @@ pub(crate) fn start_web_runtime_with_dev_state<S: 'static>(
 ) -> (StartedWebRuntime<S>, Option<crate::app::DevState<S>>) {
     let dev_state = app.dev_state.take();
     let transparent = app.window_options.transparent;
+    let color_scheme = app.color_scheme;
     let compositor = app.compositor.take();
     let on_frame_drawn = app.on_frame_drawn.take();
     let (playground, attach_playground) = (app.playground.take(), app.attach_playground);
@@ -488,6 +499,7 @@ pub(crate) fn start_web_runtime_with_dev_state<S: 'static>(
     }
     let mut rt = crate::tooling::runtime_for_configured(&spec, state, viewport, env, wake, Some(runtime));
     rt.core_mut().transparent = transparent;
+    rt.core_mut().host.set_color_scheme(color_scheme);
     // Live values wake on their own lane so a value already drawn in the frame that published
     // it does not trigger Wake::App's invalidate and redundant redraw.
     rt.set_live_waker(live_wake);
@@ -496,7 +508,7 @@ pub(crate) fn start_web_runtime_with_dev_state<S: 'static>(
     }
     rt.core_mut().set_touch_hold_policy(crate::runtime::TouchHoldPolicy::ConfirmingTimer);
     rt.track_marks = compositor.is_some();
-    ((rt, shared, compositor, on_frame_drawn, spec_fonts), dev_state)
+    ((*rt, shared, compositor, on_frame_drawn, spec_fonts), dev_state)
 }
 
 pub(crate) fn start_web_runtime<S: 'static>(
@@ -514,6 +526,7 @@ pub(crate) fn start_web_runtime<S: 'static>(
     #[cfg(not(debug_assertions))]
     {
         let transparent = app.window_options.transparent;
+        let color_scheme = app.color_scheme;
         let compositor = app.compositor.take();
         let on_frame_drawn = app.on_frame_drawn.take();
         let (playground, attach_playground) = (app.playground.take(), app.attach_playground);
@@ -521,6 +534,7 @@ pub(crate) fn start_web_runtime<S: 'static>(
         let (spec, state, shared, runtime) = app.into_parts(None);
         let mut rt = crate::tooling::runtime_for_configured(&spec, state, viewport, env, wake, Some(runtime));
         rt.core_mut().transparent = transparent;
+        rt.core_mut().host.set_color_scheme(color_scheme);
         // Live values wake on their own lane so a value already drawn in the frame that published
         // it does not trigger Wake::App's invalidate and redundant redraw.
         rt.set_live_waker(live_wake);
@@ -529,7 +543,7 @@ pub(crate) fn start_web_runtime<S: 'static>(
         }
         rt.core_mut().set_touch_hold_policy(crate::runtime::TouchHoldPolicy::ConfirmingTimer);
         rt.track_marks = compositor.is_some();
-        (rt, shared, compositor, on_frame_drawn, spec_fonts)
+        (*rt, shared, compositor, on_frame_drawn, spec_fonts)
     }
 }
 

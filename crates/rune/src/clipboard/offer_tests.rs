@@ -3,17 +3,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::offer::{
-    MIME_HTML, MIME_PNG, MIME_TEXT_PLAIN, MIME_TEXT_UTF8, MIME_URI_LIST, match_mime,
-    normalize_offered_types, parse_uri_list_paths, uri_list_from_paths,
+    MIME_HTML, MIME_PNG, MIME_TEXT_PLAIN, MIME_TEXT_UTF8, MIME_URI_LIST, SelectionKind,
+    assemble_offered_content, decode_primary_text, match_mime, normalize_offered_types,
+    parse_uri_list_paths, uri_list_from_paths,
 };
 use super::windows::{
     WinFormatKind, decode_utf16_nul, encode_utf16_nul, mime_to_win_format, pack_hdrop,
     unpack_hdrop, win_format_name_to_mime,
 };
 use super::x11::{
-    IncrReceiveStep, IncrReceiver, IncrSender, x11_filter_advertised_targets,
-    x11_offered_target_names, x11_resolve_target_mime, x11_save_targets_names,
-    x11_should_clear_ownership,
+    AtomCache, IncrReceiveStep, IncrReceiver, IncrSender, MAX_DYNAMIC_ATOMS,
+    x11_filter_advertised_targets, x11_offered_target_names, x11_resolve_target_mime,
+    x11_save_targets_names, x11_selection_atom, x11_should_clear_ownership,
 };
 use super::*;
 use crate::{El, Env, Runtime, el};
@@ -298,4 +299,319 @@ fn windows_format_mapping_utf16_and_hdrop_round_trip() {
     let paths = vec![PathBuf::from("/fixtures/a.txt"), PathBuf::from("/fixtures/b c.png")];
     let hdrop = pack_hdrop(&paths).unwrap();
     assert_eq!(unpack_hdrop(&hdrop), paths);
+}
+
+#[test]
+fn read_primary_selection_reads_primary_separately_from_clipboard() {
+    #[derive(Default)]
+    struct State {
+        primary_reads: Vec<Option<String>>,
+        primary_raw: Vec<Option<Vec<u8>>>,
+        clip_text: Option<String>,
+    }
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
+
+    let board = memory();
+    board.set_text("C");
+    board.set_primary_offer(
+        ClipboardOffer::new()
+            .text("P")
+            .mime("application/x-term", b"term-bytes".to_vec()),
+    );
+
+    let mut rt = Runtime::new(State::default(), view, (200.0, 100.0), Env::new(true, 1.0));
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.primary_reads.push(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_primary_selection_format("application/x-term", |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_primary_selection_format("bad mime", |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_clipboard(|s: &mut State, content, _| s.clip_text = Some(content.text().to_owned()));
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.primary_reads, vec![Some("P".to_owned())]);
+    assert_eq!(
+        rt.state.primary_raw,
+        vec![Some(b"P".to_vec()), Some(b"term-bytes".to_vec()), None]
+    );
+    assert_eq!(rt.state.clip_text.as_deref(), Some("C"));
+
+    // Empty PRIMARY delivers None once.
+    board.set_primary_text("");
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.primary_reads.push(text));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.primary_reads, vec![Some("P".to_owned()), None]);
+}
+
+#[test]
+fn read_primary_selection_uses_in_process_owned_primary_until_lost() {
+    #[derive(Default)]
+    struct State {
+        owned: String,
+        reads: Vec<Option<String>>,
+        raw_utf8: Option<Option<Vec<u8>>>,
+        raw_custom: Option<Option<Vec<u8>>>,
+    }
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
+
+    let board = memory();
+    board.set_primary_text("external-P");
+    board.set_text("external-C");
+
+    let mut rt = Runtime::new(
+        State { owned: "in-process-P".into(), ..State::default() },
+        view,
+        (200.0, 100.0),
+        Env::new(true, 1.0),
+    );
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+
+    // App offers its own PRIMARY and reads it back before/while owning PRIMARY.
+    rt.update(|_, tx| {
+        tx.offer_primary_selection(|s: &State| s.owned.clone());
+        tx.read_primary_selection(|s: &mut State, text, _| s.reads.push(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.raw_utf8 = Some(data));
+        tx.read_primary_selection_format("image/png", |s: &mut State, data, _| s.raw_custom = Some(data));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.reads, vec![Some("in-process-P".to_owned())]);
+    assert_eq!(rt.state.raw_utf8, Some(Some(b"in-process-P".to_vec())));
+    assert_eq!(rt.state.raw_custom, Some(None));
+
+    // Once ownership is lost to another client, reading falls back to the backend's PRIMARY.
+    rt.core_mut().primary_selection_lost();
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.reads.push(text));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.reads,
+        vec![Some("in-process-P".to_owned()), Some("external-P".to_owned())]
+    );
+}
+
+#[test]
+fn x11_primary_selection_atom_and_text_decoding() {
+    const CLIP: u32 = 42;
+    const PRIMARY: u32 = 1;
+    assert_eq!(x11_selection_atom(SelectionKind::Clipboard, CLIP, PRIMARY), CLIP);
+    assert_eq!(x11_selection_atom(SelectionKind::Primary, CLIP, PRIMARY), PRIMARY);
+    assert!(
+        !x11_should_clear_ownership(PRIMARY, CLIP, 100, 100),
+        "losing PRIMARY must not clear owned CLIPBOARD state"
+    );
+
+    let spaced = vec!["text/plain; charset=utf-8".to_owned()];
+    assert_eq!(match_mime(&spaced, MIME_TEXT_UTF8), Some("text/plain; charset=utf-8"));
+    assert_eq!(decode_primary_text(Vec::new()), None);
+    assert_eq!(decode_primary_text(b"hello".to_vec()).as_deref(), Some("hello"));
+    assert!(decode_primary_text(vec![0xff, b'a']).is_some());
+}
+
+#[test]
+fn worker_routes_primary_selection_requests_and_handles_missing_backend() {
+    struct PrimaryFake {
+        clip: &'static str,
+        primary: Option<&'static str>,
+    }
+    impl Backend for PrimaryFake {
+        fn write(&mut self, _: &ClipboardWrite) -> Result<(), String> { Ok(()) }
+        fn text(&mut self) -> Option<Zeroizing<String>> { Some(Zeroizing::new(self.clip.into())) }
+        fn primary_text(&mut self) -> Option<String> { self.primary.map(str::to_owned) }
+        fn read_primary_format(&mut self, mime: &str) -> Option<Vec<u8>> {
+            (mime == "application/x-pri").then(|| b"pri-raw".to_vec())
+        }
+        fn revision(&self) -> Option<u64> { None }
+        fn clear(&mut self) -> Result<(), String> { Ok(()) }
+    }
+
+    let worker = super::native::Worker::spawn(|| {
+        Some(PrimaryFake { clip: "C", primary: Some("P") })
+    });
+    let (reply_tx, reply_rx) = mpsc::channel();
+    worker
+        .sender
+        .send(Request::ReadPrimary { id: 7, reply: reply_tx.clone(), wake: Arc::new(|| {}) })
+        .unwrap();
+    match reply_rx.recv().unwrap() {
+        Reply::PrimaryText { id, text } => {
+            assert_eq!(id, 7);
+            assert_eq!(text.as_deref(), Some("P"));
+        }
+        _ => panic!("expected Reply::PrimaryText"),
+    }
+
+    let (direct_tx, direct_rx) = mpsc::channel();
+    worker.sender.send(Request::ReadPrimaryDirect { reply: direct_tx }).unwrap();
+    assert_eq!(direct_rx.recv().unwrap().as_deref(), Some("P"));
+
+    let (fmt_reply_tx, fmt_reply_rx) = mpsc::channel();
+    worker
+        .sender
+        .send(Request::ReadPrimaryFormat {
+            id: 8,
+            mime: "application/x-pri".into(),
+            reply: fmt_reply_tx,
+            wake: Arc::new(|| {}),
+        })
+        .unwrap();
+    match fmt_reply_rx.recv().unwrap() {
+        Reply::FormatData { id, data } => {
+            assert_eq!(id, 8);
+            assert_eq!(data.as_deref(), Some(&b"pri-raw"[..]));
+        }
+        _ => panic!("expected Reply::FormatData"),
+    }
+
+    let (fmt_tx, fmt_rx) = mpsc::channel();
+    worker
+        .sender
+        .send(Request::ReadPrimaryFormatDirect { mime: "application/x-pri".into(), reply: fmt_tx })
+        .unwrap();
+    assert_eq!(fmt_rx.recv().unwrap().as_deref(), Some(&b"pri-raw"[..]));
+    worker.stop();
+
+    // Missing backend replies None cleanly instead of hanging.
+    let missing = super::native::Worker::spawn(|| None::<PrimaryFake>);
+    let (none_tx, none_rx) = mpsc::channel();
+    missing.sender.send(Request::ReadPrimaryDirect { reply: none_tx }).unwrap();
+    assert_eq!(none_rx.recv().unwrap(), None);
+    let (none_fmt_tx, none_fmt_rx) = mpsc::channel();
+    missing
+        .sender
+        .send(Request::ReadPrimaryFormatDirect { mime: MIME_TEXT_UTF8.into(), reply: none_fmt_tx })
+        .unwrap();
+    assert_eq!(none_fmt_rx.recv().unwrap(), None);
+    missing.stop();
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn non_linux_primary_reads_are_clean_noops() {
+    #[derive(Default)]
+    struct State {
+        got_text: Option<Option<String>>,
+        got_fmt: Option<Option<Vec<u8>>>,
+    }
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
+
+    assert_eq!(clipboard_read_primary(), None);
+    assert_eq!(clipboard_read_primary_format(MIME_TEXT_UTF8), None);
+
+    let mut rt = Runtime::new(State::default(), view, (100.0, 100.0), Env::new(true, 1.0));
+    let client = Client::default();
+    rt.frame(0.0);
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.got_text = Some(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.got_fmt = Some(data));
+    });
+    client.flush_core(rt.core_mut());
+    assert!(client.receive_core(rt.core_mut()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.got_text, Some(None));
+    assert_eq!(rt.state.got_fmt, Some(None));
+}
+
+#[test]
+fn assemble_offered_content_queries_only_advertised_mimes_and_falls_back_when_targets_empty() {
+    // 1. Plain-text X11 selection advertising only UTF8_STRING: queries ONLY UTF8_STRING once,
+    //    never probing text/html, image/png, or text/uri-list even when `all = true`.
+    let mut queries = Vec::new();
+    let plain = assemble_offered_content(
+        vec!["UTF8_STRING".into(), "application/x-extra".into()],
+        true,
+        |req, matched| {
+            queries.push((req.to_owned(), matched.to_owned()));
+            (matched == "UTF8_STRING").then(|| b"hello x11".to_vec())
+        },
+    )
+    .expect("plain content");
+    assert_eq!(queries, vec![(MIME_TEXT_UTF8.to_owned(), "UTF8_STRING".to_owned())]);
+    assert_eq!(plain.text(), "hello x11");
+    assert_eq!(plain.offered_types(), &["UTF8_STRING", "application/x-extra"]);
+
+    // 2. Rich + image + URI list: `all = false` skips image/png and text/uri-list; `all = true` reads them.
+    let png = ClipboardImage::from_rgba(1, 1, &[10, 20, 30, 255]).unwrap().png().to_vec();
+    let offered = vec![
+        "text/plain; charset=utf-8".into(),
+        MIME_HTML.into(),
+        MIME_PNG.into(),
+        MIME_URI_LIST.into(),
+    ];
+    let mut paste_queries = Vec::new();
+    let rich_paste = assemble_offered_content(offered.clone(), false, |_, matched| {
+        paste_queries.push(matched.to_owned());
+        match matched {
+            "text/plain; charset=utf-8" => Some(b"hi".to_vec()),
+            MIME_HTML => Some(b"<b>hi</b>".to_vec()),
+            _ => unreachable!("unrequested format queried when all=false: {matched}"),
+        }
+    })
+    .expect("rich paste");
+    assert_eq!(paste_queries, vec!["text/plain; charset=utf-8", MIME_HTML]);
+    assert_eq!(rich_paste.text(), "hi");
+    assert_eq!(rich_paste.html(), Some("<b>hi</b>"));
+    assert!(rich_paste.image().is_none() && rich_paste.files().is_empty());
+    assert!(rich_paste.offered_types().is_empty());
+
+    let full = assemble_offered_content(offered, true, |_, matched| match matched {
+        "text/plain; charset=utf-8" => Some(b"hi".to_vec()),
+        MIME_HTML => Some(b"<b>hi</b>".to_vec()),
+        MIME_PNG => Some(png.clone()),
+        MIME_URI_LIST => Some(b"file:///fixtures/a.txt\r\n".to_vec()),
+        _ => None,
+    })
+    .expect("full content");
+    assert_eq!(full.image().map(ClipboardImage::size), Some((1, 1)));
+    assert_eq!(full.files().len(), 1);
+
+    // 3. Legacy X11 client that rejects TARGETS (`offered.is_empty()`): falls back to probing UTF8_STRING
+    //    without querying HTML, PNG, or URI-list.
+    let mut fallback_queries = Vec::new();
+    let legacy = assemble_offered_content(Vec::new(), true, |req, matched| {
+        fallback_queries.push((req.to_owned(), matched.to_owned()));
+        (matched == "UTF8_STRING").then(|| b"legacy-xterm".to_vec())
+    })
+    .expect("legacy fallback text");
+    assert_eq!(fallback_queries, vec![("UTF8_STRING".into(), "UTF8_STRING".into())]);
+    assert_eq!(legacy.text(), "legacy-xterm");
+}
+
+#[test]
+fn x11_atom_cache_caps_dynamic_entries_at_512_and_never_evicts_core_atoms() {
+    let mut cache = AtomCache::with_core([
+        ("CLIPBOARD", 1),
+        ("TARGETS", 2),
+        ("SAVE_TARGETS", 3),
+    ]);
+    for i in 0..600u32 {
+        cache.insert(format!("application/x-foreign-{i}"), 1000 + i);
+    }
+    assert_eq!(cache.dynamic_len(), MAX_DYNAMIC_ATOMS);
+    assert_eq!(MAX_DYNAMIC_ATOMS, 512);
+
+    // Core atoms stay pinned regardless of dynamic churn.
+    assert_eq!(cache.get_atom("CLIPBOARD"), Some(1));
+    assert_eq!(cache.get_name(1), Some("CLIPBOARD"));
+    assert_eq!(cache.get_atom("TARGETS"), Some(2));
+    assert_eq!(cache.get_name(2), Some("TARGETS"));
+    assert_eq!(cache.get_atom("SAVE_TARGETS"), Some(3));
+    assert_eq!(cache.get_name(3), Some("SAVE_TARGETS"));
+
+    // Oldest 88 dynamic atoms were evicted from both maps; newest 512 remain bijective.
+    for evicted in 0..88u32 {
+        assert_eq!(cache.get_atom(&format!("application/x-foreign-{evicted}")), None);
+        assert_eq!(cache.get_name(1000 + evicted), None);
+    }
+    for kept in 88..600u32 {
+        let name = format!("application/x-foreign-{kept}");
+        assert_eq!(cache.get_atom(&name), Some(1000 + kept));
+        assert_eq!(cache.get_name(1000 + kept), Some(name.as_str()));
+    }
 }

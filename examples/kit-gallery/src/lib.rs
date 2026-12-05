@@ -57,6 +57,7 @@ pub struct G {
     pub popup_menu_theme: String,
     pub focus_caret_edit: TextEdit,
     pub aria_combo_edit: TextEdit,
+    pub scrub_xyz: [rune_kit::NumberFieldState; 3],
     pub combo: rune_kit::ComboboxState,
     pub combo_animated: rune_kit::ComboboxState,
     pub combo_localized: rune_kit::ComboboxState,
@@ -69,6 +70,9 @@ pub struct G {
     /// The lazy-branches tree story's files and loaded folder ids.
     pub lazy_files: rune_kit::TreeModel<rune_kit::FileNode<()>>,
     pub lazy_loaded: HashSet<String>,
+    /// The checkbox tree story's files and checked leaf ids.
+    pub checkbox_files: rune_kit::TreeModel<rune_kit::FileNode<()>>,
+    pub checkbox_checked: HashSet<String>,
     /// Open tree context menu: (story key, row id, anchor point).
     pub tree_menu: Option<(&'static str, String, rune::PointerPress)>,
     /// Last context-menu action picked in the tree story.
@@ -158,6 +162,11 @@ fn init() -> G {
         popup_menu_theme: "system".into(),
         focus_caret_edit: TextEdit::new(stories::focus_caret_sample()),
         aria_combo_edit: TextEdit::new("Ap"),
+        scrub_xyz: [
+            rune_kit::NumberFieldState::new(Some(12.5)),
+            rune_kit::NumberFieldState::new(Some(-4.0)),
+            rune_kit::NumberFieldState::new(Some(1.0)),
+        ],
         combo: Default::default(),
         combo_animated: Default::default(),
         combo_localized: Default::default(),
@@ -166,6 +175,8 @@ fn init() -> G {
         scroll_files: scroll_files(),
         lazy_files: lazy_files(),
         lazy_loaded: HashSet::new(),
+        checkbox_files: checkbox_files(),
+        checkbox_checked: checkbox_checked(),
         tree_menu: None,
         tree_action: None,
         split_sidebar: rune_kit::PaneState::new(180.0).range(120.0, 280.0),
@@ -241,6 +252,38 @@ pub(crate) fn lazy_files() -> rune_kit::TreeModel<rune_kit::FileNode<()>> {
     m.set_expanded("src", true);
     m.select("remote");
     m
+}
+
+/// A file tree with tri-state checkboxes for `rune-tree--checkboxes`.
+pub(crate) fn checkbox_files() -> rune_kit::TreeModel<rune_kit::FileNode<()>> {
+    let paths = [
+        "src/app.rs",
+        "src/tree.rs",
+        "src/theme.rs",
+        "tests/smoke.rs",
+        "tests/a11y.rs",
+        "docs/guide.md",
+        "docs/api.md",
+        "Cargo.toml",
+        "README.md",
+    ];
+    let mut m = rune_kit::FileTree::new()
+        .key("checkbox-files")
+        .compact_folders(false)
+        .build(paths.map(|p| (p, ())));
+    m.set_expanded("src", true);
+    m.set_expanded("tests", true);
+    m.select("src");
+    m
+}
+
+/// Initial checked leaves for `rune-tree--checkboxes`: `src` is partly checked, `tests` is
+/// checked, and `docs` is unchecked.
+pub(crate) fn checkbox_checked() -> HashSet<String> {
+    ["src/app.rs", "src/theme.rs", "tests/smoke.rs", "tests/a11y.rs", "Cargo.toml"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn kit(s: &G, dark: bool) -> &'static Kit {

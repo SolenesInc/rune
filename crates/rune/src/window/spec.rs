@@ -107,6 +107,8 @@ impl<S: 'static> WindowSpec<S> {
         wheel_curve(curve: crate::WheelCurve);
         /// Window points scrolled per mouse-wheel line/notch (`App::wheel_line`).
         wheel_line(points: f32);
+        /// Whether phased trackpad gestures synthesize edge rubber-band and release coasting (`App::trackpad_momentum`).
+        trackpad_momentum(on: bool);
         /// Maximum number of native `El::system_material` views this window may host at once
         /// (default [`crate::MAX_NATIVE_MATERIALS`], clamped to 64), like
         /// [`App::max_native_materials`].
@@ -344,10 +346,9 @@ impl<S: 'static> WindowSpec<S> {
         on_rest(f: fn(&mut S, &mut crate::Tx) -> bool);
         /// This window's editor's input method events, like `App::on_ime`.
         on_ime(f: fn(&mut S, &crate::Ime, &mut crate::Tx) -> bool);
-        /// Fallback handler for text-field menus when native pop-ups are unavailable, like `App::on_field_menu`.
+        /// In-window handler for text-field menus, like [`App::on_field_menu`].
         on_field_menu(f: fn(&mut S, crate::FieldMenuRequest, &mut crate::Tx));
-        /// Fallback handler for pop-up and context menus when native pop-ups are unavailable
-        /// (such as Linux), like [`App::on_popup_menu`].
+        /// In-window handler for pop-up and context menus, like [`App::on_popup_menu`].
         ///
         /// ```no_run
         /// use rune::{AppSpec, PopupMenuRequest, Tx, WindowSpec, el};
@@ -356,6 +357,17 @@ impl<S: 'static> WindowSpec<S> {
         ///     .on_popup_menu(|_: &mut (), _req: PopupMenuRequest, _tx: &mut Tx| {});
         /// ```
         on_popup_menu(f: fn(&mut S, crate::PopupMenuRequest, &mut crate::Tx));
+        /// Routes pop-up and context menus to `on_popup_menu` / `on_field_menu` on macOS and
+        /// Windows too (default `false`), like [`App::in_window_popup_menus`].
+        ///
+        /// ```no_run
+        /// use rune::{AppSpec, PopupMenuRequest, Tx, WindowSpec, el};
+        ///
+        /// let _spec = WindowSpec::new("main", AppSpec::new("Main", (480.0, 320.0), || (), |_, _| el()))
+        ///     .in_window_popup_menus(true)
+        ///     .on_popup_menu(|_: &mut (), _req: PopupMenuRequest, _tx: &mut Tx| {});
+        /// ```
+        in_window_popup_menus(enabled: bool);
         /// Intercepts a native close request before hiding or closing this window, like
         /// [`App::on_close_request`].
         ///
@@ -397,6 +409,8 @@ impl<S: 'static> WindowSpec<S> {
         on_quit(f: fn(&mut S, &mut crate::Tx));
         /// Runs `enter` before and `leave` after each event-handling turn of this window, like `App::turn_scope`.
         turn_scope(enter: fn(&mut S), leave: fn(&mut S));
+        /// Like [`App::turn_scope_with_key`](crate::App::turn_scope_with_key).
+        turn_scope_with_key(enter: fn(&mut S, Option<&str>), leave: fn(&mut S, Option<&str>));
         /// Runs when the app is reopened, like `App::on_reopen`.
         on_reopen(f: fn(&mut S, bool, &mut crate::Tx) -> bool);
         /// Runs when the system sleeps, wakes, or locks/unlocks the screen, like [`App::on_power`].

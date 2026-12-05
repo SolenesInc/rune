@@ -43,6 +43,8 @@ pub(super) struct PendingApp {
     pub(super) font_urls: Vec<String>,
     pub(super) late_font_urls: Vec<String>,
     pub(super) on_ready: Option<OnWindow>,
+    /// `App::on_frame_encoded`, told about each frame the page draws.
+    pub(super) on_frame_encoded: Option<crate::frame::encoded::OnFrameEncoded>,
     pub(super) same_tab_router: Option<Box<dyn Fn(&str) -> bool>>,
     pub(super) on_gpu_fallback: Option<crate::app::OnGpuFallback>,
     pub(super) gpu: Option<crate::render::Gpu>,
@@ -161,6 +163,10 @@ impl dyn WebApp + '_ {
         self.driver(|rt, app| rt.cancel_frame_captures(app, error));
     }
 
+    pub(super) fn cancel_after_presented(&mut self) {
+        self.driver(|rt, app| rt.cancel_after_presented(app));
+    }
+
     pub(super) fn apply_init(
         &mut self,
         shared: &SharedCore,
@@ -274,7 +280,7 @@ pub(super) struct TypedWebApp<S: 'static> {
 impl<S: 'static> TypedWebApp<S> {
     pub(super) fn build_start(
         mut app: App<S>,
-        window_key: Option<&'static str>,
+        window_key: Option<String>,
         automation: bool,
         keep_awake: bool,
         #[cfg(debug_assertions)] restore_key: Option<String>,
@@ -286,7 +292,7 @@ impl<S: 'static> TypedWebApp<S> {
         let test_id_attribute = app.runtime.test_id_attribute.clone();
         Box::new(move |fonts, viewport, env, wake, live_wake| {
             app.spec.fonts = with_fonts(app.spec.fonts, fonts);
-            let observability = crate::frame::stage::HostObservability::new(app.observability.take(), window_key);
+            let observability = crate::frame::stage::HostObservability::new(app.observability.take(), window_key.as_deref());
             #[cfg(debug_assertions)]
             let restored = restore_key.as_deref().and_then(super::dev_state::take_stored);
             #[cfg(debug_assertions)]
@@ -301,6 +307,7 @@ impl<S: 'static> TypedWebApp<S> {
                 let _startup = observability.scope_stages(None);
                 super::super::web_math::start_web_runtime(app, viewport, env, wake.clone(), live_wake)
             };
+            rt.core_mut().set_window_key(window_key.as_deref());
             rt.core_mut().set_subtree_capture_hosted(true);
             rt.core_mut().host.keep_awake = keep_awake;
             rt.core_mut().host.web_automation = automation;
@@ -376,6 +383,7 @@ impl<S: 'static> TypedWebApp<S> {
         let font_urls = std::mem::take(&mut app.font_urls);
         let late_font_urls = std::mem::take(&mut app.late_font_urls);
         let on_ready = app.on_ready.take();
+        let on_frame_encoded = app.on_frame_encoded.take();
         let same_tab_router = app.same_tab_router.take();
         let on_gpu_fallback = app.on_gpu_fallback.take();
         let gpu = app.gpu.take();
@@ -390,7 +398,7 @@ impl<S: 'static> TypedWebApp<S> {
         let restore_key = dev_state_key.clone();
         let start = Self::build_start(
             app,
-            Some("main"),
+            Some("main".into()),
             automation,
             keep_awake,
             #[cfg(debug_assertions)]
@@ -411,6 +419,7 @@ impl<S: 'static> TypedWebApp<S> {
             font_urls,
             late_font_urls,
             on_ready,
+            on_frame_encoded,
             same_tab_router,
             on_gpu_fallback,
             gpu,

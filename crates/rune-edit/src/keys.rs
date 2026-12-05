@@ -221,7 +221,7 @@ pub fn fold(bits: u8, platform: KeyPlatform) -> u8 {
 }
 
 /// The keys `m` says are held, as chord bits for `platform`. `cmd` repeats the key this build
-/// reports as primary: ⌘ (`logo`) on macOS, Ctrl elsewhere (iOS too), Ctrl or ⌘ on the web. A `Mods`
+/// reports as primary: ⌘ (`logo`) on macOS and iOS, Ctrl elsewhere, Ctrl or ⌘ on the web. A `Mods`
 /// with `cmd` and neither key (a script, a test) holds `platform`'s primary.
 #[doc(hidden)]
 pub fn held(m: Mods, platform: KeyPlatform) -> u8 {
@@ -481,7 +481,7 @@ impl KeyEvent {
         !KeyPlatform::current().mac() && matches!(&self.key, Key::Text(t) if t == " ") && m.alt && !m.ctrl && !m.cmd && !m.logo
     }
 
-    /// A macOS Control-letter text binding (Ctrl-A, Ctrl-E, Ctrl-K, …), as in every AppKit field.
+    /// A macOS/iOS Control-letter text binding (Ctrl-A, Ctrl-E, Ctrl-K, …), as in every AppKit/UIKit field.
     #[doc(hidden)]
     pub fn control_binding(&self) -> Option<char> {
         let m = self.mods;

@@ -140,7 +140,7 @@ pub(in crate::window) fn test_app_with_requests<S: 'static>(
     on_quit: Option<fn(&mut S, &mut Tx)>,
 ) -> Box<dyn WindowApp> {
     Box::new(TypedWindowApp {
-        rt: HostRuntime::Owned(rt),
+        rt: HostRuntime::Owned(Box::new(rt)),
         shared: Arc::new(Shared::default()),
         shared_waker: Arc::new(|| {}),
         shared_defaults: None,
@@ -158,6 +158,7 @@ pub(in crate::window) fn test_app_with_requests<S: 'static>(
         on_geometry: None,
         on_placement: None,
         turn_scope: None,
+        turn_scope_key: None,
         keep_layout: None,
         kept_layout: None,
         #[cfg(all(debug_assertions, not(target_os = "android")))]
@@ -185,6 +186,7 @@ pub(crate) struct TypedWindowApp<S: 'static> {
     pub(super) on_geometry: Option<crate::window::geometry::OnWindowGeometry<S>>,
     pub(super) on_placement: Option<crate::window::placement::OnPlacement<S>>,
     pub(super) turn_scope: Option<TurnScope<S>>,
+    pub(super) turn_scope_key: Option<std::rc::Rc<str>>,
     /// `App::layout_seed`'s keeper, and the seed it was last given (or the launch's own).
     pub(super) keep_layout: Option<Box<dyn FnMut(crate::LayoutSeed)>>,
     pub(super) kept_layout: Option<crate::LayoutSeed>,
@@ -196,7 +198,7 @@ impl<S: 'static> TypedWindowApp<S> {
     #[cfg(all(test, target_os = "windows"))]
     pub(in crate::window) fn for_test(rt: Runtime<S>, on_frame_drawn: Option<OnFrameDrawn<S>>) -> Self {
         Self {
-            rt: HostRuntime::Owned(rt),
+            rt: HostRuntime::Owned(Box::new(rt)),
             shared: Arc::new(Shared::default()),
             shared_waker: Arc::new(|| {}),
             shared_defaults: None,
@@ -214,6 +216,7 @@ impl<S: 'static> TypedWindowApp<S> {
             on_geometry: None,
             on_placement: None,
             turn_scope: None,
+            turn_scope_key: None,
             keep_layout: None,
             kept_layout: None,
             #[cfg(all(debug_assertions, not(target_os = "android")))]
@@ -232,9 +235,54 @@ impl<S: 'static> TypedWindowApp<S> {
     }
 
     #[cfg(test)]
+    pub(crate) fn from_shared_spec(
+        spec: crate::SharedWindowSpec<S>,
+        shared_state: std::rc::Rc<crate::runtime::SharedState<S>>,
+        waker: crate::runtime::Waker,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
+        shared.core.connect(waker.clone());
+        let mut shared_rt = crate::runtime::shared_runtime_for_spec(
+            &spec,
+            shared_state,
+            spec.size,
+            crate::runtime::Env::default(),
+            waker.clone(),
+            None,
+            false,
+        );
+        let turn_scope = shared_rt.take_turn_scope();
+        Self {
+            rt: HostRuntime::Shared(shared_rt),
+            shared,
+            shared_waker: waker,
+            shared_defaults: None,
+            comp: None,
+            on_frame_drawn: None,
+            on_close_request: spec.on_close_request,
+            on_quit_request: None,
+            on_close: spec.on_close,
+            on_rest: None,
+            on_quit: None,
+            on_reopen: None,
+            on_power: None,
+            on_open_args: None,
+            on_spotlight_open: None,
+            on_geometry: None,
+            on_placement: spec.placement.on_placement,
+            turn_scope,
+            turn_scope_key: None,
+            keep_layout: None,
+            kept_layout: None,
+            #[cfg(all(debug_assertions, not(target_os = "android")))]
+            dev_state: None,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_app(mut app: crate::App<S>, waker: crate::runtime::Waker) -> Self {
-        let (on_close_request, on_quit_request, on_close, on_rest, on_reopen, on_power, on_quit, turn_scope) = (
-            app.on_close_request, app.on_quit_request, app.on_close, app.on_rest, app.on_reopen, app.on_power, app.on_quit, app.turn_scope,
+        let (on_close_request, on_quit_request, on_close, on_rest, on_reopen, on_power, on_quit) = (
+            app.on_close_request, app.on_quit_request, app.on_close, app.on_rest, app.on_reopen, app.on_power, app.on_quit,
         );
         let on_open_args = app.on_open_args.take();
         let on_spotlight_open = app.on_spotlight_open.take();
@@ -248,13 +296,15 @@ impl<S: 'static> TypedWindowApp<S> {
         let shared_state = app.shared_state.take();
         let (spec, state, shared, runtime) = app.into_parts(None);
         let mut rt = crate::tooling::runtime_for_configured(&spec, state, spec.size, crate::runtime::Env::default(), waker.clone(), Some(runtime));
-        rt.core_mut().set_trackpad_momentum(crate::runtime::NATIVE_TRACKPAD_MOMENTUM);
-        let rt = match shared_state {
+        rt.core_mut().set_window_key(Some("main"));
+        rt.core_mut().set_trackpad_momentum(shared_defaults.trackpad_momentum.unwrap_or(crate::runtime::NATIVE_TRACKPAD_MOMENTUM));
+        let mut rt = match shared_state {
             Some(ss) => HostRuntime::from_owned_with_shared(rt, ss, waker.clone(), shared_defaults.clone()),
             None => HostRuntime::Owned(rt),
         };
+        let turn_scope = rt.take_turn_scope();
         Self {
-            rt, shared, shared_waker: waker, shared_defaults: Some(shared_defaults), comp, on_frame_drawn: None, on_close_request, on_quit_request, on_close, on_rest, on_quit, on_reopen, on_power, on_open_args, on_spotlight_open, on_geometry, on_placement, turn_scope,
+            rt, shared, shared_waker: waker, shared_defaults: Some(shared_defaults), comp, on_frame_drawn: None, on_close_request, on_quit_request, on_close, on_rest, on_quit, on_reopen, on_power, on_open_args, on_spotlight_open, on_geometry, on_placement, turn_scope, turn_scope_key: None,
             keep_layout, kept_layout: layout_seed,
             #[cfg(all(debug_assertions, not(target_os = "android")))]
             dev_state,
@@ -283,14 +333,12 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
 
     fn enter_turn(&mut self) -> bool {
         let Some(scope) = self.turn_scope else { return false };
+        let key = self.rt.core().window_key_rc();
+        self.turn_scope_key = key.clone();
+        let key_ref = key.as_deref();
         if self.rt.core().panic_recovery_enabled() {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.rt.with_state_mut(|state| {
-                    #[cfg(feature = "hot")]
-                    crate::hot::patched_or_original!("turn_scope::enter", scope.enter, state);
-                    #[cfg(not(feature = "hot"))]
-                    (scope.enter)(state);
-                });
+                self.rt.with_state_mut(|state| scope.enter(state, key_ref));
             }));
             if let Err(payload) = res {
                 let mut payload = Some(payload);
@@ -301,26 +349,18 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
                 });
             }
         } else {
-            self.rt.with_state_mut(|state| {
-                #[cfg(feature = "hot")]
-                crate::hot::patched_or_original!("turn_scope::enter", scope.enter, state);
-                #[cfg(not(feature = "hot"))]
-                (scope.enter)(state);
-            });
+            self.rt.with_state_mut(|state| scope.enter(state, key_ref));
         }
         true
     }
 
     fn leave_turn(&mut self) {
+        let key = self.turn_scope_key.take();
         if let Some(scope) = self.turn_scope {
+            let key_ref = key.as_deref();
             if self.rt.core().panic_recovery_enabled() {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.rt.with_state_mut(|state| {
-                        #[cfg(feature = "hot")]
-                        crate::hot::patched_or_original!("turn_scope::leave", scope.leave, state);
-                        #[cfg(not(feature = "hot"))]
-                        (scope.leave)(state);
-                    });
+                    self.rt.with_state_mut(|state| scope.leave(state, key_ref));
                 }));
                 if let Err(payload) = res {
                     let mut payload = Some(payload);
@@ -331,12 +371,7 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
                     });
                 }
             } else {
-                self.rt.with_state_mut(|state| {
-                    #[cfg(feature = "hot")]
-                    crate::hot::patched_or_original!("turn_scope::leave", scope.leave, state);
-                    #[cfg(not(feature = "hot"))]
-                    (scope.leave)(state);
-                });
+                self.rt.with_state_mut(|state| scope.leave(state, key_ref));
             }
         }
     }
@@ -518,7 +553,11 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
     fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec> {
         let from_handle = self.shared.take_shared_windows();
         let waker = self.shared_waker.clone();
-        self.rt.take_pending_shared_windows(waker, self.shared_defaults.as_ref(), from_handle)
+        let specs = self.rt.take_pending_shared_windows(waker, self.shared_defaults.as_ref(), from_handle);
+        if let Some(scope) = self.turn_scope {
+            self.rt.set_shared_turn_scope(scope);
+        }
+        specs
     }
 
     fn close_shared_windows(&mut self) {

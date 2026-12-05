@@ -62,14 +62,24 @@ pub(crate) struct HostState {
     /// The window's content top-left in desktop pixels, as its host last saw it (`Drag::screen_point`).
     pub(in crate::runtime) window_pixels: Option<(i32, i32)>,
     pub(in crate::runtime) window_focused: Option<bool>,
+    /// Per-window focus/press state for classifying [`Tx::press_activation`].
+    pub(in crate::runtime) press_activation: crate::input::press_activation::WindowFocusActivation,
     /// The host's window frame isn't moving or about to: set by the host before each frame.
     pub(crate) window_resting: bool,
     /// A frame change for the window (`Tx::resize_window`), with its spring resolved.
     pub(crate) window_frame: Option<crate::window::frame::FrameRequest>,
+    /// Key of the window hosting this runtime (`Cx::window_key`, `Tx::window_key`).
+    pub(in crate::runtime) window_key: Option<Rc<str>>,
     /// The window's title (`Tx::set_title`), from `AppSpec`'s.
     pub(crate) window_title: Title,
     /// Per-window native color scheme requested via `Tx::set_color_scheme`, taken by the host.
     pub(crate) window_color_scheme: Option<crate::ColorScheme>,
+    /// Active per-window color scheme (`App::color_scheme`, `WindowSpec::color_scheme`,
+    /// `Tx::set_color_scheme`, `WindowHandle::set_color_scheme`), defaulting to `System`.
+    pub(crate) color_scheme: crate::ColorScheme,
+    /// Optional CLI `--theme light|dark` override set by the host; takes precedence over
+    /// `color_scheme` and the app-wide scheme when resolving menu and tooltip polarity.
+    pub(crate) theme_override: Option<crate::ColorScheme>,
     /// Per-window system backdrop requested via `Tx::set_window_backdrop`, taken by the host.
     pub(crate) window_backdrop_request: Option<crate::WindowBackdrop>,
     /// Per-window resize anchor requested via `Tx::set_resize_anchor`, taken by the host.
@@ -130,6 +140,8 @@ pub(crate) struct HostState {
     pending_open_urls: Vec<crate::open_url::Link>,
     /// Pop-up menus asked for (`Tx::popup_menu`) and not yet answered, oldest first.
     pub(in crate::runtime) popups: popup_dispatch::Popups,
+    /// Opt-in (`App::in_window_popup_menus`) routing pop-up and field menus to `on_popup_menu` / `on_field_menu` on macOS and Windows too.
+    pub(in crate::runtime) in_window_popup_menus: bool,
     /// Lifecycle state of the in-window fallback pop-up menu delivered to `App::on_popup_menu`.
     pub(in crate::runtime) popup_fallback: popup_fallback::PopupFallbackState,
     /// Monotonic token tagging each opened fallback pop-up menu.
@@ -161,6 +173,7 @@ pub(crate) struct HostState {
     pub(in crate::runtime) next_file_dialog: u64,
     /// Pending frame capture requests and callbacks (`Tx::capture_frame`).
     pub(crate) frame_captures: crate::frame::capture::CaptureQueue,
+    pub(crate) after_presented: crate::frame::after_presented::AfterPresentedQueue,
     /// `Tx::capture_subtree` pending requests and callbacks.
     pub(crate) subtree_captures: crate::runtime::subtree_capture::SubtreeCaptures,
     /// `Tx::announce`'s last words, for the accessibility tree's live region.
@@ -239,10 +252,14 @@ impl HostState {
             window_origin: (0.0, 0.0),
             window_pixels: None,
             window_focused: None,
+            press_activation: crate::input::press_activation::WindowFocusActivation::Unfocused,
             window_resting: false,
             window_frame: None,
+            window_key: None,
             window_title: Default::default(),
             window_color_scheme: None,
+            color_scheme: crate::ColorScheme::System,
+            theme_override: None,
             window_backdrop_request: None,
             window_resize_anchor: None,
             resize_anchor: crate::ResizeAnchor::TopLeft,
@@ -269,6 +286,7 @@ impl HostState {
             defer_open_urls: false,
             pending_open_urls: Vec::new(),
             popups: Default::default(),
+            in_window_popup_menus: false,
             popup_fallback: Default::default(),
             popup_fallback_seq: 0,
             #[cfg(test)]
@@ -284,6 +302,7 @@ impl HostState {
             file_dialog_answers: Vec::new(),
             next_file_dialog: 0,
             frame_captures: Default::default(),
+            after_presented: Default::default(),
             subtree_captures: Default::default(),
             announcement: Default::default(),
             haptics: Default::default(),
@@ -451,6 +470,17 @@ impl HostState {
     #[inline]
     pub(crate) fn set_fit_height(&mut self, on: bool) {
         self.content_sizing = if on { crate::ContentSizing::FitHeight } else { crate::ContentSizing::Fixed };
+    }
+
+    #[inline]
+    pub(crate) fn set_color_scheme(&mut self, scheme: crate::ColorScheme) {
+        self.color_scheme = scheme;
+    }
+
+    #[inline]
+    #[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios"), allow(dead_code))]
+    pub(crate) fn set_theme_override(&mut self, scheme: Option<crate::ColorScheme>) {
+        self.theme_override = scheme;
     }
 
     #[inline]

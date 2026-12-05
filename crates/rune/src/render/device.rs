@@ -7,6 +7,10 @@ use super::prewarm;
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
+    /// Per-device cache guard for immutable built-in shaders and pipelines. Declared before
+    /// `device` so dropping the last `Gpu` for a device evicts cached GPU handles before
+    /// `device` drops, while keeping `Gpu` destructurable without `impl Drop for Gpu`.
+    pub(super) pipelines: super::pipelines::cache::DevicePipelineGuard,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     /// Cached adapter backend so per-frame checks avoid `adapter.get_info()` heap allocations.
@@ -25,10 +29,11 @@ pub struct Gpu {
 static DIRECT_VULKAN_BYPASSED: AtomicBool = AtomicBool::new(false);
 
 /// The most views and buffers a device binds at once (`Limits::max_non_sampler_bindings`).
-/// D3D12 sizes its shader-visible heap from it and can't grow it: each layer target holds about
-/// five of these, so 4,096 ran out at 1,024 layers in one frame.
+/// D3D12 sizes its shader-visible heap from it and can't grow it: each layer target holds 8–10
+/// descriptors (2 bind groups, 4–5 each), so 1,024 layers need ~10,240+ on Windfoil; 16,384 clears
+/// that with headroom while cutting static heap commit ~75% vs 65,536.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_VIEWS: u32 = 65_536;
+pub(super) const MAX_VIEWS: u32 = 16_384;
 
 /// Vulkan loaders crash when two threads create instances or devices at once (seen with
 /// parallel GPU tests on lavapipe), so Rune creates them one at a time.
@@ -140,7 +145,7 @@ impl Gpu {
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut widened = false;
         let enumerate = |inst: &wgpu::Instance, tried: &[Candidate]| {
-            let list = pollster::block_on(inst.enumerate_adapters(wgpu::Backends::all()));
+            let list = pollster::block_on(inst.enumerate_adapters(Self::default_backends()));
             let cands: Vec<_> = list.iter().enumerate().map(|(i, o)| Self::candidate_info(i, o, surface)).collect();
             let ordered = fallback::order_fallbacks(tried, &cands, &crate::gpu::pick::display_devices(), compositor.as_deref(), translucent);
             (list, cands, ordered)
@@ -177,7 +182,7 @@ impl Gpu {
                             Self::mark_direct_vulkan_bypassed();
                             eprintln!("rune: direct Vulkan driver made no device ({error}); retrying with all installed Vulkan drivers");
                             // Already holding `GPU_INIT`; build/fetch the unlimited instance directly.
-                            instance = Self::wgpu_instance_on(wgpu::Backends::all(), true);
+                            instance = Self::wgpu_instance_on(Self::default_backends(), true);
                             let ordered;
                             (adapters, candidates, ordered) = enumerate(&instance, &tried);
                             state = State::need_fallbacks(error);
@@ -243,18 +248,13 @@ impl Gpu {
         }
     }
 
-    /// Chooses the `wgpu::Limits` to request for `adapter_limits`: full `Limits::default()` on
-    /// desktop GPUs, falling back to `Limits::downlevel_defaults()` when the adapter falls short
-    /// on inter-stage variables, color attachments, compute workgroup storage, or uniform buffer
-    /// binding size (16 KiB on Android GLES drivers), while taking the adapter's texture
-    /// resolution, buffer alignment, and buffer size limits.
+    /// Rune's baseline `wgpu::Limits` for a native adapter: desktop defaults (or downlevel when
+    /// the adapter falls short on inter-stage variables, color attachments, workgroup storage, or
+    /// 16 KiB Android GLES UBOs), taking adapter resolution, alignment, and buffer sizes, and
+    /// capping `max_non_sampler_bindings` at `MAX_VIEWS` (16,384) to limit D3D12 heap commit.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn required_device_limits(adapter_limits: &wgpu::Limits, max_immediate_size: u32) -> wgpu::Limits {
+    fn required_device_limits_baseline(adapter_limits: &wgpu::Limits, max_immediate_size: u32) -> wgpu::Limits {
         let defaults = wgpu::Limits::default();
-        // Views and buffers bound at once (D3D12's shader-visible descriptor heap, which wgpu sizes from
-        // this limit when it makes the device). wgpu's default, a million, is a 32-64 MB heap on
-        // Windows; 65,536 is far more than Rune binds and keeps it to a few MB (a bare wgpu window:
-        // 82.0 MB private bytes with a million, 24.8 MB with 65,536; a bare D3D12 window, 14.1 MB).
         let views = MAX_VIEWS.min(adapter_limits.max_non_sampler_bindings);
         let base = if adapter_limits.max_inter_stage_shader_variables < defaults.max_inter_stage_shader_variables
             || adapter_limits.max_color_attachments < defaults.max_color_attachments
@@ -270,35 +270,55 @@ impl Gpu {
             max_non_sampler_bindings: views,
             max_buffer_size: adapter_limits.max_buffer_size,
             max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
-            ..base
-                .using_resolution(adapter_limits.clone())
-                .using_alignment(adapter_limits.clone())
+            ..base.using_resolution(adapter_limits.clone()).using_alignment(adapter_limits.clone())
         }
     }
 
-    /// Chooses the `wgpu::Limits` to request for a browser WebGPU adapter: `Limits::default()`
-    /// with the adapter's texture resolution and buffer size limits.
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn required_device_limits(adapter_limits: &wgpu::Limits, max_immediate_size: u32) -> wgpu::Limits {
+        let features = if max_immediate_size > 0 { wgpu::Features::IMMEDIATES } else { wgpu::Features::empty() };
+        crate::gpu::limits::apply(Self::required_device_limits_baseline(adapter_limits, max_immediate_size), adapter_limits, features)
+    }
+
+    /// Chooses `wgpu::Limits` for a native adapter, applying any `set_gpu_limits` modifier.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn required_device_limits_for(adapter_limits: &wgpu::Limits, required_features: wgpu::Features) -> wgpu::Limits {
+        let max_immediate_size = if required_features.contains(wgpu::Features::IMMEDIATES) { adapter_limits.max_immediate_size } else { 0 };
+        crate::gpu::limits::apply(Self::required_device_limits_baseline(adapter_limits, max_immediate_size), adapter_limits, required_features)
+    }
+
+    #[cfg(test)]
     pub(crate) fn webgpu_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
-        wgpu::Limits {
+        Self::webgpu_required_limits_for(adapter_limits, wgpu::Features::empty())
+    }
+
+    /// Chooses `wgpu::Limits` for a browser WebGPU adapter, applying any `set_gpu_limits` modifier.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(crate) fn webgpu_required_limits_for(adapter_limits: &wgpu::Limits, required_features: wgpu::Features) -> wgpu::Limits {
+        let base = wgpu::Limits {
             max_buffer_size: adapter_limits.max_buffer_size,
             max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
             ..wgpu::Limits::default().using_resolution(adapter_limits.clone())
-        }
+        };
+        crate::gpu::limits::apply(base, adapter_limits, required_features)
     }
 
-    /// Chooses the `wgpu::Limits` to request for a browser WebGL2 adapter:
-    /// `Limits::downlevel_webgl2_defaults()` with the adapter's texture resolution, buffer
-    /// alignment, and buffer size limits.
-    #[cfg_attr(not(any(all(target_arch = "wasm32", feature = "webgl"), test)), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn webgl2_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
-        wgpu::Limits {
+        Self::webgl2_required_limits_for(adapter_limits, wgpu::Features::empty())
+    }
+
+    /// Chooses `wgpu::Limits` for a browser WebGL2 adapter, applying any `set_gpu_limits` modifier.
+    #[cfg_attr(not(any(all(target_arch = "wasm32", feature = "webgl"), test)), allow(dead_code))]
+    pub(crate) fn webgl2_required_limits_for(adapter_limits: &wgpu::Limits, required_features: wgpu::Features) -> wgpu::Limits {
+        let base = wgpu::Limits {
             max_buffer_size: adapter_limits.max_buffer_size,
             max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
             ..wgpu::Limits::downlevel_webgl2_defaults()
                 .using_resolution(adapter_limits.clone())
                 .using_alignment(adapter_limits.clone())
-        }
+        };
+        crate::gpu::limits::apply(base, adapter_limits, required_features)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -310,9 +330,7 @@ impl Gpu {
         let optional_features = optional_features | wgpu::Features::PASSTHROUGH_SHADERS;
         let required_features = adapter.features() & optional_features;
         let adapter_limits = adapter.limits();
-        // A compositor that asks for immediates (`Compositor::features`) gets all the adapter has.
-        let max_immediate_size = if required_features.contains(wgpu::Features::IMMEDIATES) { adapter_limits.max_immediate_size } else { 0 };
-        let required_limits = Self::required_device_limits(&adapter_limits, max_immediate_size);
+        let required_limits = Self::required_device_limits_for(&adapter_limits, required_features);
         let made = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rune"),
             required_features,
@@ -459,25 +477,31 @@ impl Gpu {
         if crate::gpu::health::instance_is_current(&instance) { instance } else { Self::instance_for(wanted) }
     }
 
+    /// The wgpu backends Rune creates instances for and enumerates adapters on: DX12 alone on
+    /// Windows, and all wgpu backends elsewhere.
+    pub(crate) const fn default_backends() -> wgpu::Backends {
+        crate::gpu::backend::default_wgpu_backends()
+    }
+
     /// wgpu's own backends, whatever `RUNE_GPU_BACKEND` says: DX12 alone on Windows. It's the
     /// backend that composites transparent surfaces, and a Vulkan instance loads every GPU's Vulkan
     /// driver, where a broken one (Intel's, on a hybrid laptop) crashed the process before its first
     /// window (Hex #662). A machine without a hardware D3D12 adapter gets WARP, D3D12's software
     /// adapter, from the same instance.
-    #[cfg(target_os = "windows")]
     pub(crate) fn wgpu_instance() -> wgpu::Instance {
         let _serial = GPU_INIT.lock().unwrap_or_else(|e| e.into_inner());
-        let instance = Self::wgpu_instance_on(wgpu::Backends::DX12, false);
-        crate::marks::mark("gpu.instance");
+        #[cfg(target_os = "windows")]
+        let instance = {
+            let instance = Self::wgpu_instance_on(Self::default_backends(), false);
+            crate::marks::mark("gpu.instance");
+            instance
+        };
+        #[cfg(not(target_os = "windows"))]
+        let instance = Self::wgpu_instance_on(
+            Self::default_backends(),
+            Self::direct_vulkan_bypassed() || crate::gpu::power::preferred().is_some(),
+        );
         instance
-    }
-
-    /// wgpu's own backends, whatever `RUNE_GPU_BACKEND` says.
-    #[cfg(not(target_os = "windows"))]
-    pub(crate) fn wgpu_instance() -> wgpu::Instance {
-        let _serial = GPU_INIT.lock().unwrap_or_else(|e| e.into_inner());
-        let unlimited = Self::direct_vulkan_bypassed();
-        Self::wgpu_instance_on(wgpu::Backends::all(), unlimited)
     }
 
     /// An unlimited wgpu instance with every installed Vulkan driver loaded (used when a Linux
@@ -488,7 +512,7 @@ impl Gpu {
         #[cfg(target_os = "linux")]
         {
             let _serial = GPU_INIT.lock().unwrap_or_else(|e| e.into_inner());
-            Self::wgpu_instance_on(wgpu::Backends::all(), true)
+            Self::wgpu_instance_on(Self::default_backends(), true)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -640,7 +664,7 @@ impl Gpu {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn enumerate_adapters_serialized(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
         let _serial = GPU_INIT.lock().unwrap_or_else(|e| e.into_inner());
-        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+        pollster::block_on(instance.enumerate_adapters(Self::default_backends()))
     }
 }
 /// Starts the GPU device and Rune's render pipeline on a thread, so they're ready when the first
@@ -725,6 +749,76 @@ pub(super) fn apply_gpu_memory_policy(
     }
 }
 
+/// Customizes the `wgpu::Limits` requested for GPU devices created from now on, process-wide.
+///
+/// `modify(adapter, limits)` receives the adapter's limits and a mutable copy of Rune's baseline
+/// limits. Results are clamped to `[runes_own, adapter]` and feature-gated limits (such as
+/// `max_immediate_size`) remain disabled unless their feature is enabled, so raising limits
+/// cannot fail device creation or drop Rune's own minimums. Call before [`prewarm_gpu`],
+/// [`crate::warm_gpu`], [`crate::warm_gpu_cache`], or [`crate::App::run`] (or use
+/// [`crate::App::gpu_limits`]); any prewarmed or parked GPU is restarted (macOS) or discarded
+/// (Windows/Linux). Live devices keep their existing limits; devices recreated after loss use
+/// the new modifier.
+///
+/// ```no_run
+/// rune::set_gpu_limits(|adapter, limits| {
+///     limits.max_texture_array_layers = adapter.max_texture_array_layers;
+/// });
+/// ```
+pub fn set_gpu_limits(modify: impl Fn(&wgpu::Limits, &mut wgpu::Limits) + Send + Sync + 'static) {
+    apply_gpu_limits(modify, crate::gpu::limits::set, invalidate_prewarm_for_policy);
+}
+
+/// Installs the modifier before invalidating any prewarmed or parked GPU so a restarted thread
+/// always reads the new modifier.
+pub(super) fn apply_gpu_limits<F>(modify: F, install: impl FnOnce(F), invalidate: impl FnOnce()) {
+    install(modify);
+    invalidate();
+}
+
+/// Sets the preferred GPU power class (`wgpu::PowerPreference`) for adapters chosen from now on,
+/// process-wide.
+///
+/// Call this before [`prewarm_gpu`], [`crate::warm_gpu`], [`crate::warm_gpu_cache`], or
+/// [`crate::App::run`] (or use [`crate::App::gpu_power_preference`]). When the preference
+/// changes while a prewarmed or parked GPU is already in flight or waiting, that cached device
+/// is restarted (macOS) or discarded (Windows/Linux) so the next window or overlay picks its
+/// adapter under the new preference.
+///
+/// On native targets, an explicit preference (`HighPerformance` or `LowPower`) applies after
+/// `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` (so users can still override it via environment
+/// variables) and before the Wayland compositor's device, the primary display's GPU, and the
+/// default `LowPower` fallback. Unlike `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF`, a translucent
+/// window may still move to a GPU that composites alpha and automatic fallback stays enabled.
+/// Passing [`wgpu::PowerPreference::None`] restores Rune's default automatic selection (leaving
+/// the choice to the browser on the web). Live devices keep their existing adapter; devices
+/// recreated after loss follow the active preference.
+///
+/// # Example
+///
+/// ```no_run
+/// rune::set_gpu_power_preference(rune::wgpu::PowerPreference::HighPerformance);
+/// ```
+pub fn set_gpu_power_preference(preference: wgpu::PowerPreference) {
+    apply_gpu_power_preference(
+        preference,
+        crate::gpu::power::choose,
+        invalidate_prewarm_for_policy,
+    );
+}
+
+/// Updates the power preference before invalidating any prewarmed or parked GPU so a restarted
+/// thread always reads the new preference.
+pub(super) fn apply_gpu_power_preference(
+    preference: wgpu::PowerPreference,
+    choose: impl FnOnce(wgpu::PowerPreference) -> bool,
+    invalidate: impl FnOnce(),
+) {
+    if choose(preference) {
+        invalidate();
+    }
+}
+
 fn invalidate_prewarm_for_policy() {
     #[cfg(target_os = "macos")]
     prewarm::restart();
@@ -793,3 +887,9 @@ fn report_gpu_allocations(device: wgpu::Device) {
 #[cfg(test)]
 #[path = "device_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "device_limits_tests.rs"]
+mod limits_tests;
+#[cfg(test)]
+#[path = "device_power_tests.rs"]
+mod power_tests;

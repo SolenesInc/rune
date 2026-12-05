@@ -147,7 +147,7 @@ impl Host {
             w.damage.reset();
             w.surface_ok = false;
             #[cfg(target_os = "macos")]
-            { w.native.prime.stop(); }
+            { w.native.prime.stop(); w.reset_launch_display(); }
             #[cfg(target_os = "windows")]
             {
                 #[cfg(feature = "windows-system-material")]
@@ -170,6 +170,10 @@ impl Host {
         }
         self.reset_frame_presented();
         self.gpu = None;
+        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+        {
+            self.parked_gpu = None;
+        }
         self.retire.clear();
         self.app.release_compositor_gpu();
         #[cfg(any(test, target_os = "macos"))]
@@ -187,6 +191,7 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
+        self.cancel_window_after_presented();
         self.app.rt_mut().cancel_pointer();
         self.files = FileDrop::default();
         if let Some(w) = &mut self.win {
@@ -208,6 +213,9 @@ impl Host {
         let (requests, _, _) = self.app.drain_window(&self.shortcuts, &mut self.menus);
         if self.app.rt().has_pending_frame_captures() {
             self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
+        }
+        if self.app.rt().has_pending_after_presented() || !self.after_presented.is_empty() {
+            self.cancel_window_after_presented();
         }
         let _ = self.app.rt_mut().take_hold_frame();
         self.reset_frame_hold();
@@ -353,7 +361,10 @@ impl Host {
             Ok(config)
         };
         let config = match setup() {
-            Ok(cfg) => cfg,
+            Ok(cfg) => {
+                self.meter.configured();
+                cfg
+            }
             Err(err) => {
                 drop(surface);
                 let kind = if err.kind == crate::gpu::fallback::Failure::DeviceLost {
@@ -394,18 +405,16 @@ impl Host {
         w.damage.reset();
         #[cfg(target_os = "windows")]
         {
-            let nvidia = self.gpu.as_ref().is_some_and(|(gpu, _)| {
-                crate::window::win32::handover::vrr_guard(gpu.adapter.get_info().vendor)
-            });
+            let vendor = self.gpu.as_ref().map_or(0, |(gpu, _)| gpu.adapter.get_info().vendor);
             w.native.video_layers.hold_premultiplied(
-                !transparent && nvidia && w.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
+                crate::window::win32::handover::hold_premultiplied(transparent, vendor, w.config.alpha_mode),
             );
             w.native.slot.reset();
             w.native.dxgi_present.reset();
             w.native.mode.rebind();
         }
         #[cfg(target_os = "macos")]
-        { w.native.present = present; w.native.prime.stop(); w.note_surface_configured(); }
+        { w.native.present = present; w.native.prime.stop(); w.reset_launch_display(); w.note_surface_configured(); }
         self.sync_window_backdrop(true);
         true
     }

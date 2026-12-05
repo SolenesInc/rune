@@ -20,6 +20,14 @@ pub struct Args {
     pub frames: Option<usize>,
     pub start: f64,
     pub fps: f64,
+    pub(crate) video_fps: Option<f64>,
+    pub(crate) seekable: bool,
+    pub(crate) until_idle: Option<f64>,
+    pub(crate) max_duration: Option<f64>,
+    pub(crate) clip_out: Option<PathBuf>,
+    pub(crate) stage_only: bool,
+    pub(crate) json: bool,
+    pub(crate) list_stories: Option<Option<PathBuf>>,
     pub out: Option<PathBuf>,
     pub tree: Option<PathBuf>,
     /// `--tree-at T1,T2,...`: additional virtual times (seconds or `mark:NAME±S`) to write
@@ -60,10 +68,10 @@ pub struct Args {
     pub(crate) playground: Option<Option<String>>,
     /// `--variant N|NAME`: the variant `--playground` opens its story on.
     pub(crate) variant: Option<String>,
-    /// `--crop KEY`: crop `--snap` to the element with this key or path; with `--playground`,
+    /// `--crop KEY`: crop pixel outputs to the element with this key or path; with `--playground`,
     /// on the stage unless `whole_window`.
     pub(crate) crop_key: Option<String>,
-    /// `--whole-window`: `--snap` with `--playground` takes the whole window, not just the stage.
+    /// `--whole-window`: snapshots include the playground chrome; keyed crops search the whole window.
     pub(crate) whole_window: bool,
     /// `--settle`: run up to 3 zero-dt passes at the `--snap`/`--tree` capture frame so layout
     /// callbacks (`on_layout`, `on_layout_tx`, `on_screen_layout`, `on_drawn_layout`,
@@ -238,6 +246,14 @@ impl Args {
                     if a.start_mark.is_none() { a.start = num(&v); }
                 }
                 Some(FlagId::Fps) => a.fps = num(&val(&mut i)),
+                Some(FlagId::VideoFps) => a.video_fps = Some(num(&val(&mut i))),
+                Some(FlagId::Seekable) => a.seekable = true,
+                Some(FlagId::UntilIdle) => a.until_idle = Some(num(&val(&mut i))),
+                Some(FlagId::MaxDuration) => a.max_duration = Some(num(&val(&mut i))),
+                Some(FlagId::ClipOut) => a.clip_out = Some(val(&mut i).into()),
+                Some(FlagId::StageOnly) => a.stage_only = true,
+                Some(FlagId::Json) => a.json = true,
+                Some(FlagId::ListStories) => a.list_stories = Some(crate::playground::arg(&argv, &mut i).map(Into::into)),
                 Some(FlagId::Out) => a.out = Some(val(&mut i).into()),
                 Some(FlagId::Video) => a.video = Some(val(&mut i).into()),
                 Some(FlagId::Duration) => {
@@ -287,7 +303,7 @@ impl Args {
                 Some(FlagId::CpuBoot) => a.cpu_boot = Some(val(&mut i).into()),
                 Some(FlagId::CpuBootThreads) => a.cpu_boot_threads = (num(&val(&mut i)) as usize).max(1),
                 Some(FlagId::Help) => {
-                    eprintln!("{HELP}");
+                    eprintln!("{}", *HELP);
                     std::process::exit(0);
                 }
                 None => {
@@ -308,14 +324,28 @@ impl Args {
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.variant.is_some() && self.playground.is_none() { return Err("--variant needs --playground"); }
-        if self.crop_key.is_some() && self.snap.is_none() { return Err("--crop KEY needs --snap"); }
-        if self.whole_window && (self.playground.is_none() || self.snap.is_none()) { return Err("--whole-window needs --playground and --snap"); }
+        let pixels = self.snap.is_some() || self.video.is_some() || self.out.is_some() || self.strip.is_some();
+        if self.crop_key.is_some() && !pixels { return Err("--crop KEY needs --snap, --video, --out or --strip"); }
+        if self.whole_window && !pixels { return Err("--whole-window needs --snap, --video, --out or --strip"); }
+        if self.stage_only && (self.playground.is_none() || !pixels) { return Err("--stage-only needs --playground and pixel output"); }
+        if self.stage_only && self.whole_window { return Err("--stage-only conflicts with --whole-window"); }
+        if !self.fps.is_finite() || self.fps <= 0.0 { return Err("--fps must be finite and above zero"); }
+        if self.video_fps.is_some_and(|v| !v.is_finite() || v <= 0.0) { return Err("--video-fps must be finite and above zero"); }
+        if (self.seekable || self.video_fps.is_some()) && self.video.is_none() { return Err("--seekable and --video-fps need --video"); }
+        if self.until_idle.is_some_and(|v| !v.is_finite() || v < 0.0) { return Err("--until-idle must be finite and non-negative"); }
+        if self.max_duration.is_some_and(|v| !v.is_finite() || v <= 0.0) { return Err("--max-duration must be finite and above zero"); }
+        if self.native && (self.until_idle.is_some() || self.max_duration.is_some() || self.clip_out.is_some()) { return Err("clip capture flags require a headless run"); }
+        if self.desktop.is_some() && (self.crop_key.is_some() || self.stage_only || self.until_idle.is_some() || self.clip_out.is_some() || self.list_stories.is_some()) { return Err("keyed crop, idle stop, clip metadata and story listing require a single-window capture; drop --desktop"); }
         if self.settle && self.snap.is_none() && self.tree.is_none() { return Err("--settle needs --snap or --tree"); }
         if !self.tree_at.is_empty() && self.tree.is_none() { return Err("--tree-at needs --tree"); }
         if self.cpu_boot.is_some() && self.snap.is_none() { return Err("--cpu-boot needs --snap"); }
         if self.window_script.is_some() && self.headless() { return Err("--window-script replays in a real window: it does not combine with a headless run (--script, --snap, --tree, ...)"); }
         Ok(())
     }
+
+    pub(crate) fn video_rate(&self) -> f64 { self.video_fps.unwrap_or(self.fps) }
+
+    pub(crate) fn capture_crop_requested(&self) -> bool { self.crop_key.is_some() || self.stage_only }
 
     pub fn headless(&self) -> bool {
         #[cfg(feature = "hot")]
@@ -328,6 +358,10 @@ impl Args {
             || self.video.is_some()
             || self.strip.is_some()
             || self.list_scenes
+            || self.list_stories.is_some()
+            || self.until_idle.is_some()
+            || self.max_duration.is_some()
+            || self.clip_out.is_some()
             || self.first_pixels
             || self.list_windows
             || self.desktop.is_some()
@@ -367,81 +401,9 @@ pub fn is_headless() -> bool {
     *HEADLESS.get_or_init(|| Args::parse_process().headless())
 }
 
-pub(super) const HELP: &str = "usage: <app> [window]
-  --snap out.png        render offscreen (no window) at --at seconds
-  --scene NAME          start from a named scene (--list-scenes)
-  --playground [NAME]   open App::playground at launch, at a story; headless too
-  --variant N|NAME      open --playground's story on a variant (1 is the first)
-                        (--snap with --playground takes only the story's stage by default;
-                        --out, --video and --strip frames are the whole window)
-  --whole-window        --snap with --playground takes the whole window: list, stage and side
-  --crop KEY            crop --snap to the element with that key or path (with --playground,
-                        one on the stage, or anywhere in the window with --whole-window)
-  --at SECONDS          virtual time of the snapshot/tree (default: end of frames or script);
-                        mark:NAME or mark:NAME+0.5 for a script mark's time (also --start)
-  --settle              settle layout callbacks (and App::settle_ready) before --snap/--tree capture
-  --size WxH            viewport in points      --scale N   device scale (default 2)
-  --theme dark|light    system appearance
-  --scroll-bars MODE    scroll bars: when-scrolling (headless default), always, automatic
-  --font-smoothing MODE font smoothing: on, off, windfoil, windfoil-chromium, windfoil-rgb,
-                        slug, hinted-gpu, hinted, direct-write, clear-type
-  --script FILE.json    timestamped input, replayed headless (move/down/up/tap/drag, keys,
-                        {\"focus\":false}); a key with \"repeat\":true is a held key's auto-repeat;
-                        {\"type\":\"mark\",\"name\":N} marks a time;
-                        {\"type\":\"shortcut\",\"chord\":\"cmd+space\"} presses a chord through its
-                        registered global shortcut handler, never on_key;
-                        an object adds \"displays\" and \"pointer\" for place() (rune-placed, --tree)
-                        menu-pick with an \"id\" and menu-cancel answer a pop-up menu;
-                        file-dialog with a \"path\" and file-dialog-cancel a file dialog;
-                        {\"window\":\"KEY\"} switches the active script window (or targets one event)
-  --frames N --fps 60 --start S --out DIR     dump N frames from S seconds
-  --video out.mp4       stream frames into ffmpeg (.mp4 H.264, .mov ProRes 4444, .webm VP9);
-                        --frames N or --duration SECONDS|auto long (default auto: to the
-                        script's \"end\" mark, or 1 s after its last event)
-  --keys [CORNER]       draw keycaps for script keys and chords on frames (bottom-left default;
-                        bottom, bottom-right, top-left, top, top-right); never in --tree
-  --keys-theme auto|light|dark   cap colours (default auto: match the app's background)
-  --pointer             draw a ripple where the script presses
-  --desktop BACKDROP.png  draw every visible window at its placed frame, with corners and
-                        shadows, over the backdrop (scaled to fill). The output is --size
-                        points, else the script's primary display, else the backdrop's pixels
-                        at --scale; script x/y are output points, keys go to the key window;
-                        --window KEY picks the window --scene and --tree describe
-  --strip out.png --crop x,y,w,h --every K    tile dumped frames into one image
-                        (repeat --crop to stack several regions per frame; --cols N per row)
-  --tree out.json       element tree with animated values
-  --tree-at T1,T2,...   also write the element tree at each time (seconds or mark:NAME[+-S])
-                        to <tree>.<i>.json in one run (needs --tree)
-  --html out.html       the page as static HTML and CSS, at rest, for a web app's first paint
-                        (no GPU); --html-widths 360,640,1000 lays it out at each width and
-                        folds them into @media rules; --html-template FILE fills
-                        <!-- rune:css --> and <!-- rune:body --> in FILE
-  --trace out.jsonl     per-frame rects/opacity in motion-lint JSONL, with the tracks each frame
-                        sampled (tk) and why it was animating (quality.why)
-  --trace-all           trace unkeyed elements too, by path
-  --native             trace native submissions; --frames N stops after N frames
-  --realtime            headless: hold each frame until the wall clock reaches its time, and
-                        print \"rune-mark NAME T\" as the script passes each mark,
-                        and run on_ready after the first frame, as a window does
-  --window-script FILE.json   a real window replays the script's input on the wall clock from its
-                        first drawn frame (the same events --script takes) and ignores the
-                        system's pointer while it does: the --window KEY window, else the first;
-                        prints \"rune-script-window KEY\", \"rune-mark NAME T ELAPSED\", then
-                        \"rune-script-done T ELAPSED\", or \"rune-script-error T ELAPSED WHY\" and
-                        stops replaying (also when no frame is drawn within 10 s); a relaunch
-                        drops it. It cannot show: the system's pointer messages (WM_MOUSEMOVE,
-                        WM_MOUSEWHEEL) and their DPI and delta scaling, the system cursor and the
-                        system's own hover tracking, the custom caption buttons, overlay windows,
-                        the low-level mouse hook and press_point, or an engine's native windows
-                        (its dialogs, DevTools)
-  --first-pixels        report when the first GPU-complete offscreen pixels are readable
-  --window KEY         select a window for headless tools (run_windows, App::window, open_window)
-  --list-windows       list window keys using a deterministic virtual display
-  --chrome              draw where macOS puts the traffic lights; list elements overlapping them
-  --cpu-boot DIR        also paint the --snap frame on the CPU, as a window's first frame before
-                        its GPU: DIR gets draw.bin, cpu.png and gpu.png, and the run prints
-                        rune-cpu-boot {json} (stage times, drift); --cpu-boot-threads N (6)
-  other arguments are passed to the app (rune::tooling::extra_args)";
+/// The tooling help, generated from the same flag table the parser reads
+/// ([`super::flags::help_text`]), so help and flags can't drift.
+pub(super) static HELP: std::sync::LazyLock<String> = std::sync::LazyLock::new(super::flags::help_text);
 
 pub(crate) fn die(msg: &str) -> ! {
     eprintln!("{msg}");

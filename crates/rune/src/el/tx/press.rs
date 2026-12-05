@@ -5,6 +5,19 @@ use std::time::Duration;
 
 use crate::Tx;
 
+/// Whether the mouse press that started a gesture brought an inactive window to the front
+/// ([`Tx::press_activation`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressActivation {
+    /// The window was already in front.
+    Ordinary,
+    /// This press brought the window forward.
+    Activating,
+    /// The window took focus just before this press, and the platform does not say whether this
+    /// press gave it.
+    Unknown,
+}
+
 impl Tx {
     /// Whether any mouse button is held down anywhere in the window, matching
     /// [`PointerEvent::pressing`](crate::PointerEvent::pressing). In
@@ -67,6 +80,54 @@ impl Tx {
     /// ```
     pub fn press_point(&self) -> Option<crate::PointerEvent> { self.press_point }
 
+    /// Whether the mouse press that started this gesture brought an inactive window to the front.
+    ///
+    /// Readable in every handler that a mouse press's gesture runs: button-down handlers
+    /// ([`El::on_drag`](crate::El::on_drag) at [`Phase::Down`](crate::Phase::Down),
+    /// [`El::on_any_press`](crate::El::on_any_press), [`El::on_button`](crate::El::on_button),
+    /// [`El::press_on_down`](crate::El::press_on_down)), the drag's moves and repeats, and the
+    /// release's handlers ([`El::on_press_tx`](crate::El::on_press_tx),
+    /// [`El::on_double_press_tx`](crate::El::on_double_press_tx),
+    /// [`El::on_middle_press`](crate::El::on_middle_press),
+    /// [`El::on_secondary_press`](crate::El::on_secondary_press),
+    /// [`El::on_link`](crate::El::on_link), [`El::on_link_secondary`](crate::El::on_link_secondary),
+    /// and [`Phase::Up`](crate::Phase::Up)).
+    ///
+    /// Returns `None` in handlers that no mouse press runs (keys, touches, timers, `poll`,
+    /// `update`, accessibility actions, and pointer moves with no button held).
+    ///
+    /// ```
+    /// # use rune::{Cx, Drag, El, Env, Phase, PressActivation, Runtime, col, el};
+    /// # #[derive(Default)] struct Canvas { focus_click: bool, vertices: Vec<(f32, f32)> }
+    /// # fn view(_: &Canvas, _: &mut Cx<Canvas>) -> El {
+    /// col().size(200.0, 100.0).child(
+    ///     el().key("canvas").size(200.0, 100.0).on_drag(|c: &mut Canvas, d: &mut Drag, tx| match d.phase {
+    ///         Phase::Down => c.focus_click = tx.press_activation() == Some(PressActivation::Activating),
+    ///         Phase::Up if !c.focus_click => c.vertices.push((d.x, d.y)),
+    ///         _ => {}
+    ///     }),
+    /// )
+    /// # }
+    /// # let mut rt = Runtime::new(Canvas::default(), view, (200.0, 100.0), Env::new(true, 1.0));
+    /// # rt.frame(0.0);
+    /// # // First click while unfocused activates the window without placing a vertex.
+    /// # rt.pointer_down(40.0, 30.0);
+    /// # rt.pointer_up(40.0, 30.0);
+    /// # rt.frame(0.0);
+    /// # assert!(rt.state.focus_click);
+    /// # assert!(rt.state.vertices.is_empty());
+    /// # // Once focused, subsequent clicks draw as usual.
+    /// # rt.window_focus(true);
+    /// # rt.pointer_down(10.0, 10.0);
+    /// # rt.pointer_up(10.0, 10.0);
+    /// # rt.pointer_down(60.0, 50.0);
+    /// # rt.pointer_up(60.0, 50.0);
+    /// # rt.frame(0.0);
+    /// # assert!(!rt.state.focus_click);
+    /// # assert_eq!(rt.state.vertices, vec![(10.0, 10.0), (60.0, 50.0)]);
+    /// ```
+    pub fn press_activation(&self) -> Option<PressActivation> { self.press_activation }
+
     /// In [`El::on_link`](crate::El::on_link) (including `rune_kit::Markdown::on_link_tx`):
     /// the activated link's first drawn line box `[left, top, width, height]` in window points,
     /// after scrolling and transforms. Works identically for a pointer click (primary, middle,
@@ -95,7 +156,16 @@ impl Tx {
     /// # let r = rect.unwrap();
     /// # assert!(r[2] > 0.0 && r[3] > 0.0);
     /// ```
-    pub fn link_rect(&self) -> Option<[f32; 4]> { self.link_rect }
+    pub fn link_rect(&self) -> Option<[f32; 4]> { self.cold().and_then(|cold| cold.link_rect) }
+
+    /// Replaces the active link's drawn rect without boxing `TxCold` when clearing an absent rect.
+    pub(crate) fn replace_link_rect(&mut self, rect: Option<[f32; 4]>) -> Option<[f32; 4]> {
+        match (self.cold.as_deref_mut(), rect) {
+            (None, None) => None,
+            (Some(cold), rect) => std::mem::replace(&mut cold.link_rect, rect),
+            (None, Some(rect)) => self.cold_mut().link_rect.replace(rect),
+        }
+    }
 
     /// From a drag handler: while this press stays held, send the handler the pointer again as
     /// a [`Phase::Move`](crate::Phase::Move) after `delay`, moved or not. [`Tx::drag_repeat`]
@@ -114,7 +184,7 @@ impl Tx {
     /// })
     /// # ;
     /// ```
-    pub fn drag_repeat_after(&mut self, delay: Duration) { self.drag_repeat_after = Some(delay); }
+    pub fn drag_repeat_after(&mut self, delay: Duration) { self.cold_mut().drag_repeat_after = Some(delay); }
 
     /// Whether the drag handler is hearing the repeat it asked for with
     /// [`Tx::drag_repeat_after`]; false for the hand's moves and outside drag handlers.

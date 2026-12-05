@@ -37,7 +37,8 @@ pub(crate) enum Focus {
     /// the focus the gesture or commit underway took away: a scrim that blurs on pointer-down
     /// and closes its overlay on pointer-up still returns focus through `El::focus_return`.
     /// `handoff` is whether that focus may go to a neighbour once its element leaves the tree
-    /// (the user's Escape or a press): `Tx::blur` says nothing has focus, so it hands nothing on.
+    /// (the user's Escape or a press): `Tx::blur` and a modal returning focus to nowhere hand
+    /// nothing on.
     None { from: Option<String>, blurred: Option<String>, handoff: bool },
     /// `path` has focus. `hovered`: the pointer lit it as a `focus_highlight` row, so its
     /// highlight shows without a key. `from`: a press on content that takes no focus queued a
@@ -65,8 +66,9 @@ pub(crate) enum FocusEvent {
     Pointed,
     /// A press on content that takes no focus: Tab goes on from there.
     StartAt(String),
-    /// `Tx::blur`: the app dropped focus itself, so nothing hands the keyboard on when the
-    /// element it left goes too, unlike Escape or a press that blurred it.
+    /// `Tx::blur`, `Cx::no_focus_rescue`, or a modal returning focus to nowhere: focus was
+    /// dropped without rescue, so nothing hands the keyboard on when the element it left goes
+    /// too, unlike Escape or a press that blurred a non-modal field under default focus rescue.
     Dropped,
     /// A commit settled with no press held, or `Tx::blur`: a blur it carried is final.
     Settled,
@@ -310,6 +312,9 @@ pub(crate) struct KeyboardState {
     pub(in crate::runtime) modal_scope: Option<crate::runtime::focus::ModalScope>,
     /// What has focus, how it shows and where Tab starts (`runtime/input/focus_machine.rs`).
     pub(crate) focus: FocusState,
+    /// Monotonic counter bumped on every focus transition (`FocusEffect::Moved`), scoping
+    /// platform soft-keyboard sessions to one focus instance even when the same path re-focuses.
+    pub(in crate::runtime) focus_gen: u64,
     /// Type-select's typed prefix and when its last key arrived (`now_clock`).
     pub(super) type_select: TypeSelect,
     /// The activation key (Enter, Escape, Space) held down and the focus it was first pressed
@@ -376,6 +381,7 @@ impl KeyboardState {
     pub(in crate::runtime) fn new() -> Self {
         Self {
             focus: Default::default(),
+            focus_gen: 0,
             type_select: Default::default(),
             held: Default::default(),
             modifier_keys: Default::default(),

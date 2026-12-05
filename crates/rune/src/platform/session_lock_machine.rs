@@ -68,13 +68,16 @@ pub(crate) enum State {
     Unlocking {
         lock_id: u64,
     },
-    /// The compositor rejected or ended the lock (`finished`), or the display connection failed.
+    /// The compositor rejected or ended the lock (`ext_session_lock_v1.finished`).
     /// A subsequent `RequestLock` may start a fresh lock cycle.
     Finished {
         lock_id: u64,
         /// True when `finished` arrived before `locked` (compositor refused the lock).
         refused: bool,
     },
+    /// The Wayland display connection failed fatally; the compositor keeps any held lock and this
+    /// connection can no longer take or release locks.
+    ConnectionLost,
 }
 
 /// Inputs to [`step`].
@@ -101,6 +104,7 @@ pub(crate) enum Event {
     /// The compositor sent `ext_session_lock_surface_v1.configure(serial, width, height)`.
     SurfaceConfigured { surface_id: u64, serial: u32, width: u32, height: u32 },
     /// A new `wl_output` global appeared while locking or locked.
+    #[cfg_attr(not(test), allow(dead_code))]
     OutputAdded { output_id: u32 },
     /// `wl_registry.global_remove` removed `output_id`.
     OutputRemoved { output_id: u32 },
@@ -125,6 +129,8 @@ pub(crate) enum Effect {
     EmitLocked,
     /// Deliver `SessionLockEvent::Finished`.
     EmitFinished,
+    /// Deliver `SessionLockEvent::ConnectionLost`.
+    EmitConnectionLost,
     /// Deliver `SessionLockEvent::Unlocked`.
     EmitUnlocked,
     /// Stop presenting to all lock surfaces of `lock_id` immediately.
@@ -156,10 +162,7 @@ impl State {
     }
 
     /// True once the compositor has sent `locked` and before unlock or `finished`.
-    #[cfg_attr(
-        not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_locked(&self) -> bool {
         matches!(self, Self::Locked { .. })
     }
@@ -174,17 +177,14 @@ impl State {
     }
 
     /// Active lock identifier, if any.
-    #[cfg_attr(
-        not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn lock_id(&self) -> Option<u64> {
         match *self {
             Self::Locking { lock_id, .. }
             | Self::Locked { lock_id, .. }
             | Self::Unlocking { lock_id }
             | Self::Finished { lock_id, .. } => Some(lock_id),
-            Self::Idle => None,
+            Self::Idle | Self::ConnectionLost => None,
         }
     }
 
@@ -193,7 +193,7 @@ impl State {
     pub(crate) fn surfaces(&self) -> &[SurfaceEntry] {
         match self {
             Self::Locking { surfaces, .. } | Self::Locked { surfaces, .. } => surfaces,
-            Self::Idle | Self::Unlocking { .. } | Self::Finished { .. } => &[],
+            Self::Idle | Self::Unlocking { .. } | Self::Finished { .. } | Self::ConnectionLost => &[],
         }
     }
 
@@ -222,6 +222,10 @@ pub(crate) fn step(state: &mut State, event: Event) -> Effects<Effect> {
                 *state = State::Locking { lock_id, surfaces: Vec::new() };
                 Effects::one(Effect::CreateLock { lock_id })
             }
+        }
+        (State::ConnectionLost, Event::RequestLock { .. }) => {
+            *state = State::ConnectionLost;
+            Effects::one(Effect::EmitConnectionLost)
         }
         (cur @ (State::Locking { .. } | State::Locked { .. } | State::Unlocking { .. }), Event::RequestLock { .. }) => {
             *state = cur;
@@ -268,8 +272,12 @@ pub(crate) fn step(state: &mut State, event: Event) -> Effects<Effect> {
             State::Locking { lock_id, .. } | State::Locked { lock_id, .. } | State::Unlocking { lock_id },
             Event::ConnectionFailed,
         ) => {
-            *state = State::Finished { lock_id, refused: false };
-            Effects::two(Effect::StopPresenting { lock_id }, Effect::EmitFinished)
+            *state = State::ConnectionLost;
+            Effects::two(Effect::StopPresenting { lock_id }, Effect::EmitConnectionLost)
+        }
+        (State::Idle | State::Finished { .. } | State::ConnectionLost, Event::ConnectionFailed) => {
+            *state = State::ConnectionLost;
+            Effects::none()
         }
         (State::Locking { lock_id, mut surfaces }, Event::AttachSurface { output_id, surface_id }) => {
             let effect = attach_entry(&mut surfaces, lock_id, output_id, surface_id);
@@ -281,7 +289,10 @@ pub(crate) fn step(state: &mut State, event: Event) -> Effects<Effect> {
             *state = State::Locked { lock_id, surfaces };
             Effects::one(effect)
         }
-        (cur @ (State::Idle | State::Unlocking { .. } | State::Finished { .. }), Event::AttachSurface { surface_id, .. }) => {
+        (
+            cur @ (State::Idle | State::Unlocking { .. } | State::Finished { .. } | State::ConnectionLost),
+            Event::AttachSurface { surface_id, .. },
+        ) => {
             *state = cur;
             Effects::one(Effect::RejectSurface { surface_id, reason: SurfaceReject::NoActiveLock })
         }

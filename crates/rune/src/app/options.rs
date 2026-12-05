@@ -478,7 +478,8 @@ impl<S: 'static> App<S> {
     /// on Windows and whenever a GPU surface can be made on Linux; on Linux under `Auto` or `Only`
     /// (with automatic adapter selection), a visible transparent window whose pre-swapchain GPU
     /// startup fails falls back to `CpuPainter` with alpha buffers (or 24-bit opaque if X11 gives
-    /// no 32-bit visual). Ignored on macOS, iOS, headless runs, and inline/document web pages.
+    /// no 32-bit visual). On macOS, opens on `CpuPainter` when no Metal device exists or under
+    /// `CpuFirst::Only`. Ignored on iOS, headless runs, and inline/document web pages.
     ///
     /// `RUNE_CPU_FIRST` (or `globalThis.RUNE_CPU_FIRST` on web) overrides this setting without a
     /// rebuild (`0`/`off`, `only`, `auto`), matching `RUNE_GPU_BACKEND`.
@@ -567,6 +568,72 @@ impl<S: 'static> App<S> {
     /// ```
     pub fn gpu_memory_policy(self, policy: crate::GpuMemoryPolicy) -> Self {
         crate::render::set_gpu_memory_policy(policy);
+        self
+    }
+
+    /// Customizes the `wgpu::Limits` requested for GPU devices created from here on, process-wide
+    /// (see [`crate::set_gpu_limits`]).
+    ///
+    /// `modify(adapter, limits)` starts from Rune's baseline limits; results are clamped to
+    /// `[runes_own, adapter]` with feature-gated limits guarded by `required_features`. Restarts
+    /// or discards any prewarmed or parked device so windows and overlays get the new limits.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("CAD", (640.0, 480.0), || (), |_, _| el()))
+    ///     .gpu_limits(|adapter, limits| {
+    ///         limits.max_texture_array_layers = adapter.max_texture_array_layers;
+    ///     })
+    ///     .run();
+    /// ```
+    pub fn gpu_limits(
+        self,
+        modify: impl Fn(&wgpu::Limits, &mut wgpu::Limits) + Send + Sync + 'static,
+    ) -> Self {
+        crate::render::set_gpu_limits(modify);
+        self
+    }
+
+    /// Sets the preferred GPU power class (`wgpu::PowerPreference`) for adapters chosen from now
+    /// on, process-wide (see [`crate::set_gpu_power_preference`]).
+    ///
+    /// Without a call (or with [`wgpu::PowerPreference::None`]), Rune keeps its default automatic
+    /// selection (compositor device, primary display GPU, then `LowPower` on native; browser
+    /// default on the web). Passing [`wgpu::PowerPreference::HighPerformance`] or
+    /// [`wgpu::PowerPreference::LowPower`] applies right after `WGPU_ADAPTER_NAME` and
+    /// `WGPU_POWER_PREF` so users can still override it, and restarts or discards any prewarmed or
+    /// parked device built under a different preference.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el, wgpu};
+    ///
+    /// App::new(AppSpec::new("CAD", (640.0, 480.0), || (), |_, _| el()))
+    ///     .gpu_power_preference(wgpu::PowerPreference::HighPerformance)
+    ///     .run();
+    /// ```
+    pub fn gpu_power_preference(self, preference: wgpu::PowerPreference) -> Self {
+        crate::render::set_gpu_power_preference(preference);
+        self
+    }
+
+    /// Sets how many idle worker threads Rune's shared native task pool keeps alive indefinitely
+    /// (default `2`).
+    ///
+    /// Applies process-wide from here on, including to idle workers already waiting in the pool.
+    /// Passing `0` lets every worker retire ten seconds after its last task (running
+    /// [`crate::task::on_idle`] on its way out whenever it ran work since its last tidy); the next
+    /// [`crate::task::spawn`] starts a worker on demand. Ignored on the web.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("Launcher", (640.0, 480.0), || (), |_, _| el()))
+    ///     .task_pool_keep_threads(0)
+    ///     .run();
+    /// ```
+    pub fn task_pool_keep_threads(self, keep: usize) -> Self {
+        crate::task::set_keep_threads(keep);
         self
     }
 

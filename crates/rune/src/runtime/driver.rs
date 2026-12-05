@@ -94,6 +94,8 @@ pub(crate) trait AppDriver: ViewDriver {
     fn notify_state_changed(&mut self) {}
 }
 
+type OnFileDrag<S> = std::rc::Rc<dyn Fn(&mut S, bool, &mut Tx)>;
+
 /// The non-public `S`-dependent hooks owned by [`super::Runtime<S>`] after the shared prefix.
 pub(crate) struct RuntimeHooks<S: 'static> {
     pub(crate) view: fn(&S, &mut Cx<S>) -> El,
@@ -103,12 +105,14 @@ pub(crate) struct RuntimeHooks<S: 'static> {
     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
     /// `App::on_input`: each input the person gives the window.
     pub(crate) on_input: Option<fn(&mut S, &mut Tx)>,
-    pub(crate) on_file_drag: Option<std::rc::Rc<dyn Fn(&mut S, bool, &mut Tx)>>,
+    pub(crate) on_file_drag: Option<OnFileDrag<S>>,
     pub(crate) on_ime: Option<fn(&mut S, &Ime, &mut Tx) -> bool>,
     /// `App::on_field_key`: keys a focused text field would get, offered first.
     pub(crate) on_field_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
     pub(crate) on_field_menu: Option<fn(&mut S, crate::FieldMenuRequest, &mut Tx)>,
     pub(crate) on_popup_menu: Option<fn(&mut S, crate::PopupMenuRequest, &mut Tx)>,
+    pub(crate) turn_scope: Option<crate::app::TurnScope<S>>,
+    pub(crate) turn_scope_open: bool,
     #[cfg(feature = "hot")]
     pub(crate) setup: Option<(fn(&mut S, super::Waker), super::Waker)>,
     #[allow(clippy::type_complexity)]
@@ -116,6 +120,7 @@ pub(crate) struct RuntimeHooks<S: 'static> {
     #[allow(clippy::type_complexity)]
     pub(crate) on_panic: Option<std::rc::Rc<dyn Fn(&mut S, &super::PanicReport, &mut Tx)>>,
     pub(crate) playground: Option<Box<crate::playground::Live<S>>>,
+    pub(crate) shared_windows: Option<Box<super::shared_state::HeadlessSharedState<S>>>,
 }
 
 impl<S: 'static> RuntimeHooks<S> {
@@ -132,11 +137,14 @@ impl<S: 'static> RuntimeHooks<S> {
             on_field_key: None,
             on_field_menu: None,
             on_popup_menu: None,
+            turn_scope: None,
+            turn_scope_open: false,
             #[cfg(feature = "hot")]
             setup: None,
             panic_fallback: None,
             on_panic: None,
             playground: None,
+            shared_windows: None,
         }
     }
 }
@@ -412,6 +420,9 @@ impl<S: 'static> AppDriver for AppRefMut<'_, S> {
     fn notify_state_changed(&mut self) {
         if let Some(flag) = self.state_mutated.as_deref_mut() {
             *flag = true;
+        }
+        if let Some(shared) = self.hooks.shared_windows.as_deref_mut() {
+            shared.note_mutated();
         }
     }
 }

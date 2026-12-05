@@ -27,6 +27,8 @@ pub(crate) struct ScrollTables {
     /// Sections whose rows fade under their stuck header this frame (`ScrollFade::below_sticky`),
     /// with the paint clip top the header keeps.
     pub(in crate::runtime) sticky_bands: Vec<(usize, f32)>,
+    /// Actual section height lost when a fold retargets shut, keyed by (fold, section).
+    pub(in crate::runtime) fold_sections: HashMap<(NodeId, NodeId), f32>,
     pub(crate) scrolls: HashMap<NodeId, ScrollState>,
     /// `Tx::keep_on_screen` across the commit underway, and `Tx::scroll_into_view` requests that
     /// follow their target while growth/layout springs run.
@@ -35,6 +37,8 @@ pub(crate) struct ScrollTables {
     pub(super) wheel_lock: scroll_x::WheelLock,
     /// Phased trackpad pan and release-velocity state machine (`runtime/scroll/trackpad.rs`).
     trackpad: super::trackpad::State,
+    /// Frame-paced edge auto-scroll of viewports under an active in-app drag (`runtime/scroll/drag_edge.rs`).
+    pub(in crate::runtime) drag_edge: super::drag_edge::DragEdgeScroll,
     /// Synthesize trackpad rubber-band and release coasting for hosts without OS momentum.
     trackpad_momentum: bool,
     /// Whole notches of a mouse wheel ease where the platform's browsers do (`Runtime::set_wheel_glide`).
@@ -54,10 +58,12 @@ impl ScrollTables {
             stuck: Vec::new(),
             sticky_frame: Vec::new(),
             sticky_bands: Vec::new(),
+            fold_sections: HashMap::default(),
             scrolls: HashMap::default(),
             requests: Default::default(),
             wheel_lock: Default::default(),
             trackpad: super::trackpad::State::Idle,
+            drag_edge: Default::default(),
             trackpad_momentum: false,
             wheel_glide: true,
             wheel_curve: crate::WheelCurve::Chromium,

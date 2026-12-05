@@ -31,6 +31,55 @@ pub(crate) struct ScrollRequest {
     pub hand: bool,
 }
 
+impl ScrollRequest {
+    /// A request to move the viewport keyed `key` to `(x, y)` points in, at once and from an
+    /// app: no glide, no anchor and not by hand.
+    pub(crate) fn to(key: impl Into<String>, x: Option<f32>, y: Option<f32>) -> Self {
+        Self {
+            key: key.into(),
+            x,
+            y,
+            glide: None,
+            anchor: ScrollAnchor::None,
+            source: crate::ScrollSource::Programmatic,
+            hand: false,
+        }
+    }
+
+    /// The same request gliding on `spring` instead of jumping.
+    pub(crate) fn glide(mut self, spring: Spring) -> Self {
+        self.glide = Some(spring);
+        self
+    }
+
+    /// The same request reported as `source`.
+    pub(crate) fn source(mut self, source: crate::ScrollSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// A hand-driven request: releases the hover hold and cancels any held press in the viewport
+    /// it scrolls, as the wheel does.
+    pub(crate) fn by_hand(mut self) -> Self {
+        self.hand = true;
+        self
+    }
+
+    /// A request placing an element at `at` points below the viewport's top rather than moving
+    /// to an offset (`Tx::scroll_key_to`, `Tx::scroll_key_center_at`).
+    pub(crate) fn anchored(key: impl Into<String>, at: f32, anchor: ScrollAnchor) -> Self {
+        Self {
+            key: key.into(),
+            x: None,
+            y: Some(at),
+            glide: None,
+            anchor,
+            source: crate::ScrollSource::Programmatic,
+            hand: false,
+        }
+    }
+}
+
 impl RuntimeCore {
     /// `Tx::stop_scroll`: halts any running glide, momentum or wheel ease on both axes of the
     /// viewport keyed (or pathed) by each key, or the nearest scroll viewport containing it, and
@@ -212,6 +261,57 @@ impl RuntimeCore {
         Some((v, f64::from(list.top + list.pad_top + list.prefix(index) + mid - at).max(0.0)))
     }
 
+    /// Picks the target vertical scroll container for a system "scroll to top" gesture (such as
+    /// tapping the iOS status bar):
+    /// 1. The nearest live, reachable vertical scroll ancestor of the focused element (including
+    ///    the focused element itself) that has room above its current offset (`offset > 0.5`).
+    /// 2. Otherwise, the largest-area live, reachable vertical scroll container currently scrolled
+    ///    down (`offset > 0.5`).
+    fn scroll_to_top_target(&self) -> Option<usize> {
+        let can_scroll_up = |i: usize| -> bool {
+            self.is_scroll_viewport(i, false)
+                && self.scroll.scrolls.get(&self.tree.nodes[i].id)
+                    .is_some_and(|st| st.max > 0.5 && st.offset > 0.5)
+        };
+        if let Some(focused) = self.focused_index()
+            && let Some(i) = std::iter::successors(Some(focused), |&p| self.tree.nodes[p].parent)
+                .find(|&p| can_scroll_up(p))
+        {
+            return Some(i);
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for i in 0..self.tree.nodes.len() {
+            if !can_scroll_up(i) {
+                continue;
+            }
+            let n = &self.tree.nodes[i];
+            let area = n.local.w.max(0.0) * n.local.h.max(0.0);
+            if best.is_none_or(|(_, best_area)| area > best_area) {
+                best = Some((i, area));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// Scrolls the focused or primary vertical scroll container to the top (`y = 0.0`), gliding on
+    /// [`crate::tok::motion::GLIDE`] unless reduced motion is active. Returns `true` when a
+    /// container moved or started gliding.
+    pub(crate) fn scroll_to_top(&mut self, app: &mut dyn AppDriver) -> bool {
+        self.step_scroll(0.0);
+        let Some(i) = self.scroll_to_top_target() else {
+            return false;
+        };
+        let key = self.tree.nodes[i].path.clone();
+        self.scroll_to_offsets(
+            app,
+            vec![ScrollRequest::to(key, None, Some(0.0))
+                .glide(crate::tok::motion::GLIDE)
+                .source(crate::ScrollSource::Direct)
+                .by_hand()],
+        );
+        true
+    }
+
     /// The viewport keyed (or pathed) `key`, or the nearest one around it, that scrolls
     /// horizontally (`x`) or vertically (`y`).
     fn scroll_viewport_on(&self, key: &str, x: bool, y: bool) -> Option<usize> {
@@ -366,11 +466,23 @@ impl ScrollState {
     pub(in crate::runtime) fn halt(&mut self) { let _ = mode::step(&mut self.mode, mode::Event::Halt); }
 
     /// Shifts the vertical offset by `delta` points when content above a virtual list's anchor
-    /// changed height, carrying a running glide's target offset along with it.
-    pub(in crate::runtime) fn shift_anchor(&mut self, delta: f32) {
+    /// changed height, carrying a running glide's target offset along with it and coordinating
+    /// with any active [`scroll_touch::TouchScroll`] on this viewport's vertical axis so
+    /// rubber-band overscroll is never clamped back to `0.0` and stays aligned with `TouchEffect::Pan`.
+    pub(in crate::runtime) fn shift_anchor(&mut self, delta: f32, touch: scroll_touch::TouchHold) {
+        if delta == 0.0 || !delta.is_finite() { return; }
         let delta = f64::from(delta);
         let before = self.offset;
-        self.offset = (self.offset + delta).max(0.0);
+        self.offset = match touch {
+            scroll_touch::TouchHold::Active => {
+                let next_max = if self.max > 0.0 { (self.max + delta).max(0.0) } else { 0.0 };
+                let to = scroll_touch::inv_rubber_band(self.offset, self.max) + delta;
+                self.max = next_max;
+                scroll_touch::rubber_band(to, next_max)
+            }
+            scroll_touch::TouchHold::Coasting if before < 0.0 => before + delta,
+            scroll_touch::TouchHold::Coasting | scroll_touch::TouchHold::None => (before + delta).max(0.0),
+        };
         let actual = self.offset - before;
         if actual.abs() > 1e-6 {
             self.note_anchor_shift(actual);
@@ -381,12 +493,22 @@ impl ScrollState {
         }
     }
 
-    /// Anchor-preserving horizontal offset shift for horizontal virtual lists.
-    pub(in crate::runtime) fn shift_anchor_x(&mut self, delta: f32) {
-        if delta == 0.0 { return; }
+    /// Anchor-preserving horizontal offset shift for horizontal virtual lists, coordinating with
+    /// any active [`scroll_touch::TouchScroll`] on this viewport's horizontal axis.
+    pub(in crate::runtime) fn shift_anchor_x(&mut self, delta: f32, touch: scroll_touch::TouchHold) {
+        if delta == 0.0 || !delta.is_finite() { return; }
         let delta = f64::from(delta);
         let before = self.x.offset;
-        self.x.offset = (self.x.offset + delta).max(0.0);
+        self.x.offset = match touch {
+            scroll_touch::TouchHold::Active => {
+                let next_max = if self.x.max > 0.0 { (self.x.max + delta).max(0.0) } else { 0.0 };
+                let to = scroll_touch::inv_rubber_band(self.x.offset, self.x.max) + delta;
+                self.x.max = next_max;
+                scroll_touch::rubber_band(to, next_max)
+            }
+            scroll_touch::TouchHold::Coasting if before < 0.0 => before + delta,
+            scroll_touch::TouchHold::Coasting | scroll_touch::TouchHold::None => (before + delta).max(0.0),
+        };
         if (self.x.offset - before).abs() > 1e-6 {
             self.note_source(crate::ScrollSource::Programmatic);
         }
@@ -415,6 +537,31 @@ impl ScrollState {
     /// An app's instant scroll landed less than `scroll_nudge::NUDGE_HOLD` ago: content moved
     /// under a still pointer, so hover waits as it does for a glide it stepped itself.
     pub(in crate::runtime) fn hold_at(&self, now: f64) -> bool { self.nudge.hold_at(now) }
+}
+
+/// Shifts viewport `id`'s anchor offset on `horizontal` (or vertical) by `delta` points while
+/// keeping any active [`scroll_touch::TouchScroll`] origin and rubber-band overscroll aligned.
+pub(in crate::runtime) fn shift_scroll_anchor(
+    scrolls: &mut HashMap<NodeId, ScrollState>,
+    touch_scroll: &mut Option<scroll_touch::TouchScroll>,
+    id: NodeId,
+    horizontal: bool,
+    delta: f32,
+) {
+    if delta == 0.0 || !delta.is_finite() { return; }
+    let Some(st) = scrolls.get_mut(&id) else { return };
+    let hold = scroll_touch::TouchScroll::hold_for(*touch_scroll, id, horizontal);
+    if horizontal {
+        st.shift_anchor_x(delta, hold);
+    } else {
+        st.shift_anchor(delta, hold);
+    }
+    if matches!(hold, scroll_touch::TouchHold::Active) {
+        let _ = scroll_touch::step(
+            touch_scroll,
+            scroll_touch::TouchEvent::AnchorShift { id, horizontal, delta: f64::from(delta) },
+        );
+    }
 }
 
 impl requests::ScrollTables {

@@ -26,7 +26,7 @@ The script prints the raw and gzip wasm sizes. Configure gzip or Brotli on the s
 to get the corresponding transfer size.
 
 ```text
-usage: web-build.sh PACKAGE [--example NAME] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names]
+usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names]
 ```
 
 The script builds with the toolchain's own cargo (`rustup which cargo`), not a `cargo` wrapper
@@ -91,25 +91,22 @@ pub fn start() {
 
 From your app's workspace, run `path/to/rune/scripts/web-build.sh your-package`. The script
 selects one cdylib, or one binary if there is no cdylib. `--example NAME` selects a Cargo
-example. Disable Rune's `hot` and `native-file-dialog` features on wasm. Move native
-filesystem, process and thread dependencies behind target conditions in your app too.
+example. `--features LIST` and `--no-default-features` go to the app's build as cargo takes
+them, so an app can turn off for the web what a browser can't do. Disable Rune's `hot` and
+`native-file-dialog` features on wasm. Move native filesystem, process and thread dependencies
+behind target conditions in your app too.
 Use `rune::time::Instant` for deadlines passed to Rune; it is `std::time::Instant` on native.
 
-## Luau scripts
+## PsychoScript scripts
 
-An app that hosts Luau with `rune-luau` builds for the web too: Luau's C++ compiles with
-[WASI SDK](https://github.com/WebAssembly/wasi-sdk) (33 or newer) against WASI libc, using
-WebAssembly exception handling. Unpack the SDK and point `WASI_SDK_PATH` at it; `web-build.sh`
-then sets the C and C++ compilers for the wasm target, and `rune-luau` links the SDK's C runtime
-and defines the WASI calls libc makes inside the module, so the page loads like any other
-Rune app. Luau runs as its interpreter there.
+An app that hosts JavaScript with `rune-psychoscript` builds for `wasm32-unknown-unknown`
+directly with no C/C++ toolchain or WASI SDK: `psychoscript` is pure Rust, so the page loads
+like any other Rune web app.
 
 ```sh
-WASI_SDK_PATH=$HOME/wasi-sdk-34.0 scripts/web-build.sh luau-panel --out target/web-luau
-node examples/luau-panel/web-proof.mjs target/web-luau target/web-luau-proof
+scripts/web-build.sh psychoscript-panel --out target/web-psychoscript
+node examples/psychoscript-panel/web-proof.mjs target/web-psychoscript target/web-psychoscript-proof
 ```
-
-Browsers with exception handling run it: current Chrome, Edge, Firefox and Safari.
 
 ## Mount in a page
 
@@ -485,7 +482,8 @@ used on wasm. Unsupported window requests warn in the console; Show/Open are ign
 Full-window apps start on the CPU 2D canvas and hand over to WebGPU/WebGL2 by default (`CpuFirst::Auto`); `App::cpu_first(CpuFirst::Only)` keeps a full-window page on the CPU canvas without requesting WebGPU or WebGL2, `App::cpu_first(CpuFirst::Off)` starts directly on the GPU, and `globalThis.RUNE_CPU_FIRST` (`"0"`/`"off"`, `"only"`, `"auto"`) overrides `App::cpu_first` without a rebuild (`App::web_document` and inline `App::canvas_id` pages always start on the GPU; see [Two canvases while starting](#two-canvases-while-starting) for the page's DOM meanwhile).
 The document title follows `AppSpec::title`, hidden tabs report `is_visible() == false`,
 and `App::on_frame_drawn` runs on the browser's main thread after each drawn CPU or GPU frame
-(never on unchanged or skipped frames), matching desktop windows.
+(never on unchanged or skipped frames), matching desktop windows; `App::on_frame_encoded` reports
+each of those frames as `Drawn`.
 
 The functional proof uses headless Chromium and Playwright:
 

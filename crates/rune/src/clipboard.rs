@@ -14,12 +14,10 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use std::sync::OnceLock;
 use std::time::Duration;
-use crate::time::Instant;
+use crate::{machine::Seq, time::Instant, Waker};
 use zeroize::Zeroizing;
-use crate::machine::Seq;
 #[cfg(any(test, target_arch = "wasm32"))]
 use crate::Runtime;
-use crate::Waker;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
@@ -27,7 +25,12 @@ mod android;
 mod android_tests;
 mod content;
 mod html;
+#[cfg(any(target_os = "ios", test))]
+mod ios;
+#[cfg(test)]
+mod ios_tests;
 mod memory;
+pub(crate) mod mime;
 mod offer;
 #[cfg(test)]
 mod offer_tests;
@@ -35,6 +38,7 @@ mod secret;
 #[cfg(test)]
 mod secret_tests;
 pub(crate) mod tx;
+pub(crate) mod uri_list;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 #[cfg(any(x11, test))]
@@ -43,6 +47,8 @@ mod x11;
 mod macos;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
 #[cfg(target_os = "linux")]
 mod primary;
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
@@ -53,22 +59,32 @@ pub(crate) mod web_file;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::tiff_to_png;
 pub use content::{ClipboardContent, ClipboardImage, CopyError, CopyImageError, MAX_IMAGE_BYTES};
-pub(crate) use content::valid_image_size;
+#[cfg_attr(any(target_arch = "wasm32", target_os = "windows"), allow(unused_imports))]
+pub(crate) use content::{ReadForms, valid_image_size};
 pub use html::sanitize_html;
 pub use memory::{MemoryClipboard, memory};
-#[cfg(any(test, target_os = "ios"))]
+#[cfg(test)]
 use memory::Board;
 pub use offer::{ClipboardOffer, MAX_FORMAT_BYTES, is_valid_mime};
+pub(crate) use offer::is_plain_text_mime;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+pub(crate) use offer::{MIME_PASSWORD_HINT, match_mime, normalize_offered_types};
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{clipboard_available_formats, clipboard_read_format, clipboard_write_formats};
+pub use native::{
+    clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
+    clipboard_read_primary_format, clipboard_write_formats, keep_alive, set_keep_alive,
+};
 #[cfg(target_arch = "wasm32")]
-pub use web::{clipboard_available_formats, clipboard_read_format, clipboard_write_formats};
+pub use web::{
+    clipboard_available_formats, clipboard_read_format, clipboard_read_primary,
+    clipboard_read_primary_format, clipboard_write_formats, set_keep_alive,
+};
 pub use secret::{SecretCopy, SecretState};
 pub use web_file::{MAX_WEB_FILES, WebFile};
 use offer::LostNotice;
 use secret::{Alarm, Hold, HoldEffect, HoldEvent, Slot, Unwritten, step_hold};
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { rune_core::sync::lock_unpoisoned(m) }
 
 /// Monotonic generation and OS clipboard revision captured when a write was queued, so a slow
 /// background encode never overwrites a newer in-app or external-app clipboard write.
@@ -286,6 +302,7 @@ pub(crate) enum Forms {
 }
 enum Reply {
     Content { purpose: Purpose, content: ClipboardContent },
+    PrimaryText { id: u64, text: Option<String> },
     CopyImage { id: u64, result: Result<(), CopyImageError> },
     Formats { id: u64, formats: Vec<String> },
     FormatData { id: u64, data: Option<Vec<u8>> },
@@ -306,6 +323,8 @@ impl Notify {
 enum Request {
     #[cfg(not(target_arch = "wasm32"))]
     Shutdown,
+    #[cfg(not(target_arch = "wasm32"))]
+    Wake,
     Write(ClipboardWrite, Option<Notify>),
     #[cfg(not(target_arch = "wasm32"))]
     WriteDirect { offer: ClipboardOffer, reply: mpsc::Sender<Result<(), CopyError>> },
@@ -321,6 +340,14 @@ enum Request {
     ReadFormat { id: u64, mime: String, reply: mpsc::Sender<Reply>, wake: Waker },
     #[cfg(not(target_arch = "wasm32"))]
     ReadFormatDirect { mime: String, reply: mpsc::Sender<Option<Vec<u8>>> },
+    #[cfg(any(target_os = "linux", test))]
+    ReadPrimary { id: u64, reply: mpsc::Sender<Reply>, wake: Waker },
+    #[cfg(any(target_os = "linux", test))]
+    ReadPrimaryDirect { reply: mpsc::Sender<Option<String>> },
+    #[cfg(any(target_os = "linux", test))]
+    ReadPrimaryFormat { id: u64, mime: String, reply: mpsc::Sender<Reply>, wake: Waker },
+    #[cfg(any(target_os = "linux", test))]
+    ReadPrimaryFormatDirect { mime: String, reply: mpsc::Sender<Option<Vec<u8>>> },
 }
 impl Purpose {
     fn paste(rt: &crate::runtime::RuntimeCore, target: Option<String>) -> Self {
@@ -407,6 +434,7 @@ fn deliver(rt: &mut crate::runtime::RuntimeCore, reply: Reply) {
     match reply {
         Reply::Content { purpose: Purpose::Paste(target, _), content } => rt.paste_result(target, content),
         Reply::Content { purpose: Purpose::Read(id), content } => rt.read_result(id, content),
+        Reply::PrimaryText { id, text } => rt.primary_read_result(id, text),
         Reply::CopyImage { id, result } => rt.copy_image_result(id, result),
         Reply::Formats { id, formats } => rt.formats_result(id, formats),
         Reply::FormatData { id, data } => rt.format_read_result(id, data),
@@ -445,6 +473,12 @@ fn flush_to_memory(rt: &mut crate::runtime::RuntimeCore, m: &MemoryClipboard) {
     for (id, mime) in std::mem::take(&mut rt.edit.format_read_requests) {
         deliver(rt, Reply::FormatData { id, data: m.read_format(&mime) });
     }
+    for id in std::mem::take(&mut rt.edit.primary_read_requests) {
+        deliver(rt, Reply::PrimaryText { id, text: m.primary_text() });
+    }
+    for (id, mime) in std::mem::take(&mut rt.edit.primary_format_read_requests) {
+        deliver(rt, Reply::FormatData { id, data: m.read_primary_format(&mime) });
+    }
 }
 
 impl crate::runtime::RuntimeCore {
@@ -455,10 +489,11 @@ impl crate::runtime::RuntimeCore {
 /// The OS clipboard's current change counter, when the platform exposes one without reading
 /// the clipboard's contents.
 ///
-/// Returns `Some(n)` on macOS (`NSPasteboard.changeCount`), Windows
-/// (`GetClipboardSequenceNumber`), and Android (from `OnPrimaryClipChangedListener` once a
-/// `RuneView` has initialized), where the counter changes on every write to the system
-/// clipboard. Returns `None` on Linux, web, and iOS, which expose no portable generation counter.
+/// Returns `Some(n)` on macOS (`NSPasteboard.changeCount`), iOS
+/// (`UIPasteboard.generalPasteboard.changeCount`, metadata-only without triggering the iOS 16+
+/// paste banner), Windows (`GetClipboardSequenceNumber`), and Android (from
+/// `OnPrimaryClipChangedListener` once a `RuneView` has initialized), where the counter changes
+/// on every write to the system clipboard. Returns `None` on Linux and web.
 ///
 /// Reading the counter never opens or reads the clipboard's contents and starts no background
 /// work. Compare two readings for inequality (`!=`) rather than ordering, as the Windows
@@ -505,16 +540,27 @@ trait Backend {
     fn read_format(&mut self, mime: &str) -> Option<Vec<u8>> {
         self.content(true).and_then(|c| ClipboardOffer::from_content(&c).resolve(mime))
     }
+    fn primary_text(&mut self) -> Option<String> { None }
+    fn read_primary_format(&mut self, _mime: &str) -> Option<Vec<u8>> { None }
     fn revision(&self) -> Option<u64>;
     fn clear(&mut self) -> Result<(), String>;
+    /// True when `revision()` alone proves whether the clipboard still holds our last write
+    /// without reading its contents back (iOS 16+, where background reads trigger the paste banner).
+    fn revision_only_unchanged(&self) -> bool { false }
     /// True when the backend fires `ClipboardOffer::on_lost` directly from OS ownership-loss
     /// events (Wayland `cancelled`, X11 `SelectionClear`).
     fn handles_own_lost_notice(&self) -> bool { false }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn holds_selection(&self) -> bool { false }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_ownership_wake(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_alive(&self) -> bool { true }
 }
 /// How often the worker checks that a held secret is still on the clipboard. Where there is no
 /// change count (Linux) it compares the text's fingerprint, so it checks less often.
 #[cfg(not(target_arch = "wasm32"))]
-const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "windows", target_os = "android")) {
+const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")) {
     Duration::from_millis(250)
 } else {
     Duration::from_secs(1)
@@ -551,6 +597,9 @@ struct Core {
     active_lost: Option<(Option<u64>, LostNotice)>,
 }
 impl Core {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_idle(&self) -> bool { self.hold.is_free() && self.active_lost.is_none() }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn next_check(&self) -> Option<Instant> {
         let watch = crate::time::now() + WATCH;
@@ -606,8 +655,22 @@ impl Core {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Request::ReadFormatDirect { mime, reply } => { reply.send(cb.read_format(&mime)).ok(); }
+            #[cfg(any(target_os = "linux", test))]
+            Request::ReadPrimary { id, reply, wake } => {
+                if reply.send(Reply::PrimaryText { id, text: cb.primary_text() }).is_ok() { wake(); }
+            }
+            #[cfg(any(target_os = "linux", test))]
+            Request::ReadPrimaryDirect { reply } => { reply.send(cb.primary_text()).ok(); }
+            #[cfg(any(target_os = "linux", test))]
+            Request::ReadPrimaryFormat { id, mime, reply, wake } => {
+                if reply.send(Reply::FormatData { id, data: cb.read_primary_format(&mime) }).is_ok() { wake(); }
+            }
+            #[cfg(any(target_os = "linux", test))]
+            Request::ReadPrimaryFormatDirect { mime, reply } => { reply.send(cb.read_primary_format(&mime)).ok(); }
             #[cfg(not(target_arch = "wasm32"))]
             Request::Shutdown => self.fire_active_lost(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Request::Wake => {},
         }
     }
 
@@ -725,6 +788,7 @@ impl Core {
 
     fn unchanged<B: Backend>(&self, cb: &mut B) -> bool {
         let Hold::Holding { revision, print, .. } = &self.hold else { return false };
+        if cb.revision_only_unchanged() { return revision.is_some() && *revision == cb.revision(); }
         *revision == cb.revision() && cb.text().is_some_and(|t| self.keys.hash_one(t.as_str()) == *print)
     }
 
@@ -774,5 +838,7 @@ impl Core {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod keep_alive_tests;
 #[cfg(test)]
 mod tests;

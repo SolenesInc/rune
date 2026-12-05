@@ -103,6 +103,8 @@ pub use multi_caret::Caret;
 #[doc(hidden)]
 pub use replace::next_char;
 #[doc(hidden)]
+pub use replace::prev_backspace;
+#[doc(hidden)]
 pub use replace::prev_char;
 #[doc(hidden)]
 pub use secure::MULTILINE_SECURE_MASK;
@@ -111,9 +113,10 @@ pub use secure::Masking;
 
 use caret_motion::Column;
 use direction_keys::FieldDir;
+use display_map::PlainMapCache;
 use history::{EditKind, EditedTag, Group};
 use multi_caret::SecondaryCaret;
-use replace::{count_newlines, prev_backspace};
+use replace::count_newlines;
 use secure::LineMode;
 use typing::Typing;
 
@@ -171,6 +174,9 @@ pub struct TextEdit {
     concealed: Vec<Range<usize>>,
     /// Sorted, disjoint `(model_range, replacement)` ranges drawn in place of `text` bytes.
     replacements: Vec<(Range<usize>, String)>,
+    /// The display map those transforms draw, built on first use and dropped when they change.
+    /// Derived state, so `PartialEq` compares the transforms rather than the cache.
+    plain_map: PlainMapCache,
     /// Strict left-to-right byte-order drawing, bypassing UAX #9 bidi reordering.
     byte_order: bool,
     /// The height a person dragged the field to ([`TextEdit::dragged_height`]).
@@ -347,6 +353,7 @@ impl TextEdit {
             dir: FieldDir::Natural,
             concealed: Vec::new(),
             replacements: Vec::new(),
+            plain_map: PlainMapCache::default(),
             byte_order: false,
             dragged_height: None,
         }
@@ -658,6 +665,7 @@ impl TextEdit {
         self.soft_breaks.clear();
         self.concealed.clear();
         self.replacements.clear();
+        self.plain_map.forget();
         self.typing = Typing::Inherited;
         self.cancel_composition();
         self.edited_tag = EditedTag(false);

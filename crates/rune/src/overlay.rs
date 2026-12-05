@@ -63,6 +63,9 @@ use crate::{DisplayTarget, OverlayInput, OverlayPlacement, OverlaySupport};
 #[path = "overlay/after_hidden.rs"]
 mod after_hidden;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "overlay/after_presented.rs"]
+mod after_presented;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "overlay/any_host.rs"]
 mod any_host;
 #[cfg(not(target_arch = "wasm32"))]
@@ -204,6 +207,8 @@ pub(crate) trait PendingOverlay: AnyHost {
     fn inherit_wheel_glide(&mut self, on: bool);
     fn inherit_wheel_curve(&mut self, curve: crate::WheelCurve);
     fn inherit_wheel_line(&mut self, points: Option<f32>);
+    fn inherit_trackpad_momentum(&mut self, on: bool);
+    fn inherit_in_window_popup_menus(&mut self, enabled: bool);
     fn set_prewarm_effects(&mut self, effects: crate::PrewarmEffects);
     fn set_gpu_loss_latch(&mut self, latch: Option<Arc<crate::render::loss_latch::GpuLossLatch>>);
     #[cfg(test)]
@@ -215,6 +220,10 @@ pub(crate) trait PendingOverlay: AnyHost {
     #[cfg(test)]
     fn wheel_line(&self) -> Option<f32>;
     #[cfg(test)]
+    fn trackpad_momentum(&self) -> bool;
+    #[cfg(test)]
+    fn in_window_popup_menus(&self) -> bool;
+    #[cfg(test)]
     fn gpu_loss_latch(&self) -> Option<Arc<crate::render::loss_latch::GpuLossLatch>>;
 }
 
@@ -222,12 +231,12 @@ pub(crate) trait PendingOverlay: AnyHost {
 enum Backing {
     Window(Arc<Window>),
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-    Layer(crate::platform::layer_shell::LayerSurface),
+    Layer(Box<crate::platform::layer_shell::LayerSurface>),
     /// Wayland without layer-shell: an X11 window on XWayland, for overlays that take no input
     /// or whose host opted in to pointer input there. Without that either, a Wayland toplevel
     /// (`Window`, `toplevel.rs`).
     #[cfg(x11)]
-    Xwayland(crate::platform::x11::xwayland::XwaylandSurface),
+    Xwayland(Box<crate::platform::x11::xwayland::XwaylandSurface>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -251,6 +260,12 @@ struct Live {
     /// Per-surface Wayland behind-window blur controller; drops strictly before `backing`.
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     wayland_backdrop: Option<crate::platform::wayland::backdrop::SurfaceBlur>,
+    /// Per-surface Wayland `wp_presentation` feedback handle, probed lazily only when
+    /// `after_presented` is used; drops strictly before `backing`.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    wayland_present: Option<crate::platform::wayland::presentation::SurfacePresentation>,
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    wayland_present_probed: bool,
     /// Presents plain frames off the event loop's thread; joined before the surface drops.
     #[cfg(target_os = "macos")]
     present: Option<crate::frame::present_worker::PresentWorker>,
@@ -332,6 +347,13 @@ pub(in crate::overlay) struct OverlayCore {
     native: Option<crate::platform::win32::OverlayWindow>,
     #[cfg(x11)]
     x11: Option<crate::platform::x11::overlay::InputWindow>,
+    /// Registers an X11 overlay window for `DragItem::within_app` muting and origin-close drag
+    /// cancellation (`platform::x11::drag_source::WindowGuard`). Held for its `Drop` impl.
+    #[cfg(x11)]
+    #[allow(dead_code)]
+    x11_drag_window: Option<crate::platform::x11::drag_source::WindowGuard>,
+    /// File drags gathered from winit `HoveredFile` / `DroppedFile` events or native drop steps.
+    files: crate::window::FileDrop,
     /// Keeps this display's shared Wayland layer-shell globals alive across overlay hide/show
     /// cycles so hiding the last visible overlay does not re-create a `wl_registry` or re-bind
     /// `wl_compositor` on the next show.
@@ -431,6 +453,8 @@ pub(in crate::overlay) struct OverlayCore {
     pub(in crate::overlay) key_hold: keys::KeyHold,
     /// One-shot `OverlayHandle::after_hidden` coordination and Wayland hide sync.
     pub(in crate::overlay) after_hidden: after_hidden::AfterHiddenState,
+    /// In-flight one-shot `Tx::after_presented` / `OverlayHandle::after_presented` batches.
+    pub(in crate::overlay) after_presented: crate::frame::after_presented::AfterPresentedTracker,
     /// In-flight non-blocking `OverlayHandle::activation_token` requests.
     pub(in crate::overlay) activation_tokens: requests::ActivationTokens,
     /// Wayland layer-shell outside-press catcher namespace from `ConfiguredOverlay::outside`.
@@ -474,6 +498,9 @@ impl OverlayCore {
             let q = crate::sync::lock_unpoisoned(&shared.requests);
             if q.inhibit_idle.is_none() {
                 shared.inhibit_idle.store(options.inhibit_idle, Ordering::Release);
+            }
+            if q.inhibit_shortcuts.is_none() {
+                shared.inhibit_shortcuts.store(options.inhibit_shortcuts, Ordering::Release);
             }
         }
         let meter = crate::frame::surface_stats::SurfaceMeter::new(name, shared.stats.clone());
@@ -519,6 +546,9 @@ impl OverlayCore {
             native: None,
             #[cfg(x11)]
             x11: None,
+            #[cfg(x11)]
+            x11_drag_window: None,
+            files: Default::default(),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
             wayland_globals: None,
             mods: Default::default(),
@@ -575,6 +605,7 @@ impl OverlayCore {
             wayland_layer: wayland_layer::WaylandLayerConfig::default(),
             key_hold: keys::KeyHold::default(),
             after_hidden: after_hidden::AfterHiddenState::default(),
+            after_presented: crate::frame::after_presented::AfterPresentedTracker::default(),
             activation_tokens: requests::ActivationTokens::default(),
             outside_namespace: None,
             wayland_surface: crate::WaylandSurface::Layer,
@@ -607,7 +638,7 @@ impl OverlayCore {
         }
         let area = self.presence.shown().then(|| self.outside_area.clone()).flatten();
         let layer = match self.surface.live_mut() {
-            Some(Live { backing: Backing::Layer(layer), .. }) => Some(layer),
+            Some(Live { backing: Backing::Layer(layer), .. }) => Some(&mut **layer),
             _ => self.pending_layer.layer_mut(),
         };
         if let Some(layer) = layer {

@@ -36,6 +36,8 @@ impl OverlayCore {
     /// Delivers drag ends a host reported. An `on_drag_start` may have hidden the overlay;
     /// its `on_drag_end` still runs.
     pub(in crate::overlay) fn drag_ends_due(&mut self, app: &mut dyn OverlayApp) {
+        #[cfg(x11)]
+        crate::platform::x11::drag_source::pump();
         if !app.rt().drag_ends_pending() { return; }
         self.dirty = true;
         if self.frameless() { self.advance(app); }
@@ -233,6 +235,9 @@ impl OverlayCore {
         if rt.stats.commits != commits || rt.animating || !self.idle {
             self.dirty = true;
             self.idle = false;
+        }
+        if self.masks_released() {
+            app.rt_mut().drop_hidden_masks();
         }
     }
 

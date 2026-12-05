@@ -161,6 +161,7 @@ impl RuntimeCore {
                 if let Some(b) = p.bare.as_deref().filter(|b| b.label.is_some()) { (p.start, p.end, b.replace.is_some(), &b.label, &b.help).hash(&mut h); }
             }
             if !secure {
+                t.cold.uncopied.hash(&mut h);
                 t.cold.blocks.hash(&mut h);
                 t.cold.soft_breaks.hash(&mut h);
             }
@@ -205,7 +206,11 @@ impl RuntimeCore {
         } else {
             0usize.hash(&mut h);
         }
-        (n.focus.selected, n.focus.step.is_some(), n.focus.set_value.is_some(), n.focus.default, n.focus.caret_browsing, self.focus_group(i).is_some()).hash(&mut h);
+        (n.focus.selected, n.focus.step.is_some(), n.focus.set_value.is_some(), n.focus.default, n.focus.caret_browsing, n.focus.opt_out, self.focus_group(i).is_some()).hash(&mut h);
+        // Selection scope and group host: `Node::selection_group` is private to `runtime`, so hash
+        // the host flag it decides (`is_caret_browsing_node`, the one thing in this print the flag
+        // changes) alongside the scope that turns it off.
+        (n.selection_off, self.is_caret_browsing_node(n)).hash(&mut h);
         if n.input.is_none() && self.is_caret_browsing_node(n) {
             self.a11y_caret_selection(i)
                 .map(|s| (s.anchor.node.0, s.anchor.character_index, s.focus.node.0, s.focus.character_index))
@@ -395,7 +400,7 @@ impl RuntimeCore {
         if let Some(v) = more.and_then(|m| m.value.as_deref()) { node.set_value(v); }
         if let Some(d) = self.a11y_own_text(i) { node.set_value(d.text.as_str()); }
         if let Some(r) = more.and_then(|m| m.range) {
-            node.set_numeric_value(r.value);
+            if r.value.is_finite() { node.set_numeric_value(r.value); }
             node.set_min_numeric_value(r.min);
             node.set_max_numeric_value(r.max);
             if let Some(step) = r.step { node.set_numeric_value_step(step); }

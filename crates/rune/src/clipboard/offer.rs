@@ -4,20 +4,37 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::{ClipboardContent, ClipboardImage};
+use rune_core::sync::lock_unpoisoned;
+
+use super::mime;
+use super::{ClipboardContent, ClipboardImage, ReadForms, uri_list};
 
 /// Maximum payload size accepted when reading or writing a single custom clipboard MIME format
 /// (32 MiB).
 pub const MAX_FORMAT_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) const MIME_TEXT_UTF8: &str = "text/plain;charset=utf-8";
-pub(crate) const MIME_TEXT_PLAIN: &str = "text/plain";
-pub(crate) const MIME_HTML: &str = "text/html";
-pub(crate) const MIME_RTF: &str = "text/rtf";
-pub(crate) const MIME_PNG: &str = "image/png";
-pub(crate) const MIME_URI_LIST: &str = "text/uri-list";
+pub(crate) use super::mime::{MIME_HTML, MIME_PNG, MIME_RTF, MIME_TEXT_PLAIN, MIME_TEXT_UTF8, MIME_URI_LIST};
 #[cfg_attr(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))), allow(dead_code))]
 pub(crate) const MIME_PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
+/// Which X11 / Wayland selection a clipboard read targets.
+#[cfg_attr(not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionKind {
+    Clipboard,
+    Primary,
+}
+
+/// Decodes raw primary-selection bytes as UTF-8 text (lossily if needed), returning `None` when empty.
+#[cfg_attr(not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))), allow(dead_code))]
+pub(crate) fn decode_primary_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    (!text.is_empty()).then_some(text)
+}
 
 /// Returns whether `mime` is a valid, safe MIME type identifier for clipboard offers and queries.
 ///
@@ -29,20 +46,18 @@ pub fn is_valid_mime(mime: &str) -> bool {
         && mime.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Returns whether `mime` represents a plain UTF-8 / text clipboard format.
-pub(crate) fn is_plain_text_mime(mime: &str) -> bool {
-    mime.eq_ignore_ascii_case(MIME_TEXT_UTF8)
-        || mime.eq_ignore_ascii_case(MIME_TEXT_PLAIN)
-        || mime == "UTF8_STRING"
-        || mime == "STRING"
-        || mime == "TEXT"
+/// Returns whether `mime` represents a plain text clipboard format.
+pub(crate) fn is_plain_text_mime(value: &str) -> bool {
+    mime::is_plain_text(value)
 }
 
 /// One-shot callback invoked at most once when another application claims the clipboard, a newer
 /// copy supersedes this offer, or the write fails to take ownership.
+type LostCallback = Box<dyn FnOnce() + Send + 'static>;
+
 #[derive(Clone)]
 pub(crate) struct LostNotice {
-    cb: Arc<Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>>,
+    cb: Arc<Mutex<Option<LostCallback>>>,
 }
 
 impl LostNotice {
@@ -52,7 +67,7 @@ impl LostNotice {
 
     /// Invokes the callback at most once, isolating panics so clipboard worker threads survive.
     pub(crate) fn fire(&self) {
-        let cb = self.cb.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let cb = lock_unpoisoned(&self.cb).take();
         if let Some(f) = cb {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
         }
@@ -61,7 +76,7 @@ impl LostNotice {
 
 impl std::fmt::Debug for LostNotice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let armed = self.cb.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let armed = lock_unpoisoned(&self.cb).is_some();
         f.debug_struct("LostNotice").field("armed", &armed).finish()
     }
 }
@@ -262,17 +277,8 @@ impl ClipboardOffer {
     /// Falls back between `text/plain;charset=utf-8`, `text/plain`, and X11 `UTF8_STRING` /
     /// `STRING` when requesting a plain text form.
     pub fn resolve(&self, mime: &str) -> Option<Vec<u8>> {
-        if let Some(entry) = self.entries.iter().find(|e| e.mime == mime) {
-            return entry.data.resolve();
-        }
-        if is_plain_text_mime(mime) {
-            for candidate in [MIME_TEXT_UTF8, MIME_TEXT_PLAIN] {
-                if let Some(entry) = self.entries.iter().find(|e| e.mime.eq_ignore_ascii_case(candidate)) {
-                    return entry.data.resolve();
-                }
-            }
-        }
-        None
+        let matched = self::mime::match_offered(self.entries.iter().map(|e| e.mime.as_str()), mime)?;
+        self.entries.iter().find(|e| e.mime == matched)?.data.resolve()
     }
 
     /// Resolves plain UTF-8 text if any plain text form is present.
@@ -335,133 +341,72 @@ impl std::fmt::Debug for ClipboardOffer {
 }
 
 /// Encodes absolute file paths as an RFC 2483 `text/uri-list` (`file://...\r\n`).
+///
+/// Relative paths are made absolute first; `uri_list::encode` is the shared codec every clipboard,
+/// drag and drop, and X11 drag source writes through.
 pub(crate) fn uri_list_from_paths(paths: &[PathBuf]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = Vec::new();
-    for path in paths {
-        #[cfg(unix)]
-        let raw: Vec<u8> = {
-            use std::os::unix::ffi::OsStrExt as _;
-            let Ok(abs) = std::path::absolute(path) else { continue };
-            abs.as_os_str().as_bytes().to_vec()
-        };
-        #[cfg(not(unix))]
-        let raw: Vec<u8> = {
-            let Ok(abs) = std::path::absolute(path) else { continue };
-            let Some(s) = abs.to_str() else { continue };
-            let normalized = s.replace('\\', "/");
-            if normalized.starts_with('/') {
-                normalized.into_bytes()
-            } else {
-                format!("/{normalized}").into_bytes()
-            }
-        };
-        if raw.is_empty() || raw.contains(&0) {
-            continue;
-        }
-        out.extend_from_slice(b"file://");
-        for &b in &raw {
-            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~' | b':') {
-                out.push(b);
-            } else {
-                out.push(b'%');
-                out.push(HEX[(b >> 4) as usize]);
-                out.push(HEX[(b & 0x0f) as usize]);
-            }
-        }
-        out.extend_from_slice(b"\r\n");
-    }
-    out
+    let absolute: Vec<PathBuf> = paths.iter().filter_map(|path| std::path::absolute(path).ok()).collect();
+    uri_list::encode(&absolute)
 }
 
 /// Parses an RFC 2483 `text/uri-list` into local [`PathBuf`]s.
 pub(crate) fn parse_uri_list_paths(bytes: &[u8]) -> Vec<PathBuf> {
-    let Ok(text) = std::str::from_utf8(bytes) else { return Vec::new() };
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("file://") else { continue };
-        let path_part = if rest.starts_with("localhost/") {
-            &rest["localhost".len()..]
-        } else if rest.starts_with('/') {
-            rest
-        } else {
-            continue;
-        };
-        let decoded = percent_decode(path_part);
-        if decoded.contains(&0) {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt as _;
-            out.push(PathBuf::from(std::ffi::OsString::from_vec(decoded)));
-        }
-        #[cfg(not(unix))]
-        {
-            if let Ok(mut s) = String::from_utf8(decoded) {
-                if s.as_bytes().get(2) == Some(&b':') && s.starts_with('/') {
-                    s.remove(0);
-                }
-                out.push(PathBuf::from(s));
-            }
-        }
-    }
-    out
-}
-
-fn percent_decode(s: &str) -> Vec<u8> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    uri_list::parse(bytes)
 }
 
 /// Chooses the best advertised MIME type from `offered` for `requested`.
 ///
-/// Exact match wins first. When requesting a plain text MIME (`text/plain;charset=utf-8` or
-/// `text/plain`), falls back in order through UTF-8 text MIME aliases (`text/plain;charset=utf-8`,
-/// `UTF8_STRING`, `text/plain`, `STRING`, `TEXT`).
+/// Exact match wins first. When requesting a plain text MIME, falls back through the shared
+/// UTF-8 text aliases and then the remaining X11 text targets (`clipboard::mime`).
 #[cfg_attr(not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))), allow(dead_code))]
 pub(crate) fn match_mime<'a>(offered: &'a [String], requested: &str) -> Option<&'a str> {
-    if let Some(exact) = offered.iter().find(|m| m.as_str() == requested) {
-        return Some(exact.as_str());
-    }
-    if is_plain_text_mime(requested) {
-        for pref in [MIME_TEXT_UTF8, "UTF8_STRING", MIME_TEXT_PLAIN, "STRING", "TEXT"] {
-            if let Some(found) = offered.iter().find(|m| m.eq_ignore_ascii_case(pref)) {
-                return Some(found.as_str());
-            }
-        }
-    }
-    None
+    mime::match_offered(offered.iter().map(String::as_str), requested)
+}
+
+/// Assembles a [`ClipboardContent`] from `offered` MIME types (`available_formats()`) by reading
+/// only advertised forms (or probing UTF-8/plain text directly when `offered` is empty, e.g. a
+/// legacy X11 client that rejects `TARGETS`).
+///
+/// `read_matched` receives `(requested_mime, matched_target)` so backends like X11 can convert the
+/// already-matched target atom directly without repeating `TARGETS` round-trips.
+#[cfg_attr(not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))), allow(dead_code))]
+pub(super) fn assemble_offered_content(
+    offered: Vec<String>,
+    all: bool,
+    mut read_matched: impl FnMut(&str, &str) -> Option<Vec<u8>>,
+) -> Option<ClipboardContent> {
+    let text = if offered.is_empty() {
+        ["UTF8_STRING", MIME_TEXT_UTF8, MIME_TEXT_PLAIN]
+            .into_iter()
+            .find_map(|probe| read_matched(probe, probe).and_then(|b| String::from_utf8(b).ok()))
+            .map(zeroize::Zeroizing::new)
+    } else {
+        match_mime(&offered, MIME_TEXT_UTF8)
+            .and_then(|matched| read_matched(MIME_TEXT_UTF8, matched))
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(zeroize::Zeroizing::new)
+    };
+    let html = (!offered.is_empty())
+        .then(|| match_mime(&offered, MIME_HTML))
+        .flatten()
+        .and_then(|matched| read_matched(MIME_HTML, matched))
+        .and_then(|b| String::from_utf8(b).ok());
+    let png = (all && !offered.is_empty())
+        .then(|| match_mime(&offered, MIME_PNG))
+        .flatten()
+        .and_then(|matched| read_matched(MIME_PNG, matched));
+    let files = (all && !offered.is_empty())
+        .then(|| match_mime(&offered, MIME_URI_LIST))
+        .flatten()
+        .and_then(|matched| read_matched(MIME_URI_LIST, matched))
+        .map(|b| uri_list::parse(&b))
+        .unwrap_or_default();
+    let offered_types = if all { offered } else { Vec::new() };
+    ClipboardContent::from_read_forms(ReadForms { text, html, png, files, offered_types, ..ReadForms::default() })
 }
 
 /// Deduplicates and filters a list of advertised MIME type names while preserving first-seen order.
-#[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios"), allow(dead_code))]
+#[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
 pub(crate) fn normalize_offered_types(raw: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out = Vec::new();
     for mime in raw {

@@ -603,10 +603,10 @@ impl RuntimeCore {
 
     /// Pointer up on text `path` of a press with `button` that began on its link `k`: ending on
     /// the same link activates it.
-    pub(in crate::runtime) fn link_up(&mut self, path: &str, k: usize, x: f32, y: f32, button: crate::PointerButton) {
+    pub(in crate::runtime) fn link_up(&mut self, path: &str, k: usize, x: f32, y: f32, button: crate::PointerButton, activation: Option<crate::PressActivation>) {
         let Some(i) = self.tree.find_path(path, |_| true) else { return };
         if self.link_at(i, x, y) == Some(k) {
-            self.frame.queue.push(Action::Link(path.to_owned(), k, button));
+            self.frame.queue.push_press(Action::Link(path.to_owned(), k, button), activation);
         }
     }
 
@@ -657,10 +657,10 @@ impl RuntimeCore {
             let t = self.tree.nodes[i].text.as_ref()?;
             Some((i, t.cold.on_link.clone()?, t.cold.links.get(k)?.id.clone()))
         }) else { return false };
-        let prev = std::mem::replace(&mut tx.link_rect, self.link_first_rect(i, k));
+        let prev = tx.replace_link_rect(self.link_first_rect(i, k));
         log_event!(self, "link {path} {id}");
         (f.0)(app.states(), &id, tx);
-        tx.link_rect = prev;
+        tx.replace_link_rect(prev);
         true
     }
 

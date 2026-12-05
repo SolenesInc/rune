@@ -26,7 +26,7 @@ impl Host {
                     WakeEvent::Focus(_) => self.focus(event_loop),
                     WakeEvent::Position(_, position) => self.set_position(event_loop, position),
                     WakeEvent::LogicalPosition(_, position) => self.set_logical_position(event_loop, position),
-                    WakeEvent::Place(_, place) => self.place(event_loop, place),
+                    WakeEvent::Place(_, place) => self.place(event_loop, *place),
                     WakeEvent::Level(_, on) => self.set_always_on_top(event_loop, on),
                     WakeEvent::ExcludeFromCapture(_, exclude) => self.set_exclude_from_capture(exclude),
                     WakeEvent::ColorScheme(_, scheme) => self.set_color_scheme(scheme),
@@ -78,7 +78,7 @@ impl Host {
             WakeEvent::Focus(_) => self.focus(event_loop),
             WakeEvent::Position(_, position) => self.set_position(event_loop, position),
             WakeEvent::LogicalPosition(_, position) => self.set_logical_position(event_loop, position),
-            WakeEvent::Place(_, place) => self.place(event_loop, place),
+            WakeEvent::Place(_, place) => self.place(event_loop, *place),
             WakeEvent::Level(_, on) => self.set_always_on_top(event_loop, on),
             WakeEvent::ExcludeFromCapture(_, exclude) => self.set_exclude_from_capture(exclude),
             WakeEvent::ColorScheme(_, scheme) => self.set_color_scheme(scheme),
@@ -101,10 +101,12 @@ impl Host {
             WakeEvent::A11y(_) => self.a11y_receive(event_loop),
             #[cfg(target_os = "windows")]
             WakeEvent::FrameSlot(_) => {
-                // The frame that waited for room in the swap chain draws now, after the input
-                // that came meanwhile.
-                if let Some(w) = &mut self.win && w.native.slot.waiting() {
-                    w.native.slot.came_back();
+                // The frame that waited for room in the swap chain draws when signalled, or
+                // re-checks swap-chain and GPU liveness after a timeout (keeping backpressure
+                // while still full).
+                if let Some(w) = &mut self.win
+                    && w.native.slot.came_back() != crate::window::win32::slot::CameBack::Stale
+                {
                     w.request_redraw();
                 }
             }

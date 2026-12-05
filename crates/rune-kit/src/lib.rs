@@ -60,7 +60,7 @@ pub use containers::keybind::Keybind;
 pub use containers::keybind::KeybindVariant;
 pub use containers::list::List;
 pub use containers::list::ListItem;
-pub use containers::rolling_text::RollingText;
+pub use containers::rolling_text::{Cascade, RollingText};
 pub use containers::table::Cell;
 pub use containers::table::SortDir;
 pub use containers::table::Table;
@@ -91,9 +91,12 @@ pub use controls::date_picker::MonthGrid;
 pub use controls::field::Field;
 pub use controls::number_field::NumberField;
 pub use controls::number_field::NumberFieldState;
+pub use controls::number_field::ScrubPhase;
 pub use controls::radio::RadioGroup;
 pub use controls::radio::RadioItem;
 pub use controls::radio::RadioSurface;
+pub use controls::range_slider::RangeHandle;
+pub use controls::range_slider::RangeSlider;
 pub use controls::segmented::SegmentedControl;
 pub use controls::shortcut_recorder::ShortcutRecorder;
 pub use controls::shortcut_recorder::ShortcutRecorderState;
@@ -132,6 +135,7 @@ pub use headless::RovingFocus;
 pub use headless::RovingOutcome;
 pub use image_zoom::ImageZoom;
 pub use image_zoom::Preview;
+pub use image_zoom::PreviewFrame;
 pub use image_zoom::Stage;
 pub use image_zoom::StageZoom;
 #[cfg(feature = "markdown")]
@@ -160,6 +164,8 @@ pub use markdown::QuoteFrame;
 pub use markdown::TableShrink;
 #[cfg(feature = "markdown")]
 pub use markdown::TaskActiveMark;
+#[cfg(feature = "markdown")]
+pub use markdown::TextLink;
 #[cfg(feature = "markdown")]
 pub use notes::Note;
 pub use overlays::combobox::Combobox;
@@ -219,6 +225,7 @@ pub use shell::WindowTitlebar;
 pub use sortable::AutoScrollConfig;
 pub use sortable::AutoScrollStep;
 pub use sortable::KeyboardStep;
+pub use sortable::SortableDragPresentation;
 pub use sortable::SortableEffect;
 pub use sortable::SortableEvent;
 pub use sortable::SortableGroup;

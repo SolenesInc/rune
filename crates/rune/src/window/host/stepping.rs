@@ -300,6 +300,20 @@ impl Host {
         }
     }
 
+    /// Wayland without data-control (GNOME): holds the display's `wl_data_device` for the clipboard
+    /// (`clipboard::wayland`) from `announce_created`, before the first frame and focus, which
+    /// brings the selection. An `x11` build with `DISPLAY` keeps X11's clipboard.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn hold_wayland_clipboard(&mut self) {
+        if !self.wayland || (cfg!(x11) && std::env::var_os("DISPLAY").is_some()) { return; }
+        let Some(w) = self.win.as_mut().filter(|w| w.native.clipboard_hold.is_none()) else { return };
+        let handle = self.native_handle.clone();
+        w.native.clipboard_hold = crate::platform::wayland::drop::hold_clipboard(
+            &w.window,
+            std::sync::Arc::new(move || handle.send(|_| crate::window::WakeEvent::FileDrop)),
+        );
+    }
+
     /// Wayland: attaches the shared unwatched per-seat input serial listener after frame 1 so
     /// in-app `open()` / `focus()` can request an `xdg_activation_v1` token with the triggering
     /// input serial and requesting `wl_surface`, even when primary selection or drag-out is absent.
@@ -333,6 +347,7 @@ impl Host {
         let key = {
             let rt = self.app.rt();
             let active_drag = rt.has_active_drag_out()
+                || rt.has_pending_drop_finish()
                 || self.win.as_ref().is_some_and(|w| crate::platform::wayland::drop::has_active_drag(&w.window));
             crate::platform::wayland::drop::binding::SyncKey {
                 commit: rt.commit_generation(),
@@ -494,8 +509,9 @@ impl Host {
         sync_chrome_core(rt, w, self.chrome, self.titlebar);
         let scale = w.window.scale_factor() as f32;
         let origin_moved = sync_screen_origin_core(rt, &w.window);
+        let meter = &mut self.meter;
         let changed = apply_immediate_resize(rt, &mut self.frame_move, (size.width, size.height), scale, |(width, height)| {
-            let resized = w.resize_surface(gpu, PhysicalSize::new(width, height));
+            let resized = w.resize_surface(gpu, PhysicalSize::new(width, height), meter);
             (resized, (w.config.width, w.config.height))
         });
         if redraw && self.life.shown() && (changed || origin_moved) { w.request_redraw(); }
@@ -693,9 +709,10 @@ impl Host {
     /// surface size changed.
     #[cfg(target_os = "macos")]
     fn sync_surface_size(&mut self) -> bool {
-        let (Some(w), Some((gpu, ..))) = (self.win.as_mut(), self.gpu.as_ref()) else { return false };
+        let Some(w) = self.win.as_mut() else { return false };
+        let gpu = self.gpu.as_ref().map(|(gpu, _)| &**gpu);
         let size = w.window.inner_size();
-        let resized = w.resize_surface(Some(&**gpu), size);
+        let resized = w.resize_surface(gpu, size, &mut self.meter);
         let scale = w.window.scale_factor() as f32;
         self.app.rt_mut().set_viewport((size.width as f32 / scale, size.height as f32 / scale), scale);
         resized
@@ -715,7 +732,8 @@ impl Host {
             // moves from the next frame.
             let resting = self.idle;
             let moving = FrameMove::moving(&self.frame_move);
-            let (Some(w), Some((gpu, ..))) = (self.win.as_mut(), self.gpu.as_ref()) else { return };
+            let Some(w) = self.win.as_mut() else { return };
+            let gpu = self.gpu.as_ref().map(|(gpu, _)| &**gpu);
             w.present_with_transaction(moving);
             if resting { return; }
             let Some(FrameMove::Moving { anim, origin }) = self.frame_move.as_mut() else { return };
@@ -733,7 +751,7 @@ impl Host {
             let rt = self.app.rt_mut();
             sync_chrome_core(rt, w, self.chrome, self.titlebar);
             let size = w.window.inner_size();
-            w.resize_surface(Some(&**gpu), size);
+            w.resize_surface(gpu, size, &mut self.meter);
             let scale = w.window.scale_factor() as f32;
             rt.step_viewport((size.width as f32 / scale, size.height as f32 / scale), scale);
             // In this frame's layout, not the next one when `Moved` arrives.

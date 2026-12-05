@@ -133,6 +133,8 @@ pub(crate) struct ElCold {
     pub(crate) virtual_rows_append_only: bool,
     /// [`El::virtual_overscan`](crate::El::virtual_overscan), clamped `(overscan, edge)` in viewports.
     pub(crate) virtual_overscan: Option<(f32, f32)>,
+    /// [`El::virtual_row_heights`](crate::El::virtual_row_heights).
+    pub(crate) virtual_row_heights: Option<crate::el::virtual_rows::RowHeights>,
     /// [`El::virtual_row_set_pos`](crate::El::virtual_row_set_pos).
     pub(crate) virtual_row_set_pos: Option<crate::el::virtual_rows::RowSetPos>,
     /// [`El::virtual_sticky_headers`](crate::El::virtual_sticky_headers), sorted and deduplicated row indices.
@@ -216,7 +218,7 @@ impl Empty for ElCold {
         wheel_scrolls: None,
         on_path: None,
         sticky: None,
-        scroll_edges: ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, no_anchor: false, room: 0.0 },
+        scroll_edges: ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, no_anchor: false, room: 0.0, drag_auto_scroll: None },
         growth: None,
         virtual_estimate: None,
         virtual_axis: None,
@@ -225,6 +227,7 @@ impl Empty for ElCold {
         virtual_rows_version: None,
         virtual_rows_append_only: false,
         virtual_overscan: None,
+        virtual_row_heights: None,
         virtual_row_set_pos: None,
         virtual_sticky_headers: None,
         virtual_items: None,

@@ -72,6 +72,8 @@ mod abi_tests;
 mod backdrop_tests;
 #[cfg(test)]
 mod external_gpu_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod image_scaled_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
@@ -81,6 +83,8 @@ mod native_surface;
 mod opacity_tests;
 #[cfg(test)]
 mod prewarm_tests;
+#[cfg(test)]
+pub(crate) use prewarm_tests::lock_prewarm_for_test;
 #[cfg(test)]
 #[path = "render/warm_tests.rs"]
 mod warm_tests;
@@ -92,6 +96,9 @@ use pass::{ActivePass, Backdrop};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use damaged::KeptDraw;
 pub(crate) use damaged::MAX_RECTS;
+pub(crate) use damaged::supports_clear;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use pipelines::cache::without_cache as without_pipeline_cache;
 pub(crate) use shader_check::ShaderError;
 pub(crate) use surface_setup::SurfaceSetupError;
 #[cfg(not(target_arch = "wasm32"))]
@@ -122,6 +129,8 @@ pub(crate) use layers::MAX_CACHE_DIM;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use warmup::park_gpu;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use warmup::live_surface_gpu;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use warmup::surface_gpu;
 #[cfg(target_os = "linux")]
 pub(crate) use warmup::{warm_gpu_made, warm_gpu_then};
@@ -130,7 +139,9 @@ pub use backdrop_blur::MAX_BACKDROP_BLURS;
 pub use device::Gpu;
 pub use device::prewarm_gpu;
 pub use device::prewarm_gpu_on;
+pub use device::set_gpu_limits;
 pub use device::set_gpu_memory_policy;
+pub use device::set_gpu_power_preference;
 pub use effect_warm::PrewarmEffects;
 pub use element_shader::ELEMENT_SHADER_PRELUDE_WGSL;
 pub use renderer_kind::RendererKind;
@@ -342,6 +353,7 @@ pub struct Renderer {
     shader: dxbc::Shaders,
     layout: wgpu::PipelineLayout,
     vertex_entry: &'static str,
+    uber_key: pipelines::cache::UberKey,
     /// Pipelines for other target formats a compositor draws into (`add_format`).
     extra: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     bind_group: wgpu::BindGroup,

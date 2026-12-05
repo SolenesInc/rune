@@ -15,7 +15,11 @@ impl TextEdit {
         let (a, b) = self.range();
         let inserted_marks = self.typing.take_at((self.anchor, self.focus)).unwrap_or_else(|| self.inherited_marks_at(a));
         self.apply_text_and_attr_replace((a, b), "\n", &inserted_marks, Some(block_for_new_line), soft);
-        self.record_change(before, EditKind::LineBreak);
+        self.record_change_with_shifts(
+            before,
+            EditKind::LineBreak,
+            &[crate::display_map::TransformShift { at: a, del: b - a, ins: 1 }],
+        );
     }
 
     pub(super) fn set(&mut self, i: usize, extend: bool) {
@@ -175,47 +179,23 @@ impl TextEdit {
                         let next_blk = if blk == Block::Rule { Block::Paragraph } else { blk };
                         self.insert_newline(next_blk, false);
                     } else {
+                        let empty = a == b && line_range.is_empty();
                         match blk {
-                            Block::Code => {
-                                // Return on a blank last line leaves the block, as on an empty
-                                // list item; anywhere else it inserts a newline.
-                                if a == b && line_range.is_empty() && self.blocks.get(line_idx + 1) != Some(&Block::Code) {
-                                    self.set_block(Block::Paragraph);
-                                } else {
-                                    self.insert_newline(Block::Code, false);
-                                }
-                            }
-                            Block::Bullet(_) | Block::Numbered(_) => {
-                                // Return in an empty list item ends the list; otherwise continues it.
-                                if a == b && line_range.is_empty() {
+                            Block::Code | Block::Bullet(_) | Block::Numbered(_) | Block::Quote => {
+                                let next_is_code = self.blocks.get(line_idx + 1) == Some(&Block::Code);
+                                if empty && !continues_on_empty_line(blk, next_is_code) {
                                     self.set_block(Block::Paragraph);
                                 } else {
                                     self.insert_newline(blk, false);
                                 }
                             }
-                            Block::Quote => {
-                                if a == b && line_range.is_empty() {
-                                    self.set_block(Block::Paragraph);
-                                } else {
-                                    self.insert_newline(Block::Quote, false);
-                                }
-                            }
-                            Block::Heading(_) => {
-                                if a == b && line_range.is_empty() {
-                                    self.set_block(Block::Paragraph);
-                                } else {
-                                    self.insert_newline(Block::Paragraph, false);
-                                }
-                            }
-                            Block::Rule => {
-                                self.insert_newline(Block::Paragraph, false);
-                            }
-                            Block::Paragraph if self.return_breaks_line => {
-                                self.insert_newline(Block::Paragraph, false);
-                            }
-                            Block::Paragraph => {
-                                out.submit = true;
-                            }
+                            // A heading's Return starts a paragraph whether or not it is empty;
+                            // an empty one leaves the heading.
+                            Block::Heading(_) if empty => self.set_block(Block::Paragraph),
+                            Block::Heading(_) => self.insert_newline(Block::Paragraph, false),
+                            Block::Rule => self.insert_newline(Block::Paragraph, false),
+                            Block::Paragraph if self.return_breaks_line => self.insert_newline(Block::Paragraph, false),
+                            Block::Paragraph => out.submit = true,
                         }
                     }
                 }
@@ -426,7 +406,11 @@ impl TextEdit {
         let n = self.text.len();
         self.typing = Typing::Inherited;
         self.apply_text_and_attr_replace((n, n), "\n", &[], Some(Block::Paragraph), false);
-        self.record_change(before, EditKind::Other);
+        self.record_change_with_shifts(
+            before,
+            EditKind::Other,
+            &[crate::display_map::TransformShift { at: n, del: 0, ins: 1 }],
+        );
     }
 
     /// Where Left (Right when `right`) moves the caret, by a character or a `word`, when the
@@ -626,13 +610,19 @@ impl TextEdit {
             }
             self.typing = Typing::Inherited;
             self.normalize_marks();
-            self.record_change(before, EditKind::Other);
+            self.record_change_with_shifts(
+                before,
+                EditKind::Other,
+                &[crate::display_map::TransformShift { at: a, del: b - a, ins: clean.len() }],
+            );
             return EditOutcome::default();
         }
 
+        let mut shifts = Vec::with_capacity(3);
         // First delete `a..b` if non-empty.
         if a < b {
             self.apply_text_and_attr_replace((a, b), "", &[], None, false);
+            shifts.push(crate::display_map::TransformShift { at: a, del: b - a, ins: 0 });
         }
         let ins_at = a;
         let line_idx = self.line_of_byte(ins_at);
@@ -641,6 +631,10 @@ impl TextEdit {
         let orig_block = self.blocks.get(line_idx).copied().unwrap_or(Block::Paragraph);
 
         self.apply_text_and_attr_replace((ins_at, ins_at), &frag.text, &[], None, false);
+        crate::display_map::push_transform_shift(
+            &mut shifts,
+            crate::display_map::TransformShift { at: ins_at, del: 0, ins: frag.text.len() },
+        );
 
         // Apply `frag.blocks` and `frag.soft_breaks`.
         let frag_lines = frag.blocks.len();
@@ -648,11 +642,19 @@ impl TextEdit {
             if frag.blocks[0] == Block::Rule && !line_was_empty {
                 if ins_at == line_range.start {
                     self.apply_text_and_attr_replace((ins_at, ins_at), "\n", &[], Some(orig_block), false);
+                    crate::display_map::push_transform_shift(
+                        &mut shifts,
+                        crate::display_map::TransformShift { at: ins_at, del: 0, ins: 1 },
+                    );
                     if let Some(slot) = self.blocks.get_mut(line_idx) {
                         *slot = Block::Rule;
                     }
                 } else {
                     self.apply_text_and_attr_replace((ins_at, ins_at), "\n\n", &[], Some(Block::Paragraph), false);
+                    crate::display_map::push_transform_shift(
+                        &mut shifts,
+                        crate::display_map::TransformShift { at: ins_at, del: 0, ins: 2 },
+                    );
                     if let Some(slot) = self.blocks.get_mut(line_idx + 1) {
                         *slot = Block::Rule;
                     }
@@ -694,9 +696,18 @@ impl TextEdit {
         }
         self.typing = Typing::Inherited;
         self.sync_invariants();
-        self.record_change(before, EditKind::Other);
+        self.record_change_with_shifts(before, EditKind::Other, &shifts);
         EditOutcome::default()
     }
+}
+
+/// Whether Return on a block's empty line continues the block rather than ending it.
+///
+/// A list item, quote and code line all end their block there (the empty line becomes a
+/// paragraph, so Return twice ends a list). A code run alone keeps going, and only while its next
+/// line is code too, so the blank line that ends a code block leaves it.
+fn continues_on_empty_line(block: Block, next_is_code: bool) -> bool {
+    matches!(block, Block::Code) && next_is_code
 }
 
 #[cfg(test)]

@@ -46,9 +46,36 @@ fn pad_size(font: TextStyle, pad: f32) -> f32 {
     size
 }
 
-impl Renderer {
+/// What a justified paragraph keeps whole: each inline code span with its padding, and each
+/// link's label.
+pub(in crate::markdown) fn atoms(inl: &Inline) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<(usize, usize)> = inl.spans.iter().filter(|s| matches!(s.2, Style::Code | Style::CodePad | Style::Link)).map(|s| (s.0, s.1)).collect();
+    ranges.sort_unstable();
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.end => last.end = last.end.max(b),
+            _ => out.push(a..b),
+        }
+    }
+    out
+}
+
+impl Renderer<'_> {
+    /// `e`, the document's last paragraph, showing only its first `lines` lines
+    /// ([`Markdown::reveal_lines`]).
+    pub(in crate::markdown) fn revealing(&self, e: El, lines: f32) -> El {
+        let line = self.s.body.line_px();
+        let fade = if lines.fract() > 0.0 { line * 0.75 } else { 0.0 };
+        col().w_full().max_h(lines * line).clip_fade(0.0, 0.0, 0.0, fade).child(e)
+    }
+
+    #[cfg(test)]
     pub(in crate::markdown) fn spans(&self, inl: &Inline, font: TextStyle) -> Vec<Span> {
-        let inl = &*self.with_code_links(inl);
+        self.spans_resolved(&self.resolve_links(inl), font)
+    }
+
+    pub(in crate::markdown) fn spans_resolved(&self, inl: &Inline, font: TextStyle) -> Vec<Span> {
         let s = &self.s;
         let base = font.size;
         let code_ranges = self.code_link_ranges(inl);
@@ -225,9 +252,9 @@ impl Renderer {
         if self.selectable { e.selectable(true).selection_color(self.s.selection) } else { e }
     }
 
-    /// `e`, the text of `inl`, with its strikethroughs, highlights, links and selectable, copying
-    /// without inline code's padding.
-    pub(in crate::markdown) fn select_inline(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>) -> El {
+    /// `e`, the text of `inl` (already resolved via [`Self::resolve_links`]), with its
+    /// strikethroughs, highlights, links and selectable, copying without inline code's padding.
+    pub(in crate::markdown) fn select_inline_resolved(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>) -> El {
         for &(a, b, st) in &inl.spans {
             if matches!(st, Style::Strike) {
                 e = e.strike(a, b, None);
@@ -235,9 +262,9 @@ impl Renderer {
         }
         let marks = self.marks_for(&inl.text, map);
         e = e.text_highlights(self.text_highlights(&marks)).strikes(self.strikes_for(&inl.text, map).into_iter().map(|r| (r.start, r.end, None)));
-        let e = self.wire_link(self.link_icons(e, inl), inl);
+        let e = self.wire_link_resolved(self.link_icons(e, inl), inl);
         let links: Vec<Range<usize>> = if self.on_link.is_some() || self.on_link_secondary.is_some() || self.on_link_hover.is_some() {
-            self.with_code_links(inl).links.iter().map(|(a, b, _)| *a..*b).collect()
+            inl.links.iter().map(|(a, b, _)| *a..*b).collect()
         } else {
             Vec::new()
         };
@@ -282,11 +309,20 @@ impl Renderer {
         }
     }
 
-    pub(in crate::markdown) fn para(&self, inl: &Inline, map: Option<&SpanMap>, style: TextStyle, color: Color) -> El {
+    pub(in crate::markdown) fn para(&self, inl: &Inline, map: Option<&SpanMap>, style: TextStyle, color: Color, justify: bool) -> El {
         let style = self.flow_font(style);
+        let resolved = self.resolve_links(inl);
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
-        let mut e = rich(inl.text.clone(), self.spans(inl, style)).font(style).color(color).exact_lines();
+        // Greedy wrapping matches browser prose layout and guarantees a streamed reply never
+        // re-breaks lines or changes height on the frame streaming ends.
+        let mut e = rich(inl.text.clone(), self.spans_resolved(&resolved, style)).font(style).color(color).exact_lines();
+        let code = inl.spans.iter().any(|s| matches!(s.2, Style::Code));
+        e = if justify && inl.text.contains(' ') && !(code && self.flow.get().quoted) {
+            e.justify_total_fit().no_wrap_ranges(atoms(&resolved))
+        } else {
+            e.wrap_greedy()
+        };
         if self.wrap_anywhere {
             e = e.wrap_anywhere();
         }
@@ -299,7 +335,7 @@ impl Renderer {
             Some((cols, lead, before)) => e.copy_prefix(format!("{}{}", " ".repeat(cols), lead.marker())).copy_breaks(before, 1),
             None => e.copy_breaks(2, 2),
         };
-        self.select_inline(e, inl, map)
+        self.select_inline_resolved(e, &resolved, map)
     }
 }
 

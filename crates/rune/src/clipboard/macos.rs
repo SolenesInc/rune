@@ -20,13 +20,13 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSData, NSDictionary, NSNumber, NSRange, NSString, NSURL, NSUTF8StringEncoding,
 };
 use zeroize::Zeroizing;
-use super::html::MAX_RICH_BYTES;
+use super::html::{MAX_RICH_BYTES, declare_utf8};
 use super::offer::{
     ClipboardOffer, MAX_FORMAT_BYTES, MIME_HTML, MIME_PNG, MIME_RTF, MIME_TEXT_PLAIN,
     MIME_TEXT_UTF8, MIME_URI_LIST, normalize_offered_types, parse_uri_list_paths,
     uri_list_from_paths,
 };
-use super::{ClipboardContent, ClipboardImage, MAX_IMAGE_BYTES};
+use super::{ClipboardContent, ClipboardImage, MAX_IMAGE_BYTES, ReadForms};
 
 /// Refuse to hand AppKit's RTF parser multi-megabyte blobs (e.g. embedded images).
 const MAX_RTF_CONVERT_BYTES: usize = 1024 * 1024;
@@ -153,8 +153,7 @@ pub(super) fn write_offer(pb: &NSPasteboard, offer: &ClipboardOffer) -> Result<(
 /// Lists all pasteboard types currently offered on `pb`, mapping standard AppKit UTIs to
 /// canonical MIME names and passing custom type identifiers through unchanged.
 pub(super) fn available_formats(pb: &NSPasteboard) -> Vec<String> {
-    // SAFETY: `pb` is a live `NSPasteboard` and `autoreleasepool` bounds autoreleased objects.
-    autoreleasepool(|_| unsafe {
+    autoreleasepool(|_| {
         let Some(types) = pb.types() else { return Vec::new() };
         let mut raw = Vec::new();
         for ty in types.iter() {
@@ -218,14 +217,17 @@ pub(super) fn read(pb: &NSPasteboard, all: bool) -> Option<ClipboardContent> {
             .map(|d| Zeroizing::new(d.to_vec()));
         let image = if all { read_image(pb) } else { None };
         let files = if all { read_files(pb) } else { Vec::new() };
-        if text.is_none() && html.is_none() && rtf.is_none() && image.is_none() && files.is_empty() { return None; }
         let html = html.or_else(|| rtf.as_deref().and_then(|rtf| rtf_to_html(rtf)));
-        let mut content = ClipboardContent::from(text.unwrap_or_default()).with_files(files);
-        if let Some(html) = html { content = content.with_html(html); }
-        if let Some(rtf) = rtf { content = content.with_rtf(String::from_utf8_lossy(&rtf)); }
-        if let Some(image) = image { content = content.with_image(image); }
-        if all { content = content.with_offered_types(available_formats(pb)); }
-        Some(content)
+        let has_forms = text.is_some() || html.is_some() || rtf.is_some() || image.is_some() || !files.is_empty();
+        ClipboardContent::from_read_forms(ReadForms {
+            text,
+            html,
+            rtf: rtf.map(|rtf| String::from_utf8_lossy(&rtf).into_owned()),
+            image,
+            files,
+            offered_types: if all && has_forms { available_formats(pb) } else { Vec::new() },
+            ..ReadForms::default()
+        })
     })
 }
 
@@ -336,13 +338,6 @@ pub(super) fn rtf_to_html(rtf: &[u8]) -> Option<String> {
         if data.len() > MAX_RICH_BYTES { return None; }
         String::from_utf8(data.to_vec()).ok()
     })
-}
-
-/// Browsers read pasteboard HTML without a charset as Latin-1; say it's UTF-8.
-fn declare_utf8(html: &str) -> std::borrow::Cow<'_, str> {
-    let head = &html.as_bytes()[..html.len().min(1024)];
-    if head.windows(7).any(|w| w.eq_ignore_ascii_case(b"charset")) { return html.into(); }
-    format!("<meta charset=\"utf-8\">{html}").into()
 }
 
 #[cfg(test)]

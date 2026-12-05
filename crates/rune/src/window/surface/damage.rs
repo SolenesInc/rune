@@ -187,7 +187,7 @@ impl Damage {
         let glyph_refill = atlas.pending_fills && atlas.rasterized == prev_rasterized;
         let (now, why) = match (
             in_place && !whole_frames,
-            clear[3] == 1.0,
+            crate::render::supports_clear(clear),
             prev_shape.is_some_and(|s| s.size == size && s.clear == clear && s.swap == swap),
             prev_shape.is_some_and(|s| s.atlas_resets == atlas.resets),
             !glyph_refill,
@@ -556,11 +556,7 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
 fn step_layer_stack(inst: &Instance, h: u64, base_depth: &mut i32, stack: &mut Vec<u64>) {
     match inst.kind() {
         Some(Kind::Layer) => stack.push(h),
-        Some(Kind::LayerEnd) => {
-            if stack.pop().is_none() {
-                *base_depth -= 1;
-            }
-        }
+        Some(Kind::LayerEnd) => *base_depth -= i32::from(stack.pop().is_none()),
         _ => {}
     }
 }

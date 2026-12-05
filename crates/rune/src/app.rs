@@ -57,7 +57,6 @@ pub(crate) use web_island::IslandControl;
 pub(crate) use config::{ambient_period_from_fps, normalize_wheel_line, RuntimeConfig};
 #[cfg(any(debug_assertions, test))]
 pub(crate) use dev_state::DevState;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use hooks::TurnScope;
 pub(crate) use quit_request::QuitRequestHook;
 pub(crate) use requests::{window_request_order, Activation, Shared, SharedCore, WindowRequest, WindowRequests};
@@ -108,9 +107,9 @@ pub struct App<S: 'static> {
     pub(crate) on_quit_request: Option<QuitRequestHook<S>>,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx)>,
     pub(crate) on_quit: Option<fn(&mut S, &mut Tx)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) turn_scope: Option<TurnScope<S>>,
     pub(crate) on_rest: Option<fn(&mut S, &mut Tx) -> bool>,
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub(crate) on_memory_warning: Option<fn(&mut S, &mut Tx) -> bool>,
     pub(crate) on_reopen: Option<fn(&mut S, bool, &mut Tx) -> bool>,
     pub(crate) on_power: Option<crate::power::OnPower<S>>,
     pub(crate) on_open_url: Option<crate::open_url::incoming::OnOpenUrl<S>>,
@@ -236,9 +235,8 @@ impl<S: 'static> App<S> {
             on_quit_request: None,
             on_close: None,
             on_quit: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            turn_scope: None,
             on_rest: None,
+            on_memory_warning: None,
             on_reopen: None,
             on_power: None,
             on_open_url: None,
@@ -328,6 +326,8 @@ impl<S: 'static> App<S> {
                 wheel_glide: self.runtime.wheel_glide,
                 wheel_curve: self.runtime.wheel_curve,
                 wheel_line: self.runtime.wheel_line,
+                trackpad_momentum: self.runtime.trackpad_momentum,
+                in_window_popup_menus: self.runtime.in_window_popup_menus,
             };
             let (mut overlay, handle) = crate::overlay::OverlayHost::new(configured, state, &self.spec, defaults);
             overlay.set_prewarm_effects(self.prewarm_effects);
@@ -386,6 +386,32 @@ impl<S: 'static> App<S> {
             window.clone(),
         ));
         window
+    }
+
+    /// Sets how long Rune's shared native clipboard worker (and on Linux, its Wayland
+    /// data-control or X11 selection thread and connection) stays alive after its last request
+    /// while Rune owns no selection and holds no pending secret clear.
+    ///
+    /// `None` (the default) keeps the clipboard worker alive for the life of the process once
+    /// started. `Some(duration)` closes the idle backend connection and exits the clipboard
+    /// threads `duration` after the last request or after an owned selection is lost
+    /// (`cancelled` on Wayland, `SelectionClear` on X11); the next copy or paste restarts them
+    /// on demand.
+    ///
+    /// Applies process-wide from here on, including to an idle clipboard worker already
+    /// running. Ignored on the web.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("Launcher", (640.0, 480.0), || (), |_, _| el()))
+    ///     .clipboard_keep_alive(Some(Duration::from_secs(10)))
+    ///     .run();
+    /// ```
+    pub fn clipboard_keep_alive(self, keep_alive: Option<std::time::Duration>) -> Self {
+        crate::clipboard::set_keep_alive(keep_alive);
+        self
     }
 
     /// A handle for other threads; requests made before `run` apply once it starts.

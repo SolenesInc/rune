@@ -19,14 +19,19 @@ fn headless_runtimes_keep_async_system_fallbacks_disabled_and_deterministic() {
     assert!(!headless.text.async_fallbacks_enabled(), "App::headless_runtime must stay synchronous");
 }
 
-/// Forgets the files fontconfig matched for each script first: an earlier test that lays out CJK
-/// fills that process-wide cache, and then no fallback worker runs and this test's wake never comes.
 #[test]
 fn fork_live_runtime_async_system_fallbacks_wake_relayout_and_preserve_waker_on_replace() {
-    rune_text::fonts::system_fonts::forget_script_matches_for_test();
+    // Use a unique uncached family name rather than Han/CJK so process-wide Linux fontconfig
+    // script caches warmed by earlier tests in the same binary cannot turn Frame 0 into a
+    // synchronous cache hit and skip background worker dispatch.
     let mut rt = Runtime::new(
         (),
-        |_: &(), _| col().child(text("han \u{6F22}")),
+        |_: &(), _| {
+            col().child(text("probe").font(crate::tok::TextStyle {
+                family: crate::tok::Family::Named("RuneUncachedAsyncWakerReplaceProbe"),
+                ..crate::tok::TextStyle::new(14.0, 400.0)
+            }))
+        },
         (320.0, 120.0),
         Env::new(true, 1.0),
     );
@@ -45,7 +50,7 @@ fn fork_live_runtime_async_system_fallbacks_wake_relayout_and_preserve_waker_on_
     }));
     assert!(rt.text.async_fallbacks_enabled());
 
-    // Frame 0: dispatches uncached CJK off-thread without blocking.
+    // Frame 0: dispatches the uncached installed-family lookup off-thread without blocking.
     rt.frame(0.0);
     assert_eq!(old_wakes.load(Ordering::SeqCst), 0, "replaced waker must not fire");
 

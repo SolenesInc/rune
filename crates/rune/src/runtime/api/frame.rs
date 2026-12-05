@@ -9,45 +9,43 @@ impl<S: 'static> Runtime<S> {
     /// instances.
     #[inline(always)]
     pub fn frame(&mut self, dt: f64) -> bool {
-        let (core, mut app) = self.split_mut();
-        core.frame(&mut app, dt)
+        let out = self.with_scoped_driver(|core, app| core.frame(app, dt));
+        self.drain_headless_shared_windows();
+        out
     }
 
     #[inline(always)]
     pub(crate) fn frame_split(&mut self, catch_up: f64, dt: f64) -> bool {
-        let (core, mut app) = self.split_mut();
-        core.frame_split(&mut app, catch_up, dt)
+        let out = self.with_scoped_driver(|core, app| core.frame_split(app, catch_up, dt));
+        self.drain_headless_shared_windows();
+        out
     }
 
     #[inline(always)]
     pub(crate) fn hidden_timer_frame(&mut self) {
-        let (core, mut app) = self.split_mut();
-        core.hidden_timer_frame(&mut app);
+        self.with_scoped_driver(|core, app| core.hidden_timer_frame(app));
     }
 
     #[inline(always)]
     pub(crate) fn build_for_show(&mut self) -> bool {
-        let (core, mut app) = self.split_mut();
-        core.build_for_show(&mut app)
+        self.with_scoped_driver(|core, app| core.build_for_show(app))
     }
 
     #[inline(always)]
     pub(crate) fn hidden_wake(&mut self) -> bool {
-        let (core, mut app) = self.split_mut();
-        core.hidden_wake(&mut app)
+        self.with_scoped_driver(|core, app| core.hidden_wake(app))
     }
 
     #[inline(always)]
     pub(crate) fn covered_wake(&mut self) -> bool {
-        let (core, mut app) = self.split_mut();
-        core.covered_wake(&mut app)
+        self.with_scoped_driver(|core, app| core.covered_wake(app))
     }
 
     /// Queue a native focus transition. Repeated notifications do not repeat the callback.
     #[inline(always)]
     pub fn window_focus(&mut self, focused: bool) {
-        let (core, mut app) = self.split_mut();
-        core.window_focus(&mut app, focused);
+        self.with_scoped_driver(|core, app| core.window_focus(app, focused));
+        self.drain_headless_shared_windows();
     }
 
     #[inline(always)]
@@ -81,7 +79,12 @@ impl<S: 'static> Runtime<S> {
 
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     #[inline(always)]
-    pub fn invalidate(&mut self) { self.core_mut().invalidate(); }
+    pub fn invalidate(&mut self) {
+        self.core_mut().invalidate();
+        if let Some(shared) = self.hooks.shared_windows.as_deref_mut() {
+            shared.note_mutated();
+        }
+    }
 
     /// Lands every track before the next frame: growth, reveals and follow-the-end.
     #[inline(always)]
@@ -180,14 +183,12 @@ impl<S: 'static> Runtime<S> {
     /// The root's natural height at the current width, in window points.
     #[inline(always)]
     pub fn content_height(&mut self) -> f32 {
-        let (core, app) = self.split_mut();
-        core.content_height(&app)
+        self.with_scoped_driver(|core, app| core.content_height(app))
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn measure_content(&mut self) -> (f32, f32) {
-        let (core, app) = self.split_mut();
-        core.measure_content(&app)
+        self.with_scoped_driver(|core, app| core.measure_content(app))
     }
 
     #[inline(always)]

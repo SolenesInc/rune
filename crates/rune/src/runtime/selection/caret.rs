@@ -62,6 +62,12 @@ pub(crate) struct TextInputState {
     pub(in crate::runtime) caret_follow_check: Option<CaretFollowCheck>,
     /// The composition `App::on_ime` currently has open.
     app_ime_comp: app_ime::AppComposition,
+    /// Node path of the `El::ime_cursor` that opened `app_ime_comp` through a targeted keyboard
+    /// session, if any, so a closed session drops only its own abandoned composition.
+    pub(in crate::runtime) app_ime_owner: Option<String>,
+    /// Monotonic counter bumped whenever Rune itself finishes an open composition
+    /// (`reset_ime == true`), invalidating any in-flight platform input session for that target.
+    pub(in crate::runtime) composition_gen: u64,
     /// The `El::ime_cursor` that has the input method asks for Option as Alt (`El::ime_option_as_alt` / `El::ime_option_as_alt_mode`).
     pub(crate) ime_option_as_alt: crate::OptionAsAlt,
     /// Content purpose hint advertised by the active `El::ime_cursor` (`El::ime_purpose`).
@@ -84,11 +90,17 @@ pub(crate) struct TextInputState {
     pub(crate) format_list_requests: Vec<u64>,
     /// `Tx::read_clipboard_format` requests for the shell to start, by (id, mime).
     pub(crate) format_read_requests: Vec<(u64, String)>,
+    /// `Tx::read_primary_selection` requests for the shell to start, by id.
+    pub(crate) primary_read_requests: Vec<u64>,
+    /// `Tx::read_primary_selection_format` requests for the shell to start, by (id, mime).
+    pub(crate) primary_format_read_requests: Vec<(u64, String)>,
     /// Their callbacks, until the clipboard answers.
     pub(in crate::runtime) clipboard_reads: Vec<(u64, crate::el::ReadFn)>,
+    /// Pending `Tx::read_primary_selection` callbacks.
+    pub(in crate::runtime) primary_reads: Vec<(u64, crate::el::PrimaryReadFn)>,
     /// Pending `Tx::clipboard_formats` callbacks.
     pub(in crate::runtime) clipboard_formats_reads: Vec<(u64, crate::el::FormatsFn)>,
-    /// Pending `Tx::read_clipboard_format` callbacks.
+    /// Pending `Tx::read_clipboard_format` and `Tx::read_primary_selection_format` callbacks.
     pub(in crate::runtime) clipboard_format_reads: Vec<(u64, crate::el::FormatReadFn)>,
     /// Pending `Tx::copy_image_then` callbacks, until the clipboard worker or browser settles.
     pub(in crate::runtime) copy_image_callbacks: Vec<(u64, crate::el::CopyImageFn)>,
@@ -122,6 +134,8 @@ impl TextInputState {
             caret_follow: false,
             caret_follow_check: None,
             app_ime_comp: Default::default(),
+            app_ime_owner: None,
+            composition_gen: 0,
             ime_option_as_alt: crate::OptionAsAlt::None,
             ime_purpose: crate::ImePurpose::Normal,
             ime_reset: false,
@@ -133,7 +147,10 @@ impl TextInputState {
             read_requests: Vec::new(),
             format_list_requests: Vec::new(),
             format_read_requests: Vec::new(),
+            primary_read_requests: Vec::new(),
+            primary_format_read_requests: Vec::new(),
             clipboard_reads: Vec::new(),
+            primary_reads: Vec::new(),
             clipboard_formats_reads: Vec::new(),
             clipboard_format_reads: Vec::new(),
             copy_image_callbacks: Vec::new(),
@@ -147,6 +164,18 @@ impl TextInputState {
     #[inline]
     pub(in crate::runtime) fn app_ime_composing(&self) -> bool {
         self.app_ime_comp.composing()
+    }
+
+    #[inline]
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub(crate) fn app_preedit(&self) -> Option<&str> {
+        self.app_ime_comp.preedit()
+    }
+
+    #[inline]
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub(crate) fn caret_rect(&self) -> Option<[f32; 4]> {
+        self.caret.as_ref().map(|(_, r)| *r)
     }
 
     #[inline]
@@ -195,6 +224,12 @@ impl TextInputState {
     pub(in crate::runtime) fn take_clipboard_read(&mut self, id: u64) -> Option<crate::el::ReadFn> {
         let i = self.clipboard_reads.iter().position(|(read, _)| *read == id)?;
         Some(self.clipboard_reads.remove(i).1)
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn take_primary_read(&mut self, id: u64) -> Option<crate::el::PrimaryReadFn> {
+        let i = self.primary_reads.iter().position(|(read, _)| *read == id)?;
+        Some(self.primary_reads.remove(i).1)
     }
 
     #[inline]

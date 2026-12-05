@@ -101,6 +101,12 @@ pub fn raw_device(device: &wgpu::Device) -> Option<&ProtocolObject<dyn MTLDevice
     device.as_custom::<MetalDevice>().map(|d| &*d.shared.device)
 }
 
+/// Stable per-device identity for this backend's `MetalDevice` (address of its shared state
+/// `Arc<Shared>`), distinct per live device even when two devices wrap the same system `MTLDevice`.
+pub fn device_identity(device: &wgpu::Device) -> Option<usize> {
+    device.as_custom::<MetalDevice>().map(|d| std::sync::Arc::as_ptr(&d.shared) as usize)
+}
+
 /// Before the passes `encoder` records next, the GPU waits until `event` reaches `value`
 /// (`encodeWaitForEvent`): for work another queue, device or API signals. A wait Metal gives up on
 /// fails the command buffer, which loses the device, so wait only for a signal that will come.
@@ -301,7 +307,8 @@ fn limits(device: &ProtocolObject<dyn MTLDevice>) -> wgpu::Limits {
     let storage = buffer & !(u64::from(wgpu::wgt::STORAGE_BINDING_SIZE_ALIGNMENT) - 1);
     let threads = device.maxThreadsPerThreadgroup();
     wgpu::Limits {
-        max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_immediate_size: MAX_IMMEDIATE_SIZE,
+        max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_array_layers: 2048,
+        max_immediate_size: MAX_IMMEDIATE_SIZE,
         max_buffer_size: buffer, max_storage_buffer_binding_size: storage, max_uniform_buffer_binding_size: buffer,
         max_compute_workgroup_storage_size: device.maxThreadgroupMemoryLength() as u32,
         max_compute_invocations_per_workgroup: threads.width as u32,

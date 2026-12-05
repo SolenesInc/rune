@@ -12,8 +12,16 @@ use crate::*;
 
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 mod android;
+#[cfg(any(target_vendor = "apple", test))]
+mod apple_names;
+#[cfg(test)]
+mod apple_names_tests;
 mod async_load;
 mod blobs;
+#[cfg(any(target_vendor = "apple", test))]
+mod chinese;
+#[cfg(test)]
+mod chinese_tests;
 mod color_table;
 #[cfg(target_vendor = "apple")]
 mod core_text;
@@ -26,8 +34,11 @@ mod fork;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
 mod installed;
+mod loaded_files;
 mod switch;
 mod warm;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+mod windows_fast_path;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker;
 #[cfg(target_os = "android")]
@@ -83,14 +94,15 @@ pub fn prewarm_system_fonts() {
 
 // Common-script symbols can inherit the script of adjacent letters. Put these families at
 // the end of the requested family list, rather than registering only a Zyyy fallback.
-// On macOS the system font comes first: its keyboard symbols (⌘⇧⏎⌫⎋⌥⌃) sit on the baseline at
-// cap height and follow the requested weight through its `wght` axis. Apple Symbols draws
-// them light, small and (⇧) below the baseline next to app fonts' capitals.
+// On Apple platforms the system font comes first (`.SF NS` on macOS, `.SF UI` on iOS): its
+// keyboard symbols (⌘⇧⏎⌫⎋⌥⌃) sit on the baseline at cap height and follow the requested weight
+// through its `wght` axis. Apple Symbols draws them light, small and (⇧) below the baseline next
+// to app fonts' capitals.
 // Apple Color Emoji loads separately on demand and sits last, so symbols with a text form keep it.
 #[cfg(target_vendor = "apple")]
-const SLOT_FALLBACK_FAMILIES: &[&str] = &["System Font", ".SF NS"];
+const SLOT_FALLBACK_FAMILIES: &[&str] = &["System Font", ".SF NS", ".SF UI"];
 #[cfg(target_vendor = "apple")]
-pub(crate) const SYMBOL_FAMILIES: &[&str] = &["System Font", ".SF NS", "Apple Symbols", ".SF NS Symbols", "Menlo"];
+pub(crate) const SYMBOL_FAMILIES: &[&str] = &["System Font", ".SF NS", ".SF UI", "Apple Symbols", ".SF NS Symbols", "Menlo"];
 #[cfg(target_vendor = "apple")]
 const EMOJI_FAMILIES: &[&str] = &["Apple Color Emoji"];
 // Windows loads its symbol fonts as its own fallback names them (`direct_write::fallback_files`),
@@ -133,9 +145,10 @@ pub(crate) const LINUX_SYMBOL_FONT_FILES: &[&str] = &[
 ];
 
 // `Family::SystemMono`: the platform's monospaced UI families, most preferred first.
-// SF Mono's family name is `.SF NS Mono`, as SF's is `.SF NS`.
+// SF Mono's family name is `.SF NS Mono` on macOS and `.SF UI Mono` on iOS, as SF's is
+// `.SF NS` and `.SF UI`.
 #[cfg(target_vendor = "apple")]
-const SYSTEM_MONO_FAMILIES: &[&str] = &[".SF NS Mono", "Menlo"];
+const SYSTEM_MONO_FAMILIES: &[&str] = &[".SF NS Mono", ".SF UI Mono", "Menlo"];
 #[cfg(windows)]
 const SYSTEM_MONO_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas", "Courier New"];
 // After Android's own `monospace` family (`android::monospace_files`).
@@ -326,6 +339,7 @@ fn register_system_cjk(
     register_system_cjk_ids(collection, aliases, added, families, all);
 }
 
+#[cfg(test)]
 pub(super) fn register_system_cjk_ids(
     collection: &mut Collection,
     aliases: &super::aliases::FamilyAliases,
@@ -368,6 +382,9 @@ pub(crate) struct Fallbacks {
     /// Segoe UI Symbol is loaded, for symbols with a text form (Windows).
     #[cfg_attr(not(windows), allow(dead_code))]
     text_symbols: bool,
+    /// Direct-path Windows CJK (`msyh.ttc`) and UI symbol (`segoeui.ttf`) fast-path state.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    windows_fast: windows_fast_path::WindowsFastPathState,
     /// Cached colour-table check (`COLR`, `CBDT` or `sbix`) per registered `FamilyId`.
     color_families: HashMap<FamilyId, bool>,
     /// Off-thread fallback loading state (live windows only; disabled in headless/test runs).
@@ -531,7 +548,7 @@ impl TextSystem {
             }
         }
         if next != self.fallbacks.cjk_families {
-            super::language::register(collection, &next);
+            self.register_cjk_fallbacks(&next);
             self.fallbacks.cjk_families = next;
         }
     }
@@ -610,7 +627,7 @@ impl TextSystem {
     pub(crate) fn load_symbol_fonts(&mut self) {
         let text = "\u{2318}\u{2713}\u{FE0F}\u{1F600}";
         let routes = fallback::routes(text);
-        self.load_fallbacks(text, rune_core::tok::TextStyle::new(14.0, 400.0), &crate::layout::span_map::SpanMap::empty(), &[], &routes, None);
+        self.load_fallbacks(text, rune_core::tok::TextStyle::new(14.0, 400.0), &[], &crate::layout::span_map::SpanMap::empty(), &[], &routes, None);
     }
 }
 
@@ -673,8 +690,7 @@ pub(crate) fn named_list(list: &str) -> Vec<FontFamilyName<'_>> {
     }
 }
 
-/// The families each system font file added to the collection, so a file is loaded once.
-pub(crate) type LoadedFiles = HashMap<std::path::PathBuf, Vec<FamilyId>>;
+pub(crate) use loaded_files::LoadedFiles;
 
 pub(crate) fn register_blob(
     collection: &mut Collection,
@@ -689,14 +705,6 @@ pub(crate) fn register_blob(
     added
 }
 
-fn push_unique_families(families: &mut Vec<FamilyId>, ids: &[FamilyId]) {
-    for id in ids {
-        if !families.contains(id) {
-            families.push(*id);
-        }
-    }
-}
-
 /// The families of `paths`, in order, loading each file the first time via the shared memory-mapped
 /// blob cache. Nothing while system fonts are off (`set_system_fonts`).
 fn load_files(
@@ -705,20 +713,7 @@ fn load_files(
     loaded: &mut LoadedFiles,
     paths: impl IntoIterator<Item = std::path::PathBuf>,
 ) -> Vec<FamilyId> {
-    let mut families: Vec<FamilyId> = Vec::new();
-    if !system_fonts_enabled() {
-        return families;
-    }
-    for path in paths {
-        let ids = loaded.entry(path).or_insert_with_key(|path| {
-            let Some(blob) = blobs::load_blob(path) else {
-                return Vec::new();
-            };
-            register_blob(collection, aliases, blob)
-        });
-        push_unique_families(&mut families, ids);
-    }
-    families
+    loaded.load_files(collection, aliases, paths)
 }
 
 /// Like [`load_files`], registering already-mapped `(PathBuf, Blob<u8>)` entries with zero file I/O.
@@ -728,37 +723,61 @@ pub(super) fn load_preloaded(
     loaded: &mut LoadedFiles,
     entries: impl IntoIterator<Item = (std::path::PathBuf, parley::fontique::Blob<u8>)>,
 ) -> Vec<FamilyId> {
-    let mut families: Vec<FamilyId> = Vec::new();
-    if !system_fonts_enabled() {
-        return families;
-    }
-    for (path, blob) in entries {
-        let ids = loaded.entry(path).or_insert_with(|| register_blob(collection, aliases, blob));
-        push_unique_families(&mut families, ids);
-    }
-    families
+    loaded.load_preloaded(collection, aliases, entries)
 }
 
-/// Appends the system fonts for `fonts.script` as that script's fallbacks.
-/// The font is the one the platform falls back to for `sample` in `locale`, its family whole.
-fn register_script_fallbacks(
-    collection: &mut Collection,
-    aliases: &mut super::aliases::FamilyAliases,
-    loaded: &mut LoadedFiles,
-    fonts: &fallback::ScriptFonts,
-    sample: char,
-    locale: Option<&str>,
-) {
-    // The whole family, so a medium label takes its Semibold and a heading its Bold.
-    let files = platform::fallback_family_files(&[sample], locale);
-    let added = load_files(collection, aliases, loaded, files.into_iter().take(16));
-    if !added.is_empty() {
+fn append_unique_fallbacks(collection: &mut Collection, key: FallbackKey, ids: &[FamilyId]) {
+    let existing: Vec<FamilyId> = collection.fallback_families(key).collect();
+    let fresh: Vec<FamilyId> = ids.iter().copied().filter(|id| !existing.contains(id)).collect();
+    if !fresh.is_empty() {
+        collection.append_fallbacks(key, fresh.into_iter());
+    }
+}
+
+impl TextSystem {
+    /// Registers CJK fallback families on `font_cx.collection`, merging monotonically when the
+    /// collection is shared across windows so one window never clears another's CJK fallbacks.
+    pub(super) fn register_cjk_fallbacks(&mut self, ids: &[FamilyId]) {
+        if let Some(shared) = self.shared_fonts.as_ref() {
+            let mut global = shared.cjk_fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+            let before = global.len();
+            for &id in ids {
+                if !global.contains(&id) {
+                    global.push(id);
+                }
+            }
+            if global.len() > before {
+                super::language::register(&mut self.font_cx.collection, &global);
+            }
+        } else {
+            super::language::register(&mut self.font_cx.collection, ids);
+        }
+    }
+
+    /// Appends deduplicated fallback families for `script` (plus `Latn` for Arabic/Hebrew common
+    /// punctuation), serialized across windows sharing a collection.
+    pub(super) fn append_script_fallbacks(&mut self, script: &[u8; 4], added: &[FamilyId]) {
+        if added.is_empty() {
+            return;
+        }
+        let _guard = self
+            .shared_fonts
+            .as_ref()
+            .map(|shared| shared.script_fallbacks.lock().unwrap_or_else(|e| e.into_inner()));
         // The Arabic comma, semicolon and question mark (and Urdu's full stop) are Common
         // characters: after Latin text they join its run, which looks only at Latin fallbacks.
-        if matches!(fonts.script, b"Arab" | b"Hebr") {
-            collection.append_fallbacks(FallbackKey::new(Script::from_bytes(*b"Latn"), None), added.iter().copied());
+        if matches!(script, b"Arab" | b"Hebr") {
+            append_unique_fallbacks(
+                &mut self.font_cx.collection,
+                FallbackKey::new(Script::from_bytes(*b"Latn"), None),
+                added,
+            );
         }
-        collection.append_fallbacks(FallbackKey::new(Script::from_bytes(*fonts.script), None), added.into_iter());
+        append_unique_fallbacks(
+            &mut self.font_cx.collection,
+            FallbackKey::new(Script::from_bytes(*script), None),
+            added,
+        );
     }
 }
 

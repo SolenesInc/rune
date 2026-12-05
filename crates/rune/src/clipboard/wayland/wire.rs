@@ -28,8 +28,9 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
 };
 
+use super::super::native::SelectionOwnership;
 use super::super::offer::{
-    ClipboardOffer, MIME_PASSWORD_HINT, match_mime, normalize_offered_types,
+    ClipboardOffer, MIME_PASSWORD_HINT, SelectionKind, match_mime, normalize_offered_types,
 };
 use crate::platform::wayland::drain_queue;
 use crate::platform::wayland::pipe::ReadOutcome;
@@ -144,6 +145,11 @@ impl Offer {
     }
 }
 
+struct WakeOnDrop(Arc<StopSignal>);
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) { self.0.signal(); }
+}
+
 struct ActiveWriter {
     cancel: Arc<WriteCancel>,
     done: DoneFlag,
@@ -159,10 +165,112 @@ impl ActiveWriter {
     }
 }
 
+/// Tracks clipboard and primary-selection offers per seat, returning offers to destroy only
+/// once no seat references them in either slot.
+pub(super) struct OfferTable<O> {
+    seats: HashMap<u32, (Option<u32>, Option<u32>)>,
+    seat_order: Vec<u32>,
+    offers: HashMap<u32, (O, Vec<String>)>,
+}
+
+impl<O> OfferTable<O> {
+    pub(super) fn new() -> Self {
+        Self { seats: HashMap::new(), seat_order: Vec::new(), offers: HashMap::new() }
+    }
+
+    pub(super) fn add_seat(&mut self, seat_id: u32) {
+        if self.seats.contains_key(&seat_id) {
+            return;
+        }
+        self.seats.insert(seat_id, (None, None));
+        self.seat_order.push(seat_id);
+    }
+
+    fn referenced(&self, pid: u32) -> bool {
+        self.seats.values().any(|&(sel, pri)| sel == Some(pid) || pri == Some(pid))
+    }
+
+    pub(super) fn remove_seat(&mut self, seat_id: u32) -> Vec<O> {
+        self.seat_order.retain(|&id| id != seat_id);
+        let mut destroyed = Vec::new();
+        if let Some((sel, pri)) = self.seats.remove(&seat_id) {
+            for pid in [sel, pri].into_iter().flatten() {
+                if !self.referenced(pid)
+                    && let Some((offer, _)) = self.offers.remove(&pid)
+                {
+                    destroyed.push(offer);
+                }
+            }
+        }
+        destroyed
+    }
+
+    pub(super) fn register_offer(&mut self, pid: u32, offer: O) {
+        self.offers.insert(pid, (offer, Vec::new()));
+    }
+
+    pub(super) fn offer_mime(&mut self, pid: u32, mime: String) {
+        if let Some((_, mimes)) = self.offers.get_mut(&pid) {
+            mimes.push(mime);
+        }
+    }
+
+    pub(super) fn set_seat_offer(
+        &mut self,
+        seat_id: u32,
+        kind: SelectionKind,
+        offer: Option<(u32, O)>,
+    ) -> Vec<O> {
+        let mut destroyed = Vec::new();
+        let new_pid = offer.map(|(pid, o)| {
+            self.offers.entry(pid).or_insert_with(|| (o, Vec::new()));
+            pid
+        });
+        let old_pid = self.seats.get_mut(&seat_id).and_then(|slot| match kind {
+            SelectionKind::Clipboard => std::mem::replace(&mut slot.0, new_pid),
+            SelectionKind::Primary => std::mem::replace(&mut slot.1, new_pid),
+        });
+        if let Some(old) = old_pid
+            && Some(old) != new_pid
+            && !self.referenced(old)
+            && let Some((old_offer, _)) = self.offers.remove(&old)
+        {
+            destroyed.push(old_offer);
+        }
+        if let Some(pid) = new_pid
+            && !self.referenced(pid)
+            && let Some((unused, _)) = self.offers.remove(&pid)
+        {
+            destroyed.push(unused);
+        }
+        destroyed
+    }
+
+    pub(super) fn current_offer(&self, kind: SelectionKind) -> Option<(&O, &[String])> {
+        for &seat_id in &self.seat_order {
+            let pid = self.seats.get(&seat_id).and_then(|&(sel, pri)| match kind {
+                SelectionKind::Clipboard => sel,
+                SelectionKind::Primary => pri,
+            });
+            if let Some(pid) = pid
+                && let Some((offer, mimes)) = self.offers.get(&pid)
+            {
+                return Some((offer, mimes.as_slice()));
+            }
+        }
+        None
+    }
+
+    pub(super) fn drain_offers(&mut self) -> Vec<O> {
+        self.seats.clear();
+        self.seat_order.clear();
+        self.offers.drain().map(|(_, (o, _))| o).collect()
+    }
+}
+
 struct SeatEntry {
     seat: WlSeat,
     device: Device,
-    selection: Option<u32>,
 }
 
 struct OwnedSelection {
@@ -174,24 +282,30 @@ struct OwnedSelection {
 pub(super) struct WlState {
     manager: Manager,
     seats: HashMap<u32, SeatEntry>,
-    seat_order: Vec<u32>,
-    offers: HashMap<u32, (Offer, Vec<String>)>,
+    table: OfferTable<Offer>,
     owned: Option<OwnedSelection>,
     next_source_id: u64,
     writers: Vec<ActiveWriter>,
+    ownership: Arc<SelectionOwnership>,
+    loop_wake: Arc<StopSignal>,
 }
 
 impl WlState {
-    fn new(manager: Manager) -> Self {
+    fn new(manager: Manager, ownership: Arc<SelectionOwnership>, loop_wake: Arc<StopSignal>) -> Self {
         Self {
             manager,
             seats: HashMap::new(),
-            seat_order: Vec::new(),
-            offers: HashMap::new(),
+            table: OfferTable::new(),
             owned: None,
             next_source_id: 1,
             writers: Vec::new(),
+            ownership,
+            loop_wake,
         }
+    }
+
+    fn sync_ownership(&self) {
+        self.ownership.set_active(self.owned.is_some() || !self.writers.is_empty());
     }
 
     fn add_seat(&mut self, seat_id: u32, seat: WlSeat, qh: &QueueHandle<Self>) {
@@ -199,18 +313,15 @@ impl WlState {
             return;
         }
         let device = self.manager.get_device(&seat, qh, seat_id);
-        self.seats.insert(seat_id, SeatEntry { seat, device, selection: None });
-        self.seat_order.push(seat_id);
+        self.seats.insert(seat_id, SeatEntry { seat, device });
+        self.table.add_seat(seat_id);
     }
 
     fn remove_seat(&mut self, seat_id: u32) {
-        self.seat_order.retain(|&id| id != seat_id);
+        for offer in self.table.remove_seat(seat_id) {
+            offer.destroy();
+        }
         if let Some(entry) = self.seats.remove(&seat_id) {
-            if let Some(pid) = entry.selection
-                && let Some((offer, _)) = self.offers.remove(&pid)
-            {
-                offer.destroy();
-            }
             entry.device.destroy();
             if entry.seat.version() >= 5 {
                 entry.seat.release();
@@ -229,6 +340,7 @@ impl WlState {
                 i += 1;
             }
         }
+        self.sync_ownership();
     }
 
     fn drop_owned(&mut self, fire_lost: bool) {
@@ -240,18 +352,19 @@ impl WlState {
                 owned.offer.fire_lost();
             }
         }
+        self.sync_ownership();
     }
 
     fn write_offer(&mut self, offer: ClipboardOffer, secret: bool, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.reap_writers();
         self.drop_owned(true);
-        if self.seat_order.is_empty() {
+        if self.table.seat_order.is_empty() {
             offer.fire_lost();
             return Err("no Wayland seats available".into());
         }
         let mut sources = HashMap::new();
         let mimes = offer.format_names();
-        for &seat_id in &self.seat_order {
+        for &seat_id in &self.table.seat_order {
             let Some(entry) = self.seats.get(&seat_id) else { continue };
             let sid = self.next_source_id;
             self.next_source_id = self.next_source_id.wrapping_add(1).max(1);
@@ -270,12 +383,13 @@ impl WlState {
             return Err("no Wayland data-control devices available".into());
         }
         self.owned = Some(OwnedSelection { offer, secret, sources });
+        self.sync_ownership();
         Ok(())
     }
 
     fn clear(&mut self) {
         self.drop_owned(true);
-        for &seat_id in &self.seat_order {
+        for &seat_id in &self.table.seat_order {
             if let Some(entry) = self.seats.get(&seat_id) {
                 entry.device.set_selection(None);
             }
@@ -299,14 +413,18 @@ impl WlState {
         let Some(cancel) = WriteCancel::new().map(Arc::new) else { return };
         let (done_wait, done_signal) = DoneFlag::new();
         let worker_cancel = Arc::clone(&cancel);
+        let wake_on_done = Arc::clone(&self.loop_wake);
         if let Ok(thread) = std::thread::Builder::new()
             .name("rune-wl-clip-write".into())
             .spawn(move || {
+                // `_signal` drops before `_wake` so `reap_writers` sees `done.is_done()` immediately.
+                let _wake = WakeOnDrop(wake_on_done);
                 let _signal = SignalOnDrop(done_signal);
                 let _ = write_fd_bounded(fd, &bytes, &worker_cancel, MAX_PIPE_WRITE_BYTES, PIPE_WRITE_TIMEOUT);
             })
         {
             self.writers.push(ActiveWriter { cancel, done: done_wait, thread: Some(thread) });
+            self.sync_ownership();
         }
     }
 
@@ -325,41 +443,22 @@ impl WlState {
     }
 
     fn register_offer(&mut self, offer: Offer) {
-        let pid = offer.protocol_id();
-        self.offers.insert(pid, (offer, Vec::new()));
+        self.table.register_offer(offer.protocol_id(), offer);
     }
 
     fn offer_mime(&mut self, pid: u32, mime: String) {
-        if let Some((_, mimes)) = self.offers.get_mut(&pid) {
-            mimes.push(mime);
+        self.table.offer_mime(pid, mime);
+    }
+
+    fn set_seat_offer(&mut self, seat_id: u32, kind: SelectionKind, offer: Option<Offer>) {
+        let entry = offer.map(|o| (o.protocol_id(), o));
+        for old in self.table.set_seat_offer(seat_id, kind, entry) {
+            old.destroy();
         }
     }
 
-    fn set_seat_selection(&mut self, seat_id: u32, offer: Option<Offer>) {
-        let new_pid = offer.map(|o| {
-            let pid = o.protocol_id();
-            self.offers.entry(pid).or_insert_with(|| (o, Vec::new()));
-            pid
-        });
-        let old_pid = self.seats.get_mut(&seat_id).and_then(|s| std::mem::replace(&mut s.selection, new_pid));
-        if let Some(old) = old_pid
-            && Some(old) != new_pid
-            && !self.seats.values().any(|s| s.selection == Some(old))
-            && let Some((old_offer, _)) = self.offers.remove(&old)
-        {
-            old_offer.destroy();
-        }
-    }
-
-    fn current_offer(&self) -> Option<(&Offer, &[String])> {
-        for &seat_id in &self.seat_order {
-            if let Some(pid) = self.seats.get(&seat_id).and_then(|s| s.selection)
-                && let Some((offer, mimes)) = self.offers.get(&pid)
-            {
-                return Some((offer, mimes.as_slice()));
-            }
-        }
-        None
+    fn current_offer(&self, kind: SelectionKind) -> Option<(&Offer, &[String])> {
+        self.table.current_offer(kind)
     }
 
     fn teardown(&mut self) {
@@ -367,7 +466,7 @@ impl WlState {
             writer.cancel_and_join();
         }
         self.drop_owned(false);
-        for (_, (offer, _)) in self.offers.drain() {
+        for offer in self.table.drain_offers() {
             offer.destroy();
         }
         for (_, entry) in self.seats.drain() {
@@ -376,7 +475,6 @@ impl WlState {
                 entry.seat.release();
             }
         }
-        self.seat_order.clear();
         self.manager.destroy();
     }
 }
@@ -428,8 +526,8 @@ impl Dispatch<ExtDataControlDeviceV1, u32> for WlState {
     ) {
         match event {
             ext_data_control_device_v1::Event::DataOffer { id } => state.register_offer(Offer::Ext(id)),
-            ext_data_control_device_v1::Event::Selection { id } => state.set_seat_selection(*seat_id, id.map(Offer::Ext)),
-            ext_data_control_device_v1::Event::PrimarySelection { id } => if let Some(o) = id { o.destroy(); },
+            ext_data_control_device_v1::Event::Selection { id } => state.set_seat_offer(*seat_id, SelectionKind::Clipboard, id.map(Offer::Ext)),
+            ext_data_control_device_v1::Event::PrimarySelection { id } => state.set_seat_offer(*seat_id, SelectionKind::Primary, id.map(Offer::Ext)),
             ext_data_control_device_v1::Event::Finished => state.remove_seat(*seat_id),
             _ => {}
         }
@@ -450,8 +548,8 @@ impl Dispatch<ZwlrDataControlDeviceV1, u32> for WlState {
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => state.register_offer(Offer::Zwlr(id)),
-            zwlr_data_control_device_v1::Event::Selection { id } => state.set_seat_selection(*seat_id, id.map(Offer::Zwlr)),
-            zwlr_data_control_device_v1::Event::PrimarySelection { id } => if let Some(o) = id { o.destroy(); },
+            zwlr_data_control_device_v1::Event::Selection { id } => state.set_seat_offer(*seat_id, SelectionKind::Clipboard, id.map(Offer::Zwlr)),
+            zwlr_data_control_device_v1::Event::PrimarySelection { id } => state.set_seat_offer(*seat_id, SelectionKind::Primary, id.map(Offer::Zwlr)),
             zwlr_data_control_device_v1::Event::Finished => state.remove_seat(*seat_id),
             _ => {}
         }
@@ -500,13 +598,24 @@ impl Dispatch<ZwlrDataControlSourceV1, u64> for WlState {
 pub(super) enum Cmd {
     WriteOffer { offer: ClipboardOffer, secret: bool, reply: mpsc::Sender<Result<(), String>> },
     AvailableFormats { reply: mpsc::Sender<Vec<String>> },
-    ReadFormat { mime: String, max_bytes: usize, reply: mpsc::Sender<Option<Vec<u8>>> },
+    ReadFormat { kind: SelectionKind, mime: String, max_bytes: usize, reply: mpsc::Sender<Option<Vec<u8>>> },
     Clear { reply: mpsc::Sender<Result<(), String>> },
     Shutdown,
 }
 
-pub(super) fn connect_data_control() -> Option<(Connection, GlobalList, EventQueue<WlState>, WlState)> {
+pub(super) fn connect_data_control(
+    ownership: Arc<SelectionOwnership>,
+    loop_wake: Arc<StopSignal>,
+) -> Option<(Connection, GlobalList, EventQueue<WlState>, WlState)> {
     let conn = Connection::connect_to_env().ok()?;
+    connect_data_control_on(conn, ownership, loop_wake)
+}
+
+pub(super) fn connect_data_control_on(
+    conn: Connection,
+    ownership: Arc<SelectionOwnership>,
+    loop_wake: Arc<StopSignal>,
+) -> Option<(Connection, GlobalList, EventQueue<WlState>, WlState)> {
     let (globals, mut queue) = registry_queue_init::<WlState>(&conn).ok()?;
     let qh = queue.handle();
     let manager = globals
@@ -514,7 +623,7 @@ pub(super) fn connect_data_control() -> Option<(Connection, GlobalList, EventQue
         .map(Manager::Ext)
         .or_else(|_| globals.bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=2, ()).map(Manager::Zwlr))
         .ok()?;
-    let mut state = WlState::new(manager);
+    let mut state = WlState::new(manager, ownership, loop_wake);
     let seats: Vec<(u32, u32)> = globals.contents().with_list(|list| {
         list.iter()
             .filter(|g| g.interface == WlSeat::interface().name)
@@ -529,14 +638,22 @@ pub(super) fn connect_data_control() -> Option<(Connection, GlobalList, EventQue
     Some((conn, globals, queue, state))
 }
 
-fn read_offer_bytes(queue: &mut EventQueue<WlState>, state: &mut WlState, mime: &str, max_bytes: usize) -> Option<Vec<u8>> {
-    if let Some(owned) = &state.owned {
+fn read_offer_bytes(
+    queue: &mut EventQueue<WlState>,
+    state: &mut WlState,
+    kind: SelectionKind,
+    mime: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    if kind == SelectionKind::Clipboard
+        && let Some(owned) = &state.owned
+    {
         return owned.offer.resolve(mime).filter(|b| b.len() <= max_bytes);
     }
     queue.roundtrip(state).ok();
     let (read_fd, write_fd) = make_pipe()?;
     {
-        let (offer, mimes) = state.current_offer()?;
+        let (offer, mimes) = state.current_offer(kind)?;
         let matched = match_mime(mimes, mime)?;
         offer.receive(matched.to_owned(), write_fd.as_fd());
     }
@@ -578,14 +695,14 @@ pub(super) fn run_loop(
                     } else {
                         queue.roundtrip(&mut state).ok();
                         state
-                            .current_offer()
+                            .current_offer(SelectionKind::Clipboard)
                             .map(|(_, m)| normalize_offered_types(m.iter().cloned()))
                             .unwrap_or_default()
                     };
                     reply.send(formats).ok();
                 }
-                Cmd::ReadFormat { mime, max_bytes, reply } => {
-                    let bytes = read_offer_bytes(&mut queue, &mut state, &mime, max_bytes);
+                Cmd::ReadFormat { kind, mime, max_bytes, reply } => {
+                    let bytes = read_offer_bytes(&mut queue, &mut state, kind, &mime, max_bytes);
                     reply.send(bytes).ok();
                 }
                 Cmd::Clear { reply } => {

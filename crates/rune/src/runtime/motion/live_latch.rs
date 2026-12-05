@@ -315,6 +315,7 @@ impl timer_wake::FrameState {
                                     let TextLayout::Single(l) = node.text_layout.as_ref()? else { return None };
                                     Some((
                                         scale.to_bits(),
+                                        node.text_epoch,
                                         super::super::commit::text_layout::text_width(l.full_width()) / scale,
                                         super::super::commit::text_layout::clamped_height(l, spec, scale) / scale,
                                     ))
@@ -332,8 +333,8 @@ impl timer_wake::FrameState {
                         spec.apply_case();
                         node_text_changed = true;
                         has_inline_boxes = !spec.cold.inline_boxes.is_empty();
-                        if !spec.wrap && !spec.truncate && spec.max_lines == 0 && !has_inline_boxes {
-                            let tabular_ok = spec.cold.text_indent == 0.0
+                        if !spec.wrap && !spec.truncate && spec.max_lines == 0 && !has_inline_boxes && spec.cold.font_features.is_empty() {
+                            let tabular_ok = spec.cold.text_indent == 0.0 && spec.cold.hanging_indent.is_none()
                                 && spec.dir != crate::text::TextDir::Fixed(crate::el::Flow::Rtl);
                             if tabular_ok {
                                 let layout = text.layout_live_tabular_into(&spec.content, spec.style, scale, &mut cold.tabular_layout);
@@ -342,6 +343,7 @@ impl timer_wake::FrameState {
                                 cold.tabular_layout = None;
                                 node.text_layout = Some(TextLayout::Single(text.layout_live(&spec.content, spec.style, scale)));
                             }
+                            node.text_epoch = text.text_epoch();
                         } else {
                             cold.tabular_layout = None;
                             layout_text_in_place = true;
@@ -425,6 +427,16 @@ impl timer_wake::FrameState {
                     ),
                     Property::Scale => apply(
                         scene, node.id, prop::SCALE, enter, leave,
+                        |b| f32::decode(b).max(0.0), op,
+                        |cur, to| cur.is_some_and(|c| to < c),
+                    ),
+                    Property::WidthFrac => apply(
+                        scene, node.id, P_W_FRAC, enter, leave,
+                        |b| f32::decode(b).max(0.0), op,
+                        |cur, to| cur.is_some_and(|c| to < c),
+                    ),
+                    Property::HeightFrac => apply(
+                        scene, node.id, P_H_FRAC, enter, leave,
                         |b| f32::decode(b).max(0.0), op,
                         |cur, to| cur.is_some_and(|c| to < c),
                     ),

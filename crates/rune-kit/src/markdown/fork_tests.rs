@@ -373,7 +373,7 @@ fn text_links_link_what_the_app_finds_in_prose_and_leave_code_and_links_alone() 
         let src = "# Plan s-1\n\nBlocked on **s-1** and [s-1](other), see `s-1`.\n\n```\ns-1\n```\n\n> - s-1\n\n| a |\n|---|\n| s-1 |";
         Markdown::new(src)
             .on_link(|_: &mut (), _| {})
-            .text_links(|run| run.match_indices("s-1").map(|(at, w)| (at..at + w.len(), "seed:s-1".to_owned())).collect())
+            .text_links(0u8, |run: &str| run.match_indices("s-1").map(|(at, w)| TextLink::new(at..at + w.len(), "seed:s-1")).collect())
             .render(&MarkdownStyle::neutral(true))
     }
     let mut rt = Runtime::new((), view, (480.0, 800.0), Env::new(true, 1.0));
@@ -387,7 +387,7 @@ fn text_links_skip_ranges_that_overlap_leave_the_run_or_cut_a_character() {
     fn view(_: &(), _: &mut Cx<()>) -> El {
         Markdown::new("é abc")
             .on_link(|_: &mut (), _| {})
-            .text_links(|_| vec![(0..1, "cut".into()), (3..5, "first".into()), (4..6, "overlap".into()), (5..99, "out".into()), (5..5, "empty".into())])
+            .text_links(0u8, |_: &str| vec![TextLink::new(0..1, "cut"), TextLink::new(3..5, "first"), TextLink::new(4..6, "overlap"), TextLink::new(5..99, "out"), TextLink::new(5..5, "empty")])
             .render(&MarkdownStyle::neutral(true))
     }
     let mut rt = Runtime::new((), view, (480.0, 200.0), Env::new(true, 1.0));
@@ -414,7 +414,7 @@ fn inline_html_breaks_lines_and_styles_text_and_drops_other_tags() {
 
 #[test]
 fn smart_punctuation_leaves_a_kbd_as_written() {
-    let smart = Reading { smart: true, ..Reading::LINKED };
+    let smart = Dialect { smart: true, ..Dialect::default() };
     let (blocks, ..) = parse_doc_with("Press <kbd>...</kbd> then wait...\n", smart);
     let [Block::Para(p)] = blocks.as_slice() else { panic!("{blocks:?}") };
     assert_eq!(p.text, "Press ... then wait…");
@@ -423,7 +423,7 @@ fn smart_punctuation_leaves_a_kbd_as_written() {
 #[test]
 fn smart_punctuation_sets_prose_and_maps_each_piece_to_its_source() {
     let src = "\"Ship it...\" -- pages 3--4 :tada: `a--b \"c\"` <kbd>--x</kbd>\n";
-    let smart = Reading { smart: true, ..Reading::LINKED };
+    let smart = Dialect { smart: true, ..Dialect::default() };
     let (blocks, _, _, _, _, maps) = parse_doc_with(src, smart);
     let [Block::Para(p)] = blocks.as_slice() else { panic!("{blocks:?}") };
     let code = |s: &str| format!("{}{s}{}", parser::OPEN, parser::CLOSE);
@@ -435,7 +435,7 @@ fn smart_punctuation_sets_prose_and_maps_each_piece_to_its_source() {
         if s.len() == out.len() { &src[s.start + at - out.start..s.start + at - out.start + shown.len()] } else { &src[s.clone()] }
     };
     assert_eq!((source_of("…"), source_of("“"), source_of("–"), source_of("🎉")), ("...", "\"", "--", ":tada:"));
-    let (plain, ..) = parse_doc_with(src, Reading::LINKED);
+    let (plain, ..) = parse_doc_with(src, Dialect::default());
     assert!(matches!(plain.as_slice(), [Block::Para(p)] if p.text.starts_with("\"Ship it...\"")), "off by default: {plain:?}");
 }
 

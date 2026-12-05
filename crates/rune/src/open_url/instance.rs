@@ -111,9 +111,8 @@ pub fn release_instance() {
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn is_link(arg: &str) -> bool {
     let Some((scheme, _)) = arg.split_once("://") else { return false };
-    scheme.len() >= 2
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    // A one-letter scheme is a Windows drive path (`C://...`), never a link.
+    scheme.len() >= 2 && super::scheme::is_scheme(scheme)
 }
 
 /// The schemes the app named as its own (`url_schemes`), lowercased; none while it hasn't.
@@ -322,8 +321,10 @@ mod handoff {
     /// Launches handed to the loop (a reopen, raw args, or links for `App::on_open_url`) that no
     /// shown window has served yet; once the loop has ended (`exited`), a launch starts the app
     /// again instead.
+    type PendingLaunch = (Instant, Vec<OsString>, Option<PathBuf>, Option<String>);
+
     struct Waiting {
-        launches: Vec<(Instant, Vec<OsString>, Option<PathBuf>, Option<String>)>,
+        launches: Vec<PendingLaunch>,
         exited: bool,
     }
 

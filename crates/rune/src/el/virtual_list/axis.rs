@@ -20,8 +20,6 @@ pub(crate) enum VirtualAxis {
 pub(crate) struct VirtualGridSpec {
     /// Width of each grid column track in points (`0.0` when only `virtual_grid_cols` was set).
     pub(crate) cell_w: f32,
-    /// Estimated (or fixed) height of each grid row in points.
-    pub(crate) cell_h: f32,
     /// Optional fixed column count (`El::virtual_grid_cols`); `None` derives columns from width.
     pub(crate) cols: Option<usize>,
 }
@@ -281,7 +279,7 @@ impl super::VirtualList {
 
     #[inline]
     pub(crate) fn row_of_item(&self, item: usize) -> usize {
-        if self.grid_cols > 0 { item / self.grid_cols } else { item }
+        item.checked_div(self.grid_cols).unwrap_or(item)
     }
 
     #[inline]
@@ -297,17 +295,16 @@ impl super::VirtualList {
 
     #[inline]
     pub(crate) fn mounted_row_range(&self) -> std::ops::Range<usize> {
-        if self.grid_cols > 0 {
-            if self.range.is_empty() {
-                let r = (self.range.start / self.grid_cols).min(self.row_count());
-                r..r
-            } else {
-                let rows = self.row_count();
-                (self.range.start / self.grid_cols).min(rows)
-                    ..self.range.end.div_ceil(self.grid_cols).min(rows)
-            }
+        let Some(cols) = std::num::NonZeroUsize::new(self.grid_cols) else {
+            return self.range.clone();
+        };
+        if self.range.is_empty() {
+            let r = (self.range.start / cols).min(self.row_count());
+            r..r
         } else {
-            self.range.clone()
+            let rows = self.row_count();
+            (self.range.start / cols).min(rows)
+                ..self.range.end.div_ceil(cols.get()).min(rows)
         }
     }
 
@@ -319,12 +316,7 @@ impl super::VirtualList {
     #[inline]
     pub(crate) fn item_extent(&self, item: usize) -> f32 {
         let r = self.row_of_item(item);
-        self.measured.get(r).copied().flatten().unwrap_or(self.estimate)
-    }
-
-    #[inline]
-    pub(crate) fn estimate(&self) -> f32 {
-        self.estimate
+        self.row_heights.get(r).copied().unwrap_or(self.estimate)
     }
 
     pub(crate) fn set_grid_cols(&mut self, cols: usize) -> bool {
@@ -334,6 +326,7 @@ impl super::VirtualList {
         self.grid_cols = cols;
         let rows = self.row_count();
         self.measured = vec![None; rows];
+        self.known.clear();
         self.row_heights = vec![self.estimate; rows];
         self.sums_stale.set(true);
         self.reported_visible = None;

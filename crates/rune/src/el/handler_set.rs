@@ -85,6 +85,7 @@ pub(crate) struct Handlers {
     pub app_drag: Option<Box<crate::app_drag::AppDragSourceSpec>>,
     pub app_drop: Option<Box<crate::app_drag::AppDropSpec>>,
     pub on_at_bottom: Option<AtBottomFn>,
+    pub on_growth_settled: Option<PressFn>,
     /// `on_far_from_bottom`: its least distance, the key of the frame whose height counts in
     /// place of the viewport's own (`on_far_from_bottom_under`), and its handler.
     pub on_far_from_bottom: Option<(f32, Option<std::rc::Rc<str>>, AtBottomFn)>,
@@ -104,8 +105,13 @@ pub(crate) struct Handlers {
     pub selection_copy_html: Option<SelectionCopy>,
     pub on_selection_change: Option<SelectionChangeFn>,
     pub cursor: Option<Cursor>,
+    /// `El::no_disabled_cursor`: keep the enclosing cursor on a disabled control.
+    pub no_disabled_cursor: bool,
     pub press_scale: Option<f32>,
     pub press_offset: Option<[f32; 2]>,
+    /// `El::local_only`: `Some(true)` keeps handlers and edits on this element (and descendants
+    /// without an explicit override) local to the active shared window / web island.
+    pub local_only: Option<bool>,
     /// Debug builds: where the app set the handlers the commit warnings name.
     #[cfg(debug_assertions)]
     pub sites: HandlerSites,
@@ -226,6 +232,7 @@ impl Empty for Handlers {
         app_drag: None,
         app_drop: None,
         on_at_bottom: None,
+        on_growth_settled: None,
         on_far_from_bottom: None,
         on_visible_rows: None,
         on_layout: None,
@@ -240,8 +247,10 @@ impl Empty for Handlers {
         selection_copy_html: None,
         on_selection_change: None,
         cursor: None,
+        no_disabled_cursor: false,
         press_scale: None,
         press_offset: None,
+        local_only: None,
         #[cfg(debug_assertions)]
         sites: HandlerSites { hover: None, hover_change: None, pointer_move: None, pointer_lock: None, layout: None, drawn_layout: None, visible_rows: None },
     };

@@ -176,6 +176,8 @@ pub use layout::hash::shape_key;
 pub use layout::hash::text_hash;
 #[doc(hidden)]
 pub use layout::id::LayoutId;
+#[doc(hidden)]
+pub use layout::indent::HangingIndent;
 pub use layout::line_metrics::last_line_fill;
 pub use layout::line_metrics::layout_height;
 #[doc(hidden)]
@@ -376,6 +378,10 @@ pub struct TextSystem {
     /// Incremented whenever [`Self::drop_shaped`] clears shaped caches so stale
     /// [`ParagraphLayout`]s are not reused.
     shaped_epoch: u64,
+    /// Whether any layout shaped in the current `shaped_epoch` produced a `.notdef` glyph or
+    /// deferred an async fallback lookup. Synchronous fallback registration only invalidates
+    /// earlier shaped caches and advances `shaped_epoch` when this is set.
+    has_unresolved_fallback: bool,
     /// The id of the layout at each address one was built or re-broken at (`layout::id`).
     layout_ids: LayoutIds,
     /// The slots' families as named; `sans` and `mono` are the lists text asks for.
@@ -412,6 +418,8 @@ pub struct TextSystem {
     /// Bit `i` is set once `fallback::SCRIPT_FONTS[i]` has been looked up.
     scripts: u64,
     font_files: LoadedFiles,
+    /// Shared mutation coordinator when this text system shares the default font collection.
+    shared_fonts: Option<std::sync::Arc<system::shared_fonts::SharedCollectionState>>,
     /// The system fonts looked up so far, and the app's own (`load_fallbacks`).
     fallbacks: system_fonts::Fallbacks,
     /// The loaded system faces' families, for the face DirectWrite picks (`system_weight`).
@@ -422,6 +430,8 @@ pub struct TextSystem {
     installed: std::collections::HashSet<String>,
     pub atlas: Atlas,
     color_glyphs: GlyphMap<ColorGlyph>,
+    /// The faces the platform draws colour glyphs from (`raster::color_glyph`), a bounded few.
+    color_faces: raster::color_glyph::ColorFaces,
     color_pixels: Vec<rune_image::pixels::Pixels>,
     color_bytes: usize,
     /// Colour glyphs placed so far, painted or from the mask cache: with the atlas's count, a

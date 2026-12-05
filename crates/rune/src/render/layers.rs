@@ -70,6 +70,9 @@ pub(super) struct Layers {
     bindings: u64,
     cache_budget: u64,
     frame_stamp: u64,
+    /// Set by `prepare_layers` when any isolated layer has `Disposition::Render { cache: Some(_), .. }`
+    /// and cleared once `encode_layers_timed` populates it.
+    cache_render_pending: std::sync::atomic::AtomicBool,
     /// Test-only: the most bytes of live targets and their blur scratches a frame has held at once.
     #[cfg(test)]
     peak: u64,
@@ -79,6 +82,11 @@ pub(super) struct Layers {
 }
 
 impl Layers {
+    #[inline]
+    pub(super) fn has_targets(&self) -> bool {
+        !self.retained.is_empty() || self.targets.iter().any(Option::is_some)
+    }
+
     /// Whether every group of the frame lands where its instances say: drawn straight into its
     /// parent's pass, or into a target composited back at its own place, neither turned nor
     /// blurred, so a changed instance changes only the pixels its bounds cover
@@ -88,6 +96,12 @@ impl Layers {
             Some(Disposition::Inline | Disposition::Skip) | None => true,
             Some(Disposition::Render { .. } | Disposition::Cached { .. }) => l.turn.is_none() && !l.free && l.blur == 0.0,
         })
+    }
+
+    /// Whether a newly allocated `El::cache` target (`Disposition::Render { cache: Some(_), .. }`)
+    /// is still awaiting its initial `encode_layers_timed` pass this frame.
+    pub(super) fn has_pending_cache_renders(&self) -> bool {
+        self.cache_render_pending.load(std::sync::atomic::Ordering::Relaxed)
     }
 
 
@@ -131,6 +145,7 @@ impl Layers {
         self.targets.clear();
         self.retained.clear();
         self.spare.clear();
+        self.cache_render_pending.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Test-only: notes the peak of the bytes this frame holds live, targets and blur scratches
@@ -180,6 +195,7 @@ impl Default for Layers {
             bindings: 0,
             cache_budget: DEFAULT_CACHE_BUDGET,
             frame_stamp: 0,
+            cache_render_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             peak: 0,
             #[cfg(test)]
@@ -443,14 +459,13 @@ impl Renderer {
         }
         self.layers.plan.clear();
         self.layers.stack.clear();
+        if !self.layers.pending_shaders.is_sorted_by_key(|s| s.layer_instance) {
+            self.layers.pending_shaders.sort_by_key(|s| s.layer_instance);
+        }
         for (index, i) in instances.iter().enumerate() {
             if i.kind() == Some(Kind::Layer) {
                     let parent = self.layers.stack.last().copied();
-                    let parent_cached_hit = parent.is_some_and(|p| {
-                        self.layers.plan[p].cache.is_some_and(|key| {
-                            self.layers.retained.iter().any(|t| t.cache == Some(key))
-                        })
-                    });
+                    let parent_cached_hit = parent.is_some_and(|p| self.layers.plan[p].cached_hit);
                     let opacity = i.fill[3].clamp(0.0, 1.0);
                     let planned = match parent.map(|p| self.layers.plan[p].planned) {
                         _ if opacity == 0.0 => Planned::Hidden,
@@ -469,8 +484,9 @@ impl Renderer {
                     });
                     let blur = layer_blur::sigma(i.params[2]);
                     let cache = (i.params[3] == 1.0).then(|| (unpack_u64_f32(i.radii), unpack_u64_f32(i.uv)));
+                    let cached_hit = cache.is_some_and(|key| self.layers.retained.iter().any(|t| t.cache == Some(key)));
                     let shader = (i.params[3] == LAYER_SHADER_PARAM)
-                        .then(|| self.layers.pending_shaders.iter().position(|s| s.layer_instance == index as u32))
+                        .then(|| self.layers.pending_shaders.binary_search_by_key(&(index as u32), |s| s.layer_instance).ok())
                         .flatten();
                     let turn = (i.border[1] != 0.0).then_some((i.border[1], [i.border[2], i.border[3]]));
                     let parent_free = parent.is_some_and(|p| self.layers.plan[p].free);
@@ -504,6 +520,7 @@ impl Renderer {
                         shader,
                         support: parent.map_or(0.0, |p| self.layers.plan[p].support) + (3.0 * blur).ceil(),
                         cache,
+                        cached_hit,
                         planned,
                         turn,
                         free,
@@ -603,6 +620,11 @@ impl Renderer {
         debug_assert!(self.layers.planner.dispositions.iter().zip(&self.layers.targets)
             .all(|(d, t)| t.is_some() == matches!(d, Disposition::Render { .. } | Disposition::Cached { .. })),
             "only Render and Cached layers hold a target");
+        let pending_cache = self.layers.plan.iter().enumerate().any(|(i, _)| {
+            matches!(self.layers.planner.dispositions.get(i), Some(Disposition::Render { cache: Some(_), .. }))
+                && self.layers.targets.get(i).is_some_and(Option::is_some)
+        });
+        self.layers.cache_render_pending.store(pending_cache, std::sync::atomic::Ordering::Relaxed);
         self.refresh_layer_bindings(device);
         if before > 0 || !self.layers.plan.is_empty() { self.position_layer_surfaces(queue); }
     }
@@ -791,8 +813,18 @@ impl Renderer {
     fn isolates(&self, index: usize) -> bool {
         let l = &self.layers.plan[index];
         let additive_parent = l.parent.is_some_and(|p| self.layers.plan[p].blend == Blend::PlusLighter);
-        l.cache.is_some() || l.shader.is_some() || l.opacity != 1.0 || l.blend != Blend::SourceOver || additive_parent
-            || l.blur != 0.0 || l.fade[3] != 0 || l.clip != NO_CLIP || l.turn.is_some() || l.hole[3] != 0.0
+        spec_isolates(
+            l.cache.is_some(),
+            l.shader.is_some(),
+            l.opacity,
+            l.blend,
+            additive_parent,
+            l.blur,
+            l.fade,
+            l.clip,
+            l.turn.is_some(),
+            l.hole,
+        )
     }
 
     /// Drops the composite pipelines (`breaker`), and with `targets` every target, which no
@@ -827,7 +859,7 @@ impl Renderer {
             None
         };
         let pipeline = pipeline.unwrap_or_else(|| {
-            Self::pipeline(device, &self.layout, &self.shader, format, "vs", Blend::SourceOver)
+            Self::cached_uber_pipeline(device, self.uber_key, &self.layout, &self.shader, format, "vs", Blend::SourceOver)
         });
         self.layers.pipelines.push((format, pipeline));
     }
@@ -897,6 +929,32 @@ impl Renderer {
     }
 }
 
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spec_isolates(
+    has_cache: bool,
+    has_shader: bool,
+    opacity: f32,
+    blend: Blend,
+    additive_parent: bool,
+    blur: f32,
+    fade: [u32; 4],
+    clip: [f32; 4],
+    has_turn: bool,
+    hole: [f32; 4],
+) -> bool {
+    has_cache
+        || has_shader
+        || opacity != 1.0
+        || blend != Blend::SourceOver
+        || additive_parent
+        || blur != 0.0
+        || fade[3] != 0
+        || clip != NO_CLIP
+        || has_turn
+        || hole[3] != 0.0
+}
+
 /// Scans `instances` for visible layer scopes that require `Feature::Isolation`,
 /// `Feature::PlusLighter`, or `Feature::LayerBlur`, matching `prepare_layers` / `isolates`.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -917,18 +975,21 @@ pub(super) fn needed_layer_features(instances: &[Instance]) -> (bool, bool, bool
                     let shader = i.params[3] == LAYER_SHADER_PARAM;
                     let turn = i.border[1] != 0.0;
                     let hole = if cache { [0.0; 4] } else { i.radii };
+                    let blend = if additive { Blend::PlusLighter } else { Blend::SourceOver };
                     plus_lighter |= additive;
                     blur |= sigma > 0.0;
-                    isolation |= cache
-                        || shader
-                        || opacity != 1.0
-                        || additive
-                        || parent_additive
-                        || sigma > 0.0
-                        || i.fade[3] != 0
-                        || i.clip != NO_CLIP
-                        || turn
-                        || hole[3] != 0.0;
+                    isolation |= spec_isolates(
+                        cache,
+                        shader,
+                        opacity,
+                        blend,
+                        parent_additive,
+                        sigma,
+                        i.fade,
+                        i.clip,
+                        turn,
+                        hole,
+                    );
                 }
             }
             Some(Kind::LayerEnd) => { stack.pop(); }

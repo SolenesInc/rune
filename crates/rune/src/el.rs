@@ -75,15 +75,14 @@ pub(crate) use a11y::{A11y, Checked};
 pub use anchor::{Anchor, Side, anchor_rect, anchor_rect_in};
 pub(crate) use crate::clipboard::tx::{
     ClipboardFormatRead, ClipboardFormatsRead, ClipboardRead, CopyImageCallback, CopyImageFn,
-    FormatReadFn, FormatsFn, ReadFn,
+    FormatReadFn, FormatsFn, PrimaryReadFn, PrimarySelectionRead, ReadFn,
 };
 pub use crate::cursor::{Cursor, CursorImage};
 pub use direction::Direction;
 pub(crate) use direction::{DirEffect, DirEvent, Flow, Pin, mirror_anchor, mirror_side, mirror_visual, step as step_direction};
 pub use drop::{DropDescription, DropDescriptionKind, DropFeedback, DropInfo, FileDragId};
 pub(crate) use drop::{DropHoverFn, DropSpec};
-pub(crate) use focus::FocusSpec;
-pub(crate) use focus::ModalSpec;
+pub(crate) use focus::{FocusSpec, ModalSpec, PressFocus};
 pub(crate) use handler_set::{CustomA11yAction, Handlers};
 pub use grid::{GridRow, grid};
 pub use handlers::{Drag, Phase, PointerEvent, PointerPress, SwipeEdge};
@@ -100,6 +99,7 @@ pub use pills::{InlineIcon, InlineImage};
 pub use rare::{ImePurpose, OptionAsAlt};
 pub(crate) use rare::{ElCold, ElFlags, RoleTag, VirtualFlat};
 pub use rune_motion::Cycle;
+pub use scroll::DragAutoScroll;
 pub(crate) use scroll::FadeStyle;
 pub use scroll::ScrollFade;
 pub use scroll::ScrollSpec;
@@ -118,7 +118,7 @@ pub use text_spec::TextShadow;
 pub use text_spec::TextSpec;
 pub use text_spec::TextStroke;
 pub(crate) use tx::{Commit, FocusAsk, FullScreenRequest, HoverSnapshot, MotionSource, SelectRequest, SharedWindowRequest, SubtreeCaptureFn, SubtreeCaptureRequest, TraceCalls, innermost_hover_key};
-pub use tx::{Shell, Tx};
+pub use tx::{PressActivation, Shell, Tx};
 pub(crate) use visual::{PaintContain, VisualFlags};
 pub use visual::{Visual, VisualCold};
 pub(crate) use visuals::{GradientGeometry, RadialGradient};
@@ -274,7 +274,7 @@ impl PillStyle {
         self
     }
     /// Application-controlled playback for an animated monochrome leading icon (default
-    /// [`AnimPlayback::AUTO`], or the enclosing element's [`El::icon_playback`]).
+    /// [`AnimPlayback::AUTO`](crate::AnimPlayback::AUTO), or the enclosing element's [`El::icon_playback`]).
     pub const fn icon_playback(mut self, playback: crate::AnimPlayback) -> Self {
         self.icon_playback = Some(playback);
         self
@@ -586,6 +586,37 @@ impl El {
     /// with its drawn rect—or the scaled subtree will paint over siblings and take their presses.
     pub fn live_scale(mut self, value: impl Into<crate::live::Binding<f32>>) -> Self {
         self.bind_live(crate::live::Bound::new(value, crate::live::Property::Scale)); self
+    }
+    /// Bind the element's own presented width as a fraction of its laid-out width (clamped
+    /// `>= 0.0`, default `1.0`), anchored by [`origin`](Self::origin) (default centre
+    /// `(0.5, 0.5)`; use `(0.0, 0.5)` for left-anchored progress bars), without rebuilding,
+    /// reflowing siblings, or allocating offscreen layers.
+    ///
+    /// Unlike uniform [`live_scale`](Self::live_scale), height and descendants stay untouched and
+    /// corner [`radius`](Self::radius) stays circular (clamped to half the shorter side as in CSS
+    /// `border-radius`). Accepts `&Live<f32>`, [`Live::smooth`](crate::Live::smooth) /
+    /// [`Live::smooth_with`](crate::Live::smooth_with) / [`Binding::rest`](crate::live::Binding::rest),
+    /// and [`&Tween<f32>`](crate::Tween); composes with `scale` / `live_scale` / `rotate` /
+    /// `live_offset`, and keeps hit testing and reported drawn rects aligned with the presented
+    /// box.
+    pub fn live_w_frac(mut self, value: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.bind_live(crate::live::Bound::new(value, crate::live::Property::WidthFrac)); self
+    }
+    /// Bind the element's own presented height as a fraction of its laid-out height (clamped
+    /// `>= 0.0`, default `1.0`), anchored by [`origin`](Self::origin) (default centre
+    /// `(0.5, 0.5)` for symmetric waveforms; use `(0.5, 1.0)` for bottom-up VU meters), without
+    /// rebuilding, reflowing siblings, or allocating offscreen layers.
+    ///
+    /// Unlike uniform [`live_scale`](Self::live_scale), width and descendants stay untouched and
+    /// corner [`radius`](Self::radius) stays circular (clamped to half the shorter side as in CSS
+    /// `border-radius`), so narrow pill bars (e.g. `3 × 22 pt` with `.radius(1.5)`) keep round
+    /// caps down to a dot at low levels. Accepts `&Live<f32>`,
+    /// [`Live::smooth`](crate::Live::smooth) / [`Live::smooth_with`](crate::Live::smooth_with) /
+    /// [`Binding::rest`](crate::live::Binding::rest), and [`&Tween<f32>`](crate::Tween);
+    /// composes with `scale` / `live_scale` / `rotate` / `live_offset`, and keeps hit testing
+    /// and reported drawn rects aligned with the presented box.
+    pub fn live_h_frac(mut self, value: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.bind_live(crate::live::Bound::new(value, crate::live::Property::HeightFrac)); self
     }
     /// Bind clockwise rotation in radians about the element's [`origin`](Self::origin) (default
     /// centre `(0.5, 0.5)`), without rebuilding or laying out the view.

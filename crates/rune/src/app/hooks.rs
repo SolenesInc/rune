@@ -27,20 +27,59 @@ pub enum CloseResponse {
     Defer,
 }
 
-/// `App::turn_scope`'s hooks.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct TurnScope<S> {
-    pub(crate) enter: fn(&mut S),
-    pub(crate) leave: fn(&mut S),
+/// Stored hooks for [`App::turn_scope`] or [`App::turn_scope_with_key`].
+pub(crate) enum TurnScope<S> {
+    Simple {
+        enter: fn(&mut S),
+        leave: fn(&mut S),
+    },
+    WithKey {
+        enter: fn(&mut S, Option<&str>),
+        leave: fn(&mut S, Option<&str>),
+    },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<S> Clone for TurnScope<S> {
     fn clone(&self) -> Self { *self }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<S> Copy for TurnScope<S> {}
+
+impl<S> TurnScope<S> {
+    pub(crate) fn enter(self, state: &mut S, key: Option<&str>) {
+        match self {
+            Self::Simple { enter, .. } => {
+                #[cfg(feature = "hot")]
+                crate::hot::patched_or_original!("turn_scope::enter", enter, state);
+                #[cfg(not(feature = "hot"))]
+                enter(state);
+            }
+            Self::WithKey { enter, .. } => {
+                #[cfg(feature = "hot")]
+                crate::hot::patched_or_original!("turn_scope::enter", enter, state, key);
+                #[cfg(not(feature = "hot"))]
+                enter(state, key);
+            }
+        }
+    }
+
+    pub(crate) fn leave(self, state: &mut S, key: Option<&str>) {
+        match self {
+            Self::Simple { leave, .. } => {
+                #[cfg(feature = "hot")]
+                crate::hot::patched_or_original!("turn_scope::leave", leave, state);
+                #[cfg(not(feature = "hot"))]
+                leave(state);
+            }
+            Self::WithKey { leave, .. } => {
+                #[cfg(feature = "hot")]
+                crate::hot::patched_or_original!("turn_scope::leave", leave, state, key);
+                #[cfg(not(feature = "hot"))]
+                leave(state, key);
+            }
+        }
+    }
+}
 
 impl<S: 'static> App<S> {
     /// Called once per native focus transition, including while hidden or occluded.
@@ -118,12 +157,23 @@ impl<S: 'static> App<S> {
     }
 
     /// Runs when a window rests: it has drawn nothing for 10 s (1 s while the system says memory
-    /// is low), or it was hidden, minimised or covered whole. By then its renderer and Rune's
-    /// own caches have given back what they keep for frames to come (`window::rest`); this is
-    /// for the app's caches of what isn't on screen. Return whether state the view reads changed
-    /// (normally false: nothing on screen should).
+    /// is low), or it was hidden, minimised or covered whole (and on iOS when the app enters the
+    /// background or receives `UIApplicationDidReceiveMemoryWarningNotification`). By then its
+    /// renderer and Rune's own caches have given back what they keep for frames to come
+    /// (`window::rest`); this is for the app's caches of what isn't on screen. Return whether
+    /// state the view reads changed (normally false: nothing on screen should).
     pub fn on_rest(mut self, f: fn(&mut S, &mut Tx) -> bool) -> Self {
         self.on_rest = Some(f);
+        self
+    }
+
+    /// Runs when the operating system reports memory pressure
+    /// (`UIApplicationDidReceiveMemoryWarningNotification` on iOS), after Rune has trimmed its
+    /// own image atlases, glyph/text caches, and GPU scratch buffers (and after [`Self::on_rest`]
+    /// if registered). Drop non-essential app caches here and return whether visible state
+    /// changed (normally `false`).
+    pub fn on_memory_warning(mut self, f: fn(&mut S, &mut Tx) -> bool) -> Self {
+        self.on_memory_warning = Some(f);
         self
     }
 
@@ -152,14 +202,15 @@ impl<S: 'static> App<S> {
         self
     }
 
-    /// Fallback handler for a text field's context menu (right-click, Menu key, Shift+F10) on
-    /// platforms where [`crate::popup_menu_supported`] is false (such as Linux).
+    /// In-window handler for a text field's context menu (right-click, Menu key, Shift+F10) on
+    /// platforms where [`crate::popup_menu_supported`] is false (such as Linux), or on macOS
+    /// and Windows when opted in via [`Self::in_window_popup_menus`].
     ///
-    /// When set and `!popup_menu_supported()`, Rune hands the ready-built
-    /// [`crate::FieldMenuRequest`] to `f` instead of queuing a native pop-up menu, so the app
-    /// can render it in-window (for example with `rune_kit::Menu`) and answer with
-    /// [`Tx::resolve_field_menu`]. On macOS and Windows (`popup_menu_supported()` is true),
-    /// native field menus continue to open as usual and `f` is not called.
+    /// When active, Rune hands the ready-built [`crate::FieldMenuRequest`] to `f` (taking
+    /// precedence over [`Self::on_popup_menu`] for text fields) instead of queuing a native
+    /// pop-up menu, so the app can render it in-window (for example with `rune_kit::Menu`) and
+    /// answer with [`Tx::resolve_field_menu`]. By default (`in_window_popup_menus(false)`),
+    /// macOS and Windows continue to open native field menus and `f` is not called.
     ///
     /// ```
     /// use rune::{App, AppSpec, FieldMenuRequest, Tx, el};
@@ -248,13 +299,60 @@ impl<S: 'static> App<S> {
     /// Runs `enter` before each turn of the window's event handling that can reach its state
     /// (an event, a wake, a frame, a hook), and `leave` after it, so state the app's windows
     /// share can move into the state of the window whose turn it is and back. The windows of
-    /// one event loop take turns, never two at once. Native windows only.
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    /// one event loop take turns, never two at once.
+    ///
+    /// Inherited by shared secondary windows ([App::shared_window], [Tx::open_shared_window])
+    /// and run per call on headless [`Runtime`](crate::Runtime)s (including inside
+    /// [`Runtime::with_window`](crate::Runtime::with_window)). Use [`Self::turn_scope_with_key`]
+    /// to also receive the active window's key. Replaces any earlier `turn_scope` or
+    /// `turn_scope_with_key` on this app.
     pub fn turn_scope(mut self, enter: fn(&mut S), leave: fn(&mut S)) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        { self.turn_scope = Some(TurnScope { enter, leave }); }
-        #[cfg(target_arch = "wasm32")]
-        let _ = (enter, leave);
+        self.runtime.turn_scope = Some(TurnScope::Simple { enter, leave });
+        self
+    }
+
+    /// Like [`Self::turn_scope`], but passes the active window's key (`Option<&str>`, matching
+    /// [`Cx::window_key`](crate::Cx::window_key) and [`Tx::window_key`](crate::Tx::window_key))
+    /// to both `enter` and `leave`.
+    ///
+    /// Lets an app with [`SharedWindowSpec`](crate::SharedWindowSpec) windows swap per-window
+    /// state into `S` once on `enter` and put it back on `leave` so plain `&mut S` handlers
+    /// without a [`Tx`] act on the right window, including during cross-window payload drags and
+    /// headless [`Runtime::with_window`](crate::Runtime::with_window) tests. Scopes never nest
+    /// across windows, and `leave` still runs with the same key when [`Self::recover_panics`]
+    /// catches a panic. Replaces any earlier `turn_scope` or `turn_scope_with_key` on this app.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// #[derive(Default)]
+    /// struct State {
+    ///     active: Option<u32>,
+    ///     per_window: HashMap<String, u32>,
+    /// }
+    ///
+    /// fn enter(s: &mut State, key: Option<&str>) {
+    ///     if let Some(k) = key {
+    ///         s.active = s.per_window.remove(k).or(Some(0));
+    ///     }
+    /// }
+    ///
+    /// fn leave(s: &mut State, key: Option<&str>) {
+    ///     if let (Some(k), Some(v)) = (key, s.active.take()) {
+    ///         s.per_window.insert(k.to_owned(), v);
+    ///     }
+    /// }
+    ///
+    /// let _app = App::new(AppSpec::new("Main", (480.0, 320.0), State::default, |_, _| el()))
+    ///     .turn_scope_with_key(enter, leave);
+    /// ```
+    pub fn turn_scope_with_key(
+        mut self,
+        enter: fn(&mut S, Option<&str>),
+        leave: fn(&mut S, Option<&str>),
+    ) -> Self {
+        self.runtime.turn_scope = Some(TurnScope::WithKey { enter, leave });
         self
     }
 
@@ -332,8 +430,10 @@ impl<S: 'static> App<S> {
     /// scheme itself (`HKEY_CURRENT_USER\Software\Classes\<scheme>`, usually at install), and
     /// names it with `rune::url_schemes` so only arguments on it are links: without that a flag's
     /// URL value (`--server http://localhost:4096`) is one too. Linux: the same (never a `file:`
-    /// URI), and `org.freedesktop.Application.Open`'s links; see the README. Never called on
-    /// other platforms.
+    /// URI), and `org.freedesktop.Application.Open`'s links; see the README. iOS: custom URL
+    /// schemes and universal links delivered to `RuneIosAppDelegate`, `RuneIosSceneDelegate`,
+    /// embedded `RuneView`, or `rune::ios::handle_open_url` / `rune_ios_open_url`. Never called
+    /// on other platforms.
     pub fn on_open_url(mut self, f: fn(&mut S, &str, &mut Tx)) -> Self {
         self.on_open_url = Some(f);
         self
@@ -459,12 +559,19 @@ impl<S: 'static> App<S> {
         self
     }
 
-    /// First-frame readiness, once per native creation. Launcher panels call this while
-    /// hidden, after GPU completion of its cached surface frame. A window that isn't on screen
-    /// (covered, occluded, hidden or on another Space) doesn't wait to draw: this runs at its
-    /// first frame skipped for that, or a second after it opens with no frame at all.
-    /// Headless tooling skips this unless `--realtime` is passed, which runs it after
-    /// the first frame. May queue a show through the supplied handle.
+    /// First-frame readiness, once per native creation.
+    ///
+    /// Runs at the first `AboutToWait` after the launch turn submits the window's first frame
+    /// (or on Windows, in the idle turn right after) — **not** when the first pixels reach the
+    /// display. To run code once a frame is actually confirmed on screen by the compositor or
+    /// display system, use [`Tx::after_presented`](crate::Tx::after_presented) or
+    /// [`App::on_frame_presented`](Self::on_frame_presented).
+    ///
+    /// Launcher panels call this while hidden, after GPU completion of their cached surface
+    /// frame. A window that isn't on screen (covered, occluded, hidden or on another Space)
+    /// doesn't wait to draw: this runs at its first frame skipped for that, or a second after it
+    /// opens with no frame at all. Headless tooling skips this unless `--realtime` is passed,
+    /// which runs it after the first frame. May queue a show through the supplied handle.
     pub fn on_ready(mut self, f: impl FnMut(&crate::WindowHandle) + 'static) -> Self {
         self.on_ready = Some(Box::new(f));
         self

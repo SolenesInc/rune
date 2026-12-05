@@ -6,7 +6,7 @@
 use super::ring::decode_f32_le_into;
 use super::{AudioInputDevice, AudioInputError, SharedInput};
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const K_AUDIO_OBJECT_SYSTEM_OBJECT: u32 = 1;
@@ -349,6 +349,15 @@ pub(super) fn list_devices() -> Vec<AudioInputDevice> {
 struct CallbackContext {
     shared: Arc<SharedInput>,
     stopping: AtomicBool,
+    scratch: Mutex<Vec<f32>>,
+}
+
+struct CallbackFlagGuard;
+
+impl Drop for CallbackFlagGuard {
+    fn drop(&mut self) {
+        IN_AUDIO_CALLBACK.set(false);
+    }
 }
 
 struct SendQueue(*mut c_void);
@@ -365,6 +374,32 @@ pub(super) struct PlatformHandle {
     ctx: SendCtx,
 }
 
+/// The queue and context of a stream that is still opening: disposed unless
+/// [`Opening::disarm`] hands them to the live [`PlatformHandle`], so every failed step of
+/// `open_stream` tears the queue down without its own `dispose_queue` call.
+struct Opening(Option<(SendQueue, SendCtx)>);
+
+impl Opening {
+    /// Takes ownership of the queue `AudioQueueNewInput` made and the boxed callback context.
+    fn new(queue: *mut c_void, ctx: *mut CallbackContext) -> Self {
+        Self(Some((SendQueue(queue), SendCtx(ctx))))
+    }
+
+    /// The live handle. The queue stays running and the context stays owned by it.
+    fn disarm(mut self) -> PlatformHandle {
+        let (queue, ctx) = self.0.take().expect("an opening is armed until it is disarmed");
+        PlatformHandle { queue, ctx }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some((queue, ctx)) = self.0.take() {
+            dispose_queue(queue, ctx);
+        }
+    }
+}
+
 impl PlatformHandle {
     pub(super) fn stop(self) {
         // SAFETY: `ctx.0` remains alive until after `AudioQueueDispose` finishes.
@@ -373,9 +408,10 @@ impl PlatformHandle {
             // Avoid synchronous dispose deadlock if invoked from inside the AudioQueue callback.
             let queue = self.queue;
             let ctx = self.ctx;
-            let _ = std::thread::Builder::new()
+            std::thread::Builder::new()
                 .name("rune-audio-input-stop".into())
-                .spawn(move || dispose_queue(queue, ctx));
+                .spawn(move || dispose_queue(queue, ctx))
+                .ok();
         } else {
             dispose_queue(self.queue, self.ctx);
         }
@@ -403,28 +439,31 @@ unsafe extern "C" fn input_callback(
     if in_user_data.is_null() || in_buffer.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         IN_AUDIO_CALLBACK.set(true);
+        let _flag_guard = CallbackFlagGuard;
         // SAFETY: `in_user_data` points to the live `CallbackContext` owned by `PlatformHandle`.
         let ctx = unsafe { &*(in_user_data.cast::<CallbackContext>()) };
         if !ctx.stopping.load(Ordering::Acquire) && !ctx.shared.is_stopped() {
             // SAFETY: AudioToolbox owns `in_buffer` for the duration of this callback.
             let buf = unsafe { &*in_buffer };
             let byte_len = buf.audio_data_byte_size as usize;
-            if !buf.audio_data.is_null() && byte_len >= 4 {
+            if !buf.audio_data.is_null()
+                && byte_len >= 4
+                && let Ok(mut scratch) = ctx.scratch.try_lock()
+            {
                 // SAFETY: `audio_data` is valid for `audio_data_byte_size` bytes.
                 let bytes = unsafe { std::slice::from_raw_parts(buf.audio_data.cast::<u8>(), byte_len) };
-                let mut samples = Vec::new();
-                decode_f32_le_into(bytes, &mut samples);
-                ctx.shared.push_captured(&samples);
+                decode_f32_le_into(bytes, &mut scratch);
+                ctx.shared.push_captured(&scratch);
             }
             if !ctx.stopping.load(Ordering::Acquire) && !ctx.shared.is_stopped() {
                 // SAFETY: Re-enqueues the buffer into the active input queue.
                 let _ = unsafe { AudioQueueEnqueueBuffer(in_aq, in_buffer, 0, std::ptr::null()) };
             }
         }
-        IN_AUDIO_CALLBACK.set(false);
-    }));
+    }))
+    .ok();
 }
 
 pub(super) fn open_stream(
@@ -459,9 +498,12 @@ pub(super) fn open_stream(
         reserved: 0,
     };
 
+    let frames_per_buf = (sample_rate / 50).clamp(256, 4_096);
+    let scratch_cap = (frames_per_buf as usize).saturating_mul(usize::from(channels));
     let ctx_ptr = Box::into_raw(Box::new(CallbackContext {
         shared: Arc::clone(shared),
         stopping: AtomicBool::new(false),
+        scratch: Mutex::new(Vec::with_capacity(scratch_cap)),
     }));
     let mut queue: *mut c_void = std::ptr::null_mut();
     // SAFETY: Passes valid ASBD, C callback, and heap-allocated `CallbackContext`.
@@ -481,6 +523,8 @@ pub(super) fn open_stream(
         unsafe { drop(Box::from_raw(ctx_ptr)) };
         return Err(AudioInputError::OpenFailed(format!("AudioQueueNewInput failed (OSStatus {status})")));
     }
+    // From here on every failure disposes the queue and its callback context through this guard.
+    let opening = Opening::new(queue, ctx_ptr);
 
     if let Some(uid) = device_id {
         // SAFETY: Creates a temporary UTF-8 `CFStringRef` and assigns it as the queue's device.
@@ -494,7 +538,6 @@ pub(super) fn open_stream(
             )
         };
         if cf_uid.is_null() {
-            dispose_queue(SendQueue(queue), SendCtx(ctx_ptr));
             return Err(AudioInputError::OpenFailed("couldn't allocate CoreFoundation device UID".to_owned()));
         }
         // SAFETY: Sets `kAudioQueueProperty_CurrentDevice` using a pointer to the `CFStringRef`.
@@ -509,21 +552,18 @@ pub(super) fn open_stream(
         // SAFETY: Releases the temporary `CFStringRef`.
         unsafe { CFRelease(cf_uid) };
         if prop_status != 0 {
-            dispose_queue(SendQueue(queue), SendCtx(ctx_ptr));
             return Err(AudioInputError::DeviceNotFound(format!(
                 "couldn't bind audio queue to device '{uid}' (OSStatus {prop_status})"
             )));
         }
     }
 
-    let frames_per_buf = (sample_rate / 50).clamp(256, 4_096);
     let buffer_bytes = frames_per_buf.saturating_mul(bytes_per_frame);
     for _ in 0..NUM_AUDIO_QUEUE_BUFFERS {
         let mut buf: *mut AudioQueueBuffer = std::ptr::null_mut();
         // SAFETY: Allocates and enqueues capture buffers owned by `queue`.
         let alloc_status = unsafe { AudioQueueAllocateBuffer(queue, buffer_bytes, &mut buf) };
         if alloc_status != 0 || buf.is_null() {
-            dispose_queue(SendQueue(queue), SendCtx(ctx_ptr));
             return Err(AudioInputError::OpenFailed(format!(
                 "AudioQueueAllocateBuffer failed (OSStatus {alloc_status})"
             )));
@@ -531,7 +571,6 @@ pub(super) fn open_stream(
         // SAFETY: Enqueues the newly allocated buffer.
         let enq_status = unsafe { AudioQueueEnqueueBuffer(queue, buf, 0, std::ptr::null()) };
         if enq_status != 0 {
-            dispose_queue(SendQueue(queue), SendCtx(ctx_ptr));
             return Err(AudioInputError::OpenFailed(format!(
                 "AudioQueueEnqueueBuffer failed (OSStatus {enq_status})"
             )));
@@ -541,10 +580,38 @@ pub(super) fn open_stream(
     // SAFETY: Starts the configured input queue.
     let start_status = unsafe { AudioQueueStart(queue, std::ptr::null()) };
     if start_status != 0 {
-        dispose_queue(SendQueue(queue), SendCtx(ctx_ptr));
         return Err(AudioInputError::OpenFailed(format!("AudioQueueStart failed (OSStatus {start_status})")));
     }
 
     shared.set_resolved_device_id(resolved_uid);
-    Ok(PlatformHandle { queue: SendQueue(queue), ctx: SendCtx(ctx_ptr) })
+    Ok(opening.disarm())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_flag_guard_resets_thread_local_on_panic_and_scratch_reuses_capacity() {
+        assert!(!IN_AUDIO_CALLBACK.get());
+        let res = std::panic::catch_unwind(|| {
+            IN_AUDIO_CALLBACK.set(true);
+            let _guard = CallbackFlagGuard;
+            assert!(IN_AUDIO_CALLBACK.get());
+            panic!("simulated unwind inside audio callback");
+        });
+        assert!(res.is_err());
+        assert!(!IN_AUDIO_CALLBACK.get(), "RAII guard must reset IN_AUDIO_CALLBACK on unwind");
+
+        let mut scratch = Vec::with_capacity(512);
+        let initial_ptr = scratch.as_ptr();
+        let initial_cap = scratch.capacity();
+        let pcm_bytes: Vec<u8> = (0..256).flat_map(|i| ((i as f32) * 0.001).to_le_bytes()).collect();
+        for _ in 0..8 {
+            decode_f32_le_into(&pcm_bytes, &mut scratch);
+            assert_eq!(scratch.len(), 256);
+            assert_eq!(scratch.as_ptr(), initial_ptr);
+            assert_eq!(scratch.capacity(), initial_cap);
+        }
+    }
 }

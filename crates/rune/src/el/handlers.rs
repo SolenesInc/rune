@@ -295,6 +295,8 @@ pub struct Drag {
     pub dy: f32,
     /// Scratch kept across one gesture's phases (e.g. a grab offset).
     pub data: f32,
+    /// Two-component scratch kept across one gesture's phases (e.g. a 2D grab offset).
+    pub(crate) data_xy: [f32; 2],
     /// Which click of a run the press is, the same on every phase: 1, then 2 and 3 (and on, as
     /// AppKit's `clickCount`) for presses on this element each within the double-click
     /// interval and 4 pt of the one before. A press that drags past 4 pt ends the run. A text
@@ -378,6 +380,18 @@ impl Drag {
     /// and where the system hides window positions (Wayland).
     pub fn screen_point(&self) -> Option<(i32, i32)> {
         self.screen
+    }
+
+    /// Two-component scratch kept across one gesture's phases (as [`Drag::data`] keeps one
+    /// `f32`, for a 2D grab offset or starting position). Starts at `[0.0, 0.0]` on
+    /// `Phase::Down`.
+    pub fn data_xy(&self) -> [f32; 2] {
+        self.data_xy
+    }
+
+    /// Stores two-component scratch for the remaining phases of this gesture.
+    pub fn set_data_xy(&mut self, value: [f32; 2]) {
+        self.data_xy = value;
     }
 }
 
@@ -620,6 +634,27 @@ impl El {
         self.handlers.pointer_lock = Some(Rc::new(move |s, delta, tx| f(downcast::<S>(s), delta, tx)));
         #[cfg(debug_assertions)]
         { self.handlers.sites.pointer_lock = Some(std::panic::Location::caller()); }
+        self
+    }
+
+    /// Marks this element's handlers and text edits as local to the active window in shared-state
+    /// windows ([`App::shared_window`](crate::App::shared_window), [`Tx::open_shared_window`])
+    /// and sibling web islands ([`WebIsland`](crate::WebIsland)).
+    ///
+    /// When `true`, running a handler or edit bound to this element—or to a descendant that does
+    /// not override it with `local_only(false)`—commits this window's own view normally without
+    /// bumping the shared revision or waking peer windows. This lets `Tx`-less handlers such as
+    /// [`El::on_edit`], [`El::on_press`], [`El::on_hover`], and [`El::on_double_press`] (as well
+    /// as typing, caret moves, pastes, and IME edits in a [`text_input`](crate::text_input)) stay
+    /// local to the active window just like calling [`Tx::local_only`].
+    ///
+    /// Pass `false` on a descendant inside a `local_only(true)` subtree to restore shared-window
+    /// invalidation for that control.
+    pub fn local_only(mut self, local_only: bool) -> Self {
+        self.handlers.local_only = Some(local_only);
+        if let Some(input) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            input.local_only = local_only;
+        }
         self
     }
 }

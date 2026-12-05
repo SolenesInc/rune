@@ -340,7 +340,7 @@ impl MarkdownStyle {
     }
 }
 
-impl Renderer {
+impl Renderer<'_> {
     fn head_font(&self) -> TextStyle {
         self.cell_font(TextStyle { weight: self.s.table_head_weight.unwrap_or(self.s.strong_weight), ..self.s.table_font.unwrap_or(self.s.body) })
     }
@@ -360,6 +360,24 @@ impl Renderer {
 
     fn cell_font(&self, f: TextStyle) -> TextStyle {
         if self.s.table_tabular { TextStyle { features: with_tnum(f.features), ..f } } else { f }
+    }
+
+    /// Builds one table row (header or body) through the settled-row digest, so a build that
+    /// resolves no digest styles and builds directly and one that does reuses the cached element.
+    fn memoized_table_row(
+        &self,
+        settled: bool,
+        digest: impl FnOnce() -> Option<(u64, u64)>,
+        style: impl FnOnce(El) -> El,
+        build: impl FnOnce() -> El,
+    ) -> El {
+        match settled.then(digest).flatten() {
+            Some(digest) => rune::memo::cached(digest, || {
+                super::memo::note_block_build();
+                style(build())
+            }),
+            None => style(build()),
+        }
     }
 
     pub(super) fn table(&self, t: &Table, pre: Option<&super::memo::PreTable>, head_maps: &[SpanMap], row_maps: &[Vec<SpanMap>], top_level: bool) -> El {
@@ -415,6 +433,15 @@ impl Renderer {
                 None => frame = frame.radius(6.0).fill(fill),
             }
         }
+        if self.streaming {
+            match fixed {
+                Some(_) => {
+                    decor = decor.growth_card(0.0, 38.0);
+                    frame = frame.growth_card(0.0, 38.0);
+                }
+                None => frame = frame.growth_card(0.0, 38.0),
+            }
+        }
         let widths = fixed.as_ref().map(|(w, _)| w.as_slice());
         let table_dir = super::bidi::table_dir(t);
         let head_font = self.head_font();
@@ -448,15 +475,15 @@ impl Renderer {
             // The header's overflow stops at the frame's rounded top corners.
             let round = ring.is_some() || fill.is_some();
             let r = (6.0 - inset).max(0.0);
-            let head_extra = hash_of((1u8, round, r.to_bits()));
+            let live_cols = self.streaming && t.open;
+            let head_extra = hash_of((1u8, round, r.to_bits(), live_cols));
             let style_head = |h: El| if round { h.clip_corners([r, r, 0.0, 0.0]) } else { h.clip_soft(0.0) };
-            let head = match self.settled_table_row_digest(&t.head, pre.map(|p| &p.head), head_maps, &t.align, table_dir, &cols.natural, &cols.min, widths, head_font, s.table_head_text, head_pad, "columnheader", "th", head_extra) {
-                Some(digest) => rune::memo::cached(digest, || {
-                    super::memo::note_block_build();
-                    style_head(build_head())
-                }),
-                None => style_head(build_head()),
-            };
+            let head = self.memoized_table_row(
+                true,
+                || self.settled_table_row_digest(&t.head, pre.map(|p| &p.head), head_maps, &t.align, table_dir, &cols.natural, &cols.min, widths, head_font, s.table_head_text, head_pad, "columnheader", "th", head_extra),
+                style_head,
+                build_head,
+            );
             frame = frame.child(head);
             if !t.rows.is_empty() {
                 let mut rows = col().key("tbc").w_full().clip_rounded(body.radius);
@@ -468,18 +495,19 @@ impl Renderer {
                     let rmap = row_maps.get(i).map_or(&[][..], Vec::as_slice);
                     let rpre = pre.and_then(|p| p.rows.get(i));
                     let rkey = format!("r{i}");
-                    let extra = hash_of((2u8, bordered));
+                    let extra = hash_of((2u8, bordered, live_cols));
                     let style_row = |row: El| if bordered { row.border_sides([0.0, 0.0, s.line, 0.0], s.table_rule).border_layout() } else { row };
-                    let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra)).flatten() {
-                        Some(digest) => rune::memo::cached(digest, || {
-                            super::memo::note_block_build();
-                            style_row(row_at(i, cells))
-                        }),
-                        None => style_row(row_at(i, cells)),
-                    };
+                    let row = self.memoized_table_row(
+                        settled,
+                        || self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra),
+                        style_row,
+                        || row_at(i, cells),
+                    );
                     rows = rows.child(row);
                 }
+                let rows = if self.streaming { rows.growth_card(inset, 0.0) } else { rows };
                 let card = col().key("tb").w_full().radius(body.radius).fill(body.fill);
+                let card = if self.streaming { card.growth_card(inset, 0.0) } else { card };
                 frame = frame.child(body.shadows.iter().fold(card, |c, sh| c.box_shadow(*sh)).child(rows));
             }
         } else {
@@ -493,18 +521,18 @@ impl Renderer {
             // frame's corners, so it rounds by the radius left inside the inset.
             let r = (6.0 - inset).max(0.0);
             let b = if t.rows.is_empty() { r } else { 0.0 };
-            let head_extra = hash_of((3u8, ring.is_some(), r.to_bits(), b.to_bits()));
+            let live_cols = self.streaming && t.open;
+            let head_extra = hash_of((3u8, ring.is_some(), r.to_bits(), b.to_bits(), live_cols));
             let style_head = |h: El| {
                 let h = h.fill(s.table_head_fill);
                 if ring.is_some() { h.clip_corners([r, r, b, b]) } else { h }
             };
-            let head = match self.settled_table_row_digest(&t.head, pre.map(|p| &p.head), head_maps, &t.align, table_dir, &cols.natural, &cols.min, widths, head_font, s.table_head_text, head_pad, "columnheader", "th", head_extra) {
-                Some(digest) => rune::memo::cached(digest, || {
-                    super::memo::note_block_build();
-                    style_head(build_head())
-                }),
-                None => style_head(build_head()),
-            };
+            let head = self.memoized_table_row(
+                true,
+                || self.settled_table_row_digest(&t.head, pre.map(|p| &p.head), head_maps, &t.align, table_dir, &cols.natural, &cols.min, widths, head_font, s.table_head_text, head_pad, "columnheader", "th", head_extra),
+                style_head,
+                build_head,
+            );
             frame = frame.child(head);
             for (i, cells) in t.rows.iter().enumerate() {
                 let sep = rule(format!("s{i}"));
@@ -514,15 +542,14 @@ impl Renderer {
                 let rpre = pre.and_then(|p| p.rows.get(i));
                 let rkey = format!("r{i}");
                 let round_bottom = ring.is_some() && s.table_row_hover.is_some() && i + 1 == t.rows.len();
-                let extra = if round_bottom { hash_of((4u8, true, r.to_bits())) } else { 4 };
+                let extra = if round_bottom { hash_of((4u8, true, r.to_bits(), live_cols)) } else { hash_of((4u8, false, live_cols)) };
                 let style_row = |row: El| if round_bottom { row.clip_corners([0.0, 0.0, r, r]) } else { row };
-                let row = match settled.then(|| self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra)).flatten() {
-                    Some(digest) => rune::memo::cached(digest, || {
-                        super::memo::note_block_build();
-                        style_row(row_at(i, cells))
-                    }),
-                    None => style_row(row_at(i, cells)),
-                };
+                let row = self.memoized_table_row(
+                    settled,
+                    || self.settled_table_row_digest(cells, rpre, rmap, &t.align, table_dir, &cols.natural, &cols.min, widths, body_font, s.table_text.unwrap_or(s.text), s.table_pad, "cell", &rkey, extra),
+                    style_row,
+                    || row_at(i, cells),
+                );
                 frame = frame.child(sep).child(row);
             }
             if ring.is_none() {
@@ -571,6 +598,9 @@ impl Renderer {
             None => decor,
         };
         let mut viewport = col().key("scroll").w_full().scroll_x().clip_rounded(6.0);
+        if self.streaming {
+            viewport = viewport.growth_card(0.0, 38.0);
+        }
         if self.s.table_fade > 0.0 {
             viewport = viewport.scroll_edge_fade(self.s.table_fade);
         }
@@ -594,6 +624,7 @@ impl Renderer {
         };
         for (j, (natural, min)) in cols.natural.iter().zip(&cols.min).enumerate() {
             let inl = cells.get(j).unwrap_or(&empty);
+            let resolved = self.resolve_links(inl);
             let col_align = if self.s.table_align { t.align.get(j).copied().unwrap_or_default() } else { Align::Start };
             // A cell's words read their own way, and its column keeps the table's alignment: a
             // path in an Arabic table still starts at the column's right.
@@ -603,7 +634,7 @@ impl Renderer {
                 Align::End if dir.is_some() && dir != table_dir => Align::Start,
                 a => a,
             };
-            let mut cell_text = rich(inl.text.clone(), self.spans(inl, font)).font(font).color(color).align(align);
+            let mut cell_text = rich(inl.text.clone(), self.spans_resolved(&resolved, font)).font(font).color(color).align(align).wrap_greedy();
             if self.wrap_anywhere {
                 cell_text = cell_text.wrap_anywhere();
             }
@@ -628,11 +659,24 @@ impl Renderer {
             };
             // Clipped: a word wider than a shrunk column (or a row still streaming in) must
             // not run into the next column.
-            let cell = cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j)));
+            let live_cols = self.streaming && t.open;
+            let col_spring = rune::Spring::new(0.20, 0.0);
+            let mut cell = cell
+                .pl(self.pad_left(j, pad_x))
+                .pr(pad_x)
+                .py(pad_y)
+                .clip_soft(0.0);
+            if live_cols {
+                cell = cell.animate_layout().animated_changes().frame_motion(col_spring);
+            }
+            let cell = cell.child(self.select_inline_resolved(content, &resolved, maps.get(j)));
             let col_rule = self.s.table_col_rule.filter(|_| j > 0);
             if widest_first && full {
                 let share = natural / total;
-                let gap = |key: String, g: f32| el().key(key).grow(g).a11y_hidden();
+                let gap = |key: String, g: f32| {
+                    let g = el().key(key).grow(g).a11y_hidden();
+                    if live_cols { g.animate_layout().animated_changes().frame_motion(col_spring) } else { g }
+                };
                 match col_align {
                     Align::Start => r = r.child(with_col_rule(cell, col_rule)).child(gap(format!("g{j}"), share)),
                     Align::End => r = r.child(with_col_rule(gap(format!("g{j}"), share), col_rule)).child(cell),
@@ -700,15 +744,16 @@ impl Renderer {
                 if inl.text.is_empty() {
                     continue;
                 }
-                let spans = self.spans(inl, font);
+                let resolved = self.resolve_links(inl);
+                let spans = self.spans_resolved(&resolved, font);
                 // Unrounded, as a browser's table layout sums them; a hair over, so a cell at
                 // its column's natural width never wraps its last word.
                 let (min, max) = self.emoji_content_widths(inl, font, rune::text::content_widths(&inl.text, &spans, font));
                 // Closed code spans keep their non-hanging `CLOSE` padding in `inl.text`, so
                 // `content_widths` already counts it; only a streaming open code span whose
                 // closing pad was dropped by `stream::drop_closing_pad` still needs it added.
-                let in_link = |a: usize, b: usize| inl.links.iter().any(|l| l.0 <= a && b <= l.1);
-                let open_end = inl.spans.iter().any(|c| c.2 == Style::Code && c.1 >= inl.text.len() && !in_link(c.0, c.1));
+                let in_link = |a: usize, b: usize| resolved.links.iter().any(|l| l.0 <= a && b <= l.1);
+                let open_end = resolved.spans.iter().any(|c| c.2 == Style::Code && c.1 >= resolved.text.len() && !in_link(c.0, c.1));
                 let pad = if open_end { self.s.inline_code_pad } else { 0.0 };
                 natural[j] = max + pad + 0.01;
                 fit[j] = min + pad + 0.01;

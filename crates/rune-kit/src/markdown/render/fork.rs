@@ -38,7 +38,7 @@ pub(in crate::markdown) struct Place {
     outer: Flow,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     pub(in crate::markdown) fn flow_font(&self, style: TextStyle) -> TextStyle {
         TextStyle { italic: style.italic || self.flow.get().italic, ..style }
     }

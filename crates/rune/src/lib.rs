@@ -65,6 +65,9 @@ pub(crate) use rune_image::pixels;
 pub(crate) use rune_media::audio;
 pub(crate) use rune_media::recorder;
 pub(crate) use rune_media::video;
+pub(crate) use runtime::SceneSetup;
+pub(crate) use runtime::with_scene_clock;
+pub(crate) use runtime::with_scene_setup;
 pub(crate) use tooling::virtual_desktop as desktop;
 pub(crate) use window::titlebar;
 
@@ -82,6 +85,7 @@ pub use app::WebIsland;
 pub use app_drag::ActiveAppDragInfo;
 pub use app_drag::AppDragId;
 pub use app_drag::AppDragPreview;
+pub use app_drag::DEFAULT_DRAG_PREVIEW_OPACITY;
 pub use app_drag::DragPayload;
 pub use app_drag::PayloadDragOutcome;
 pub use app_drag::PayloadHover;
@@ -157,6 +161,7 @@ pub use el::CursorImage;
 pub use el::Cycle;
 pub use el::Direction;
 pub use el::Drag;
+pub use el::DragAutoScroll;
 pub use el::DrawnText;
 pub use el::DropDescription;
 pub use el::DropDescriptionKind;
@@ -187,6 +192,7 @@ pub use el::Phase;
 pub use el::PillStyle;
 pub use el::PointerEvent;
 pub use el::PointerPress;
+pub use el::PressActivation;
 pub use el::RadialRadius;
 pub use el::ScrollFade;
 pub use el::ScrollSpec;
@@ -239,11 +245,15 @@ pub use frame::capture::CaptureError;
 pub use frame::capture::FramePixels;
 pub use frame::encoded::FrameEncoded;
 pub use frame::encoded::FrameOutcome;
+pub use frame::after_presented::PresentedOutcome;
 pub use frame::presented::FramePresented;
 #[cfg(feature = "frame-profile")]
 #[doc(hidden)]
 pub use frame::profile::PHASES;
 pub use frame::profile::ThreadCpuMark;
+#[cfg(feature = "frame-profile")]
+#[doc(hidden)]
+pub use frame::profile::take_frame_allocations;
 #[cfg(feature = "frame-profile")]
 #[doc(hidden)]
 pub use frame::profile::take_frame_phases;
@@ -263,6 +273,8 @@ pub use frame::surface_stats::SurfaceCounts;
 pub use frame::surface_stats::SurfaceStats;
 pub use gpu::backend::GpuBackend;
 pub use gpu::backend::describe as describe_gpu;
+#[cfg(target_os = "windows")]
+pub use gpu::dx12_compiler::set_dxc_path;
 pub use gpu::memory::GpuMemoryPolicy;
 #[cfg(all(target_vendor = "apple", feature = "metal-backend"))]
 #[doc(hidden)]
@@ -282,6 +294,7 @@ pub use image::ImageFilter;
 pub use image::ImageId;
 pub use image::ImageLimits;
 pub use image::PixelsWrap;
+pub use image::RgbaError;
 pub use input::canvas_input::GesturePhase;
 pub use input::canvas_input::MagnifyEvent;
 pub use input::canvas_input::PointerButton;
@@ -326,6 +339,7 @@ pub use message_dialog::MessageButtonRole;
 pub use message_dialog::MessageDialog;
 pub use message_dialog::MessageKind;
 pub use message_dialog::MessageResult;
+pub use native_menu::AboutPanel;
 pub use native_menu::MenuError;
 pub use native_menu::MenuItem;
 pub use native_surface::NativeSurface;
@@ -454,11 +468,14 @@ pub use render::MAX_BACKDROP_BLURS;
 pub use render::PrewarmEffects;
 pub use render::RendererKind;
 pub use render::gpu_events::GpuEvent;
+pub use render::gpu_events::gpu_ready_instant;
 pub use render::gpu_events::on_gpu;
 pub use render::prewarm_gpu;
 pub use render::prewarm_gpu_on;
 pub use render::prewarm_gpu_with;
+pub use render::set_gpu_limits;
 pub use render::set_gpu_memory_policy;
+pub use render::set_gpu_power_preference;
 pub use render::shutdown_gpu;
 pub use render::warm_gpu;
 pub use render::warm_gpu_cache;
@@ -536,6 +553,7 @@ pub use runtime::Picked;
 pub use runtime::Pose;
 pub use runtime::ResolvedTextStyle;
 pub use runtime::Runtime;
+pub use runtime::SceneClock;
 pub use runtime::SelectedText;
 pub use runtime::SelectionChange;
 pub use runtime::ShownLink;
@@ -553,6 +571,9 @@ pub use runtime::commit_generation;
 pub use runtime::path_segment;
 #[doc(hidden)]
 pub use runtime::register_thread_rest_hook;
+pub use runtime::scene_clock;
+pub use runtime::scene_focus;
+pub use runtime::scene_hover;
 #[doc(hidden)]
 pub use runtime::scroll_watch_state;
 pub use session_lock::SessionLockEvent;
@@ -617,7 +638,6 @@ pub use tooling::Chrome;
 pub use tooling::RELAUNCH_DROPS;
 pub use tooling::extra_args;
 pub use tooling::is_headless;
-#[cfg(not(target_arch = "wasm32"))]
 pub use tooling::process_age;
 pub use tooling::run;
 pub use tooling::run_windows;
@@ -715,96 +735,4 @@ macro_rules! android_main {
             }
         };
     };
-}
-
-/// The logical clock a scene fn (`AppSpec::scenes`) builds its state against. `--scene` starts
-/// at time zero.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[non_exhaustive]
-pub struct SceneClock {
-    pub now: f64,
-    pub dt: f64,
-}
-
-thread_local! {
-    static SCENE_CLOCK: std::cell::Cell<SceneClock> = const { std::cell::Cell::new(SceneClock { now: 0.0, dt: 0.0 }) };
-}
-
-/// Readable from scene fns, `AppSpec::init` and `AppSpec::setup`; zero anywhere else.
-pub fn scene_clock() -> SceneClock {
-    SCENE_CLOCK.get()
-}
-
-/// Runs `f` (a scene fn or `init`) with `clock` as the scene clock.
-pub(crate) fn with_scene_clock<T>(clock: SceneClock, f: impl FnOnce() -> T) -> T {
-    struct Restore(SceneClock);
-    impl Drop for Restore {
-        fn drop(&mut self) { SCENE_CLOCK.set(self.0); }
-    }
-
-    let _restore = Restore(SCENE_CLOCK.replace(clock));
-    f()
-}
-
-/// Hover and keyboard focus recorded during a scene fn (`AppSpec::scenes`, `AppSpec::init`,
-/// `AppSpec::setup`, or a Playground story) via [`scene_hover`] and [`scene_focus`], applied
-/// after initial layout and before snapshot capture.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SceneSetup {
-    pub(crate) hover: Option<String>,
-    pub(crate) focus: Option<(String, bool)>,
-}
-
-impl SceneSetup {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.hover.is_none() && self.focus.is_none()
-    }
-
-    pub(crate) fn merge(&mut self, other: Self) {
-        if other.hover.is_some() { self.hover = other.hover; }
-        if other.focus.is_some() { self.focus = other.focus; }
-    }
-}
-
-thread_local! {
-    static SCENE_SETUP: std::cell::RefCell<SceneSetup> = const {
-        std::cell::RefCell::new(SceneSetup { hover: None, focus: None })
-    };
-}
-
-/// Place the pointer at the shown centre of the element keyed `key` once the scene lays out,
-/// settling hover tracks, hover groups and `on_hover_change` before frame 0 renders or snaps.
-///
-/// Callable from scene fns (`AppSpec::scenes`, `rune-register`, `Playground`), `AppSpec::init`
-/// and `AppSpec::setup`; a later call replaces an earlier one. Does nothing if no shown
-/// element matches `key`.
-pub fn scene_hover(key: impl Into<String>) {
-    SCENE_SETUP.with(|cell| cell.borrow_mut().hover = Some(key.into()));
-}
-
-/// Focus the element keyed `key` (or its first focusable child or inline link, as
-/// [`Tx::focus`]) once the scene lays out, showing its focus ring when `ring` is `true`.
-///
-/// Callable from scene fns (`AppSpec::scenes`, `rune-register`, `Playground`), `AppSpec::init`
-/// and `AppSpec::setup`; a later call replaces an earlier one. Does nothing if no shown,
-/// focusable element matches `key`.
-pub fn scene_focus(key: impl Into<String>, ring: bool) {
-    SCENE_SETUP.with(|cell| cell.borrow_mut().focus = Some((key.into(), ring)));
-}
-
-/// Runs `f` (a scene fn, `init`, `setup`, or Playground story) with a fresh scene setup buffer
-/// and returns its result alongside any [`scene_hover`] / [`scene_focus`] calls it recorded.
-pub(crate) fn with_scene_setup<T>(f: impl FnOnce() -> T) -> (T, SceneSetup) {
-    struct Restore(SceneSetup);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SCENE_SETUP.with(|cell| *cell.borrow_mut() = std::mem::take(&mut self.0));
-        }
-    }
-
-    let prev = SCENE_SETUP.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    let _restore = Restore(prev);
-    let out = f();
-    let setup = SCENE_SETUP.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    (out, setup)
 }

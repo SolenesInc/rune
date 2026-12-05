@@ -55,14 +55,84 @@ enum RenderFrame<'a> {
     },
 }
 
-impl Renderer {
+impl<'a> RenderFrame<'a> {
+    /// A block list frame at its start, with no pending block.
+    fn blocks(
+        blocks: &'a [Block],
+        pre: Option<&'a [Rc<memo::PreBlock>]>,
+        maps: &'a [BlockMap],
+        top_level: bool,
+        in_item: bool,
+        open_tail: bool,
+        allow_memo: bool,
+        col: El,
+    ) -> Self {
+        RenderFrame::Blocks {
+            blocks,
+            pre,
+            maps,
+            names: rendered_keys(blocks.len(), &[]),
+            top_level,
+            in_item,
+            open_tail,
+            allow_memo,
+            idx: 0,
+            prev_mb: 0.0,
+            after_heading: false,
+            last_dir: None,
+            col,
+            pending: None,
+        }
+    }
+
+    fn quote(
+        quote_block: &'a Block,
+        alert: Option<Alert>,
+        inner: &'a [Block],
+        inner_maps: &'a [BlockMap],
+        saved_flow: Flow,
+        first_task: usize,
+    ) -> Self {
+        RenderFrame::Quote { quote_block, alert, inner, inner_maps, saved_flow, first_task }
+    }
+
+    fn list(
+        list_block: &'a Block,
+        start: Option<u64>,
+        items: &'a [Vec<Block>],
+        pre_items: Option<&'a [memo::PreItem]>,
+        item_maps: &'a [Vec<BlockMap>],
+        saved_flow: Flow,
+        indent: f32,
+        open_tail: bool,
+        allow_memo: bool,
+    ) -> Self {
+        RenderFrame::List {
+            list_block,
+            start,
+            items,
+            pre_items,
+            item_maps,
+            saved_flow,
+            indent,
+            space: None,
+            open_tail,
+            allow_memo,
+            idx: 0,
+            col: list_container(start),
+            pending_item: None,
+        }
+    }
+}
+
+impl Renderer<'_> {
     /// The flow inside a block quote, or inside a GFM alert, which keeps the text's own look
     /// beside its 3 point bar.
     fn quoted_flow(&self, outer: Flow, alert: Option<Alert>) -> Flow {
         let q = self.s.quote;
         match alert {
-            None => Flow { ink: q.text.or(outer.ink), inset: outer.inset + q.width + q.pad, italic: outer.italic || q.italic, measure: outer.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..outer },
-            Some(_) => Flow { inset: outer.inset + 3.0 + q.pad, measure: outer.measure.map(|m| (m - 3.0 - q.pad).max(0.0)), ..outer },
+            None => Flow { ink: q.text.or(outer.ink), inset: outer.inset + q.width + q.pad, quoted: true, italic: outer.italic || q.italic, measure: outer.measure.map(|m| (m - q.width - q.pad).max(0.0)), ..outer },
+            Some(_) => Flow { inset: outer.inset + 3.0 + q.pad, quoted: true, measure: outer.measure.map(|m| (m - 3.0 - q.pad).max(0.0)), ..outer },
         }
     }
 
@@ -84,7 +154,7 @@ impl Renderer {
             .expanded(shown)
             .w_full()
             .child(marker)
-            .child(self.para(summary, summary_map, s.body, s.text).grow(1.0).shrink());
+            .child(self.para(summary, summary_map, s.body, s.text, false).grow(1.0).shrink());
         if let Some(measure) = self.flow.get().measure {
             head = head.max_w(measure);
         }
@@ -116,7 +186,7 @@ impl Renderer {
                 names: rendered_keys(blocks.len(), keys),
                 top_level,
                 in_item: false,
-                open_tail: self.streaming,
+                open_tail: self.streaming || self.reveal_lines.is_some(),
                 allow_memo: true,
                 idx: 0,
                 prev_mb: 0.0,
@@ -147,23 +217,8 @@ impl Renderer {
                 self.flow.set(self.quoted_flow(saved, b.alert()));
                 self.run_frames(
                     vec![
-                        RenderFrame::Quote { quote_block: b, alert: b.alert(), inner, inner_maps, saved_flow: saved, first_task },
-                        RenderFrame::Blocks {
-                            blocks: inner,
-                            pre: pb.map(|p| &*p.inner),
-                            maps: inner_maps,
-                            names: rendered_keys(inner.len(), &[]),
-                            top_level: false,
-                            in_item: false,
-                            open_tail: false,
-                            allow_memo: false,
-                            idx: 0,
-                            prev_mb: 0.0,
-                            after_heading: false,
-                            last_dir: None,
-                            col: col().w_full(),
-                            pending: None,
-                        },
+                        RenderFrame::quote(b, b.alert(), inner, inner_maps, saved, first_task),
+                        RenderFrame::blocks(inner, pb.map(|p| &*p.inner), inner_maps, false, false, false, false, col().w_full()),
                     ],
                     dirs,
                     quote_plain_cache,
@@ -174,22 +229,7 @@ impl Renderer {
                 self.run_frames(
                     vec![
                         RenderFrame::Details { summary, summary_map, open: *open, at },
-                        RenderFrame::Blocks {
-                            blocks: body,
-                            pre: pb.map(|p| &*p.inner),
-                            maps: body_maps,
-                            names: rendered_keys(body.len(), &[]),
-                            top_level: false,
-                            in_item: false,
-                            open_tail: false,
-                            allow_memo: false,
-                            idx: 0,
-                            prev_mb: 0.0,
-                            after_heading: false,
-                            last_dir: None,
-                            col: col().w_full(),
-                            pending: None,
-                        },
+                        RenderFrame::blocks(body, pb.map(|p| &*p.inner), body_maps, false, false, false, false, col().w_full()),
                     ],
                     dirs,
                     quote_plain_cache,
@@ -203,21 +243,7 @@ impl Renderer {
                     _ => self.s.list_indent,
                 };
                 self.run_frames(
-                    vec![RenderFrame::List {
-                        list_block: b,
-                        start: *start,
-                        items,
-                        pre_items: pb.map(|p| &*p.items),
-                        item_maps,
-                        saved_flow: saved,
-                        indent,
-                        space: None,
-                        open_tail: false,
-                        allow_memo: false,
-                        idx: 0,
-                        col: list_container(*start),
-                        pending_item: None,
-                    }],
+                    vec![RenderFrame::list(b, *start, items, pb.map(|p| &*p.items), item_maps, saved, indent, false, false)],
                     dirs,
                     quote_plain_cache,
                 )
@@ -328,8 +354,8 @@ impl Renderer {
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
                                 self.flow.set(self.quoted_flow(saved, b.alert()));
-                                stack.push(RenderFrame::Quote { quote_block: b, alert: b.alert(), inner, inner_maps, saved_flow: saved, first_task });
-                                stack.push(RenderFrame::Blocks { blocks: inner, pre: pb.map(|p| &*p.inner), maps: inner_maps, names: rendered_keys(inner.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
+                                stack.push(RenderFrame::quote(b, b.alert(), inner, inner_maps, saved, first_task));
+                                stack.push(RenderFrame::blocks(inner, pb.map(|p| &*p.inner), inner_maps, false, false, child_open_tail, am, col().w_full()));
                                 descended = true;
                                 break;
                             }
@@ -337,7 +363,7 @@ impl Renderer {
                                 *pending = Some((key, top, prose, cap_prose, own, place));
                                 let (at, summary_map, body_maps) = details_maps(map);
                                 stack.push(RenderFrame::Details { summary, summary_map, open: *open, at });
-                                stack.push(RenderFrame::Blocks { blocks: body, pre: pb.map(|p| &*p.inner), maps: body_maps, names: rendered_keys(body.len(), &[]), top_level: false, in_item: false, open_tail: child_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
+                                stack.push(RenderFrame::blocks(body, pb.map(|p| &*p.inner), body_maps, false, false, child_open_tail, am, col().w_full()));
                                 descended = true;
                                 break;
                             }
@@ -349,12 +375,15 @@ impl Renderer {
                                     Some([bullets, numbers]) if saved.lists > 0 => if start.is_some() { numbers } else { bullets },
                                     _ => self.s.list_indent,
                                 };
-                                stack.push(RenderFrame::List { list_block: b, start: *start, items, pre_items: pb.map(|p| &*p.items), item_maps, saved_flow: saved, indent, space: None, open_tail: child_open_tail, allow_memo: am, idx: 0, col: list_container(*start), pending_item: None });
+                                stack.push(RenderFrame::list(b, *start, items, pb.map(|p| &*p.items), item_maps, saved, indent, child_open_tail, am));
                                 descended = true;
                                 break;
                             }
                             _ => {
                                 let mut child_el = self.leaf_block(b, pb, map, *top_level);
+                                if let (true, Block::Para(_), Some(lines)) = (child_open_tail, b, self.reveal_lines) {
+                                    child_el = self.revealing(child_el, lines);
+                                }
                                 if attach_trailing
                                     && let Some((gap, trailing_child)) = self.trailing_last_line.borrow_mut().take()
                                 {
@@ -468,7 +497,7 @@ impl Renderer {
                             self.flow.set(Flow { lists: sf.lists + 1, inset: sf.inset + ind, cols: sf.cols, lead: None, ..sf });
                             self.enter_item(None, ind);
                             *pending_item = Some((k, gap_mt, None, true));
-                            stack.push(RenderFrame::Blocks { blocks: item, pre: ipre.map(|p| &*p.inner), maps: imap, names: rendered_keys(item.len(), &[]), top_level: false, in_item: true, open_tail: item_open_tail, allow_memo: false, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
+                            stack.push(RenderFrame::blocks(item, ipre.map(|p| &*p.inner), imap, false, true, item_open_tail, false, col().w_full()));
                         } else {
                             let task = self.tasks.get(task_idx).copied().flatten();
                             let lead = match (task, st) {
@@ -493,7 +522,7 @@ impl Renderer {
                                         self.next_task.set(task_at);
                                         let mut sub_qpc = plain::QuotePlainCache::default();
                                         let b = self.run_frames(
-                                            vec![RenderFrame::Blocks { blocks: item, pre: ipre.map(|p| &*p.inner), maps: imap, names: rendered_keys(item.len(), &[]), top_level: false, in_item: true, open_tail: false, allow_memo: false, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None }],
+                                            vec![RenderFrame::blocks(item, ipre.map(|p| &*p.inner), imap, false, true, false, false, col().w_full())],
                                             dirs,
                                             &mut sub_qpc,
                                         ).shrink();
@@ -514,7 +543,7 @@ impl Renderer {
                                 }
                             }
                             *pending_item = Some((k, gap_mt, task, false));
-                            stack.push(RenderFrame::Blocks { blocks: item, pre: ipre.map(|p| &*p.inner), maps: imap, names: rendered_keys(item.len(), &[]), top_level: false, in_item: true, open_tail: item_open_tail, allow_memo: am, idx: 0, prev_mb: 0.0, after_heading: false, last_dir: None, col: col().w_full(), pending: None });
+                            stack.push(RenderFrame::blocks(item, ipre.map(|p| &*p.inner), imap, false, true, item_open_tail, am, col().w_full()));
                         }
                     } else {
                         let Some(RenderFrame::List { list_block, saved_flow, col: done, .. }) = stack.pop() else { unreachable!() };
@@ -622,13 +651,14 @@ impl Renderer {
             _ => None,
         };
         match b {
-            Block::Para(inl) => self.para(inl, inl_map, s.para_font(self.flow.get().lists), self.flow.get().ink.unwrap_or(s.text)),
+            Block::Para(inl) => self.para(inl, inl_map, s.para_font(self.flow.get().lists), self.flow.get().ink.unwrap_or(s.text), self.justify),
             Block::Heading(l, inl) => self
                 .para(
                     inl,
                     inl_map,
                     s.headings[(*l as usize).clamp(1, 4) - 1],
                     s.heading_ink(*l),
+                    false,
                 )
                 .role("heading")
                 .level(u32::from(*l)),

@@ -83,6 +83,7 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::Button { serial, button, state: wayland_client::WEnum::Value(button_state), .. } if state.over.inside_overlay() => {
                 let pressed = button_state == wl_pointer::ButtonState::Pressed;
                 state.input_serial.step(activation_machine::InputEvent::PointerButton { serial, inside: true, pressed });
+                state.dnd.record_pointer_button(serial, true, pressed);
                 match pointer::button_from_linux(button) {
                     crate::PointerButton::Primary => {
                         state.input.push(Input::Button(pressed));
@@ -160,6 +161,7 @@ impl Dispatch<WlTouch, ()> for State {
                 let (x, y) = (pointer::clean_wire(x), pointer::clean_wire(y));
                 state.record_overlay_pointer(x, y);
                 state.input_serial.step(activation_machine::InputEvent::TouchDown { serial, ours: true });
+                state.dnd.record_touch_down(serial, true);
                 Touch::Down { id, x, y }
             }
             wl_touch::Event::Motion { id, x, y, .. } if state.catcher.gesture.owns_touch(id) => {
@@ -218,10 +220,9 @@ impl Dispatch<WlKeyboard, ()> for State {
             }
             wl_keyboard::Event::Keymap { format: wayland_client::WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
                 if let Some(map) = read_keymap_fd(fd, size) {
-                    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-                    state.xkb = xkb::Keymap::new_from_string(&context, map, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::COMPILE_NO_FLAGS).map(|map| {
-                        state.xkb_mod_masks = crate::input::xkb_mods::resolve_keymap_masks(&map);
-                        let mut xkb_state = xkb::State::new(&map);
+                    state.xkb = keymap::compile_keymap(map).map(|compiled| {
+                        state.xkb_mod_masks = compiled.mod_masks;
+                        let mut xkb_state = xkb::State::new(&compiled.keymap);
                         if let Some(m) = state.mod_state {
                             xkb_state.update_mask(m.depressed, m.latched, m.locked, 0, 0, m.group);
                         }

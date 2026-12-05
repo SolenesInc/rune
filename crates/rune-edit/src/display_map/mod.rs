@@ -3,6 +3,7 @@
 //! text spans, and IME preedits.
 
 mod edit;
+pub(crate) use edit::{TransformShift, join_transform_shifts, normalize_transform_shifts, push_transform_shift};
 
 use std::ops::Range;
 
@@ -32,8 +33,9 @@ impl DisplaySpan {
     }
 }
 
-/// Bidirectional UTF-8 byte-offset map between a field's model text ([`TextEdit::text`]) and
-/// its laid-out display text ([`TextEdit::display`]).
+/// Bidirectional UTF-8 byte-offset map between a field's model text
+/// ([`TextEdit::text`](crate::TextEdit::text)) and its laid-out display text
+/// ([`TextEdit::display`](crate::TextEdit::display)).
 ///
 /// When no concealed ranges, replacement spans, or IME preedit are active, the map is an
 /// identity map with zero heap allocation.
@@ -43,6 +45,56 @@ pub struct DisplayMap {
     display_len: usize,
     spans: Vec<DisplaySpan>,
     preedit_span: Option<usize>,
+}
+
+/// A [`DisplayMap`] built on first use and dropped whenever the field's text transforms
+/// change.
+///
+/// A frame asks for the map once per caret geometry, hit test and selection box, and building
+/// one allocates its spans; the cache makes the first query after an edit pay for them and the
+/// rest read. `OnceLock` keeps `TextEdit` `Sync` where a plain cell would not, and `PartialEq`
+/// answers for the field's own state: two edits that draw the same are equal whatever either
+/// cached.
+///
+/// The map sits behind an `Arc` so `TextEdit::clone` (which `text_input` does every frame)
+/// bumps a refcount instead of copying the spans.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlainMapCache(std::sync::OnceLock<std::sync::Arc<DisplayMap>>);
+
+impl PlainMapCache {
+    /// The cached map, if one was built since the last change.
+    #[inline]
+    pub(crate) fn get(&self) -> Option<&DisplayMap> {
+        self.0.get().map(|map| &**map)
+    }
+
+    /// The cached map, building it with `build` when the last transform change dropped it.
+    #[inline]
+    pub(crate) fn get_or_build(&self, build: impl FnOnce() -> DisplayMap) -> &DisplayMap {
+        &**self.0.get_or_init(|| std::sync::Arc::new(build()))
+    }
+
+    /// Drops the cached map. Every text change and every change to `concealed` or
+    /// `replacements` calls this.
+    #[inline]
+    pub(crate) fn forget(&mut self) {
+        self.0 = std::sync::OnceLock::new();
+    }
+
+    /// Drops the cached map when it describes a different text length than `model_len`, which
+    /// happens when an app assigns `TextEdit::text` directly and leaves the transforms valid.
+    #[inline]
+    pub(crate) fn forget_if_stale(&mut self, model_len: usize) {
+        if self.get().is_some_and(|map| map.model_len() != model_len) {
+            self.forget();
+        }
+    }
+}
+
+impl PartialEq for PlainMapCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl DisplayMap {
@@ -377,6 +429,25 @@ fn push_merged(out: &mut Vec<(u32, u32)>, ds: u32, de: u32) {
     }
 }
 
+/// Whether `ranges` already satisfies [`canonicalize_concealed`]'s postconditions for `text`:
+/// non-empty, in bounds on UTF-8 char boundaries, strictly sorted, and separated (`prev.end < cur.start`).
+pub(crate) fn is_canonical_concealed(text: &str, ranges: &[Range<usize>]) -> bool {
+    let len = text.len();
+    let mut prev_end = 0usize;
+    for (i, r) in ranges.iter().enumerate() {
+        if r.start >= r.end
+            || r.end > len
+            || !text.is_char_boundary(r.start)
+            || !text.is_char_boundary(r.end)
+            || (i > 0 && r.start <= prev_end)
+        {
+            return false;
+        }
+        prev_end = r.end;
+    }
+    true
+}
+
 /// Clamp `ranges` to UTF-8 char boundaries of `text`, drop empty/inverted ranges, sort, and
 /// merge overlapping or touching ranges so no adjacent invisible gaps remain.
 pub(crate) fn canonicalize_concealed(
@@ -406,6 +477,28 @@ pub(crate) fn canonicalize_concealed(
         }
     }
     merged
+}
+
+/// Whether `replacements` already satisfies [`canonicalize_replacements`]'s postconditions for `text`:
+/// non-empty, in bounds on UTF-8 char boundaries, sorted, and non-overlapping (`prev.end <= cur.start`).
+pub(crate) fn is_canonical_replacements(
+    text: &str,
+    replacements: &[(Range<usize>, String)],
+) -> bool {
+    let len = text.len();
+    let mut prev_end = 0usize;
+    for (i, (r, _)) in replacements.iter().enumerate() {
+        if r.start >= r.end
+            || r.end > len
+            || !text.is_char_boundary(r.start)
+            || !text.is_char_boundary(r.end)
+            || (i > 0 && r.start < prev_end)
+        {
+            return false;
+        }
+        prev_end = r.end;
+    }
+    true
 }
 
 /// Clamp replacement `ranges` to UTF-8 char boundaries of `text`, drop empty/inverted ranges,

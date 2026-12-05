@@ -122,8 +122,7 @@ impl Markdown {
     /// takes back. A diagram drawn as a picture has no text.
     pub fn drawn(&self, k: &Kit) -> Drawn {
         let style = self.style.clone().unwrap_or_else(|| MarkdownStyle::from_kit(k));
-        let how = Reading { autolink: self.autolink, hard_breaks: self.hard_breaks, smart: self.smart };
-        let ((blocks, _, _, starts, maps), _) = doc_cached_with_meta(&self.src, how);
+        let ((blocks, _, _, starts, maps), _) = doc_cached_with_meta(&self.src, self.dialect);
         let keys = if self.block_keys.is_empty() { Vec::new() } else {
             starts.iter().map(|at| self.block_keys.iter().find(|(offset, _)| offset == at)
                 .map_or_else(String::new, |(_, key)| key.clone())).collect::<Vec<_>>()

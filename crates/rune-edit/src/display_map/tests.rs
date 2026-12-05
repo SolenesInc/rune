@@ -487,3 +487,471 @@ fn replacement_ime_preedit_and_word_motion_and_hash_and_byte_order() {
     sec.set_replacements([(1..5, "NUL")]);
     assert!(sec.replacements().is_empty());
 }
+
+#[test]
+fn undo_and_redo_rebase_untouched_replacement_after_insertion_before() {
+    let mut edit = TextEdit::new("abcdef").with_replacements([(2..4, "XX")]);
+    assert_eq!(edit.display().0, "abXXef");
+    edit.set_caret(0);
+    edit.insert("z");
+    assert_eq!(edit.text, "zabcdef");
+    assert_eq!(edit.display().0, "zabXXef");
+    assert_eq!(edit.replacements(), &[(3..5, "XX".to_owned())]);
+
+    edit.undo();
+    assert_eq!(edit.text, "abcdef");
+    assert_eq!(edit.display().0, "abXXef");
+    assert_eq!(edit.replacements(), &[(2..4, "XX".to_owned())]);
+
+    edit.redo();
+    assert_eq!(edit.text, "zabcdef");
+    assert_eq!(edit.display().0, "zabXXef");
+    assert_eq!(edit.replacements(), &[(3..5, "XX".to_owned())]);
+
+    // Coalesced typing before replacement undoes and redoes as one step.
+    edit.undo();
+    edit.set_caret(0);
+    edit.key(&key(Key::Text("1".into())), None);
+    edit.key(&key(Key::Text("2".into())), None);
+    assert_eq!(edit.text, "12abcdef");
+    assert_eq!(edit.replacements(), &[(4..6, "XX".to_owned())]);
+    edit.undo();
+    assert_eq!(edit.text, "abcdef");
+    assert_eq!(edit.display().0, "abXXef");
+    assert_eq!(edit.replacements(), &[(2..4, "XX".to_owned())]);
+    edit.redo();
+    assert_eq!(edit.text, "12abcdef");
+    assert_eq!(edit.display().0, "12abXXef");
+    assert_eq!(edit.replacements(), &[(4..6, "XX".to_owned())]);
+}
+
+#[test]
+fn undo_and_redo_rebase_adjacent_touching_and_overlapping_replacements() {
+    // Adjacent before (caret == start), adjacent after (caret == end), and deletion before.
+    let mut e = TextEdit::new("abcdef").with_replacements([(2..4, "XX")]);
+    e.set_caret(2);
+    e.insert("z");
+    assert_eq!(e.text, "abzcdef");
+    assert_eq!(e.replacements(), &[(3..5, "XX".to_owned())]);
+    e.undo();
+    assert_eq!(e.text, "abcdef");
+    assert_eq!(e.replacements(), &[(2..4, "XX".to_owned())]);
+    assert_eq!(e.display().0, "abXXef");
+    e.redo();
+    assert_eq!(e.text, "abzcdef");
+    assert_eq!(e.replacements(), &[(3..5, "XX".to_owned())]);
+
+    // Insertion immediately after replacement leaves it untouched across undo/redo.
+    e.undo();
+    e.set_caret(4);
+    e.insert("!");
+    assert_eq!(e.text, "abcd!ef");
+    assert_eq!(e.replacements(), &[(2..4, "XX".to_owned())]);
+    e.undo();
+    assert_eq!(e.text, "abcdef");
+    assert_eq!(e.replacements(), &[(2..4, "XX".to_owned())]);
+    e.redo();
+    assert_eq!(e.text, "abcd!ef");
+    assert_eq!(e.replacements(), &[(2..4, "XX".to_owned())]);
+
+    // Deletion before replacement shifts left, then undo restores it right.
+    e.undo();
+    e.set_selection(0, 2);
+    e.key(&key(Key::Backspace), None);
+    assert_eq!(e.text, "cdef");
+    assert_eq!(e.replacements(), &[(0..2, "XX".to_owned())]);
+    e.undo();
+    assert_eq!(e.text, "abcdef");
+    assert_eq!(e.replacements(), &[(2..4, "XX".to_owned())]);
+    assert_eq!(e.display().0, "abXXef");
+
+    // Touching replacements: insertion between them shifts only the second.
+    let mut t = TextEdit::new("abCDEFg").with_replacements([(2..4, "CR"), (4..6, "LF")]);
+    t.set_caret(4);
+    t.insert("_");
+    assert_eq!(t.display().0, "abCR_LFg");
+    assert_eq!(t.replacements(), &[(2..4, "CR".to_owned()), (5..7, "LF".to_owned())]);
+    t.undo();
+    assert_eq!(t.display().0, "abCRLFg");
+    assert_eq!(t.replacements(), &[(2..4, "CR".to_owned()), (4..6, "LF".to_owned())]);
+    t.redo();
+    assert_eq!(t.display().0, "abCR_LFg");
+    assert_eq!(t.replacements(), &[(2..4, "CR".to_owned()), (5..7, "LF".to_owned())]);
+
+    // A replacement added over newly inserted bytes drops when that insertion is undone.
+    let mut ov = TextEdit::new("abef");
+    ov.set_caret(2);
+    ov.insert("cd");
+    ov.set_replacements([(2..4, "XX")]);
+    assert_eq!(ov.display().0, "abXXef");
+    ov.undo();
+    assert_eq!(ov.text, "abef");
+    assert!(ov.replacements().is_empty());
+    assert_eq!(ov.display().0, "abef");
+}
+
+#[test]
+fn undo_and_redo_rebase_concealed_utf8_and_secondary_carets() {
+    // Concealed ranges shift back on undo and forward on redo, including multi-byte UTF-8.
+    let mut e = TextEdit::new("hé**ok**🙂").with_concealed([3..5, 7..9]);
+    assert_eq!(e.display().0, "héok🙂");
+    e.set_caret(0);
+    e.insert("日本");
+    assert_eq!(e.concealed(), &[9..11, 13..15]);
+    assert_eq!(e.display().0, "日本héok🙂");
+    e.undo();
+    assert_eq!(e.text, "hé**ok**🙂");
+    assert_eq!(e.concealed(), &[3..5, 7..9]);
+    assert_eq!(e.display().0, "héok🙂");
+    e.redo();
+    assert_eq!(e.concealed(), &[9..11, 13..15]);
+    assert_eq!(e.display().0, "日本héok🙂");
+
+    // Deleting the visible byte between two concealed ranges merges them; undo splits them back.
+    let mut split = TextEdit::new("a**b**c").with_concealed([1..3, 4..6]);
+    split.set_selection(3, 4);
+    split.key(&key(Key::Backspace), None);
+    assert_eq!(split.text, "a****c");
+    assert_eq!(split.concealed(), std::slice::from_ref(&(1..5)));
+    assert_eq!(split.display().0, "ac");
+    split.undo();
+    assert_eq!(split.text, "a**b**c");
+    assert_eq!(split.concealed(), &[1..3, 4..6]);
+    assert_eq!(split.display().0, "abc");
+
+    // Secondary caret at the trailing edge of a replacement is not snapped inside on undo.
+    let mut mc = TextEdit::new("abcdef").with_replacements([(2..4, "XX")]);
+    mc.set_caret(0);
+    mc.add_caret(4);
+    mc.insert("z");
+    assert_eq!(mc.text, "zabcdzef");
+    assert_eq!(mc.replacements(), &[(3..5, "XX".to_owned())]);
+    mc.undo();
+    assert_eq!(mc.text, "abcdef");
+    assert_eq!(mc.replacements(), &[(2..4, "XX".to_owned())]);
+    assert_eq!(mc.carets(), vec![Caret::caret(0), Caret::caret(4)]);
+    mc.redo();
+    assert_eq!(mc.text, "zabcdzef");
+    assert_eq!(mc.replacements(), &[(3..5, "XX".to_owned())]);
+}
+
+#[test]
+fn undo_and_redo_rebase_across_undo_group_newline_and_multi_caret() {
+    // undo_group inserting the same leading char as the replacement (`c` before `cd`) must not
+    // let whole-text diff shift the edit range into the replacement.
+    let mut g1 = TextEdit::new("abcdef").with_replacements([(2..4, "XX")]);
+    g1.undo_group(|e| {
+        e.set_caret(2);
+        e.insert("c");
+    });
+    assert_eq!(g1.text, "abccdef");
+    assert_eq!(g1.replacements(), &[(3..5, "XX".to_owned())]);
+    g1.undo();
+    assert_eq!(g1.text, "abcdef");
+    assert_eq!(g1.replacements(), &[(2..4, "XX".to_owned())]);
+    assert_eq!(g1.display().0, "abXXef");
+    g1.redo();
+    assert_eq!(g1.text, "abccdef");
+    assert_eq!(g1.replacements(), &[(3..5, "XX".to_owned())]);
+    assert_eq!(g1.display().0, "abcXXef");
+
+    // undo_group editing both before and after a replacement preserves it across undo/redo.
+    let mut g2 = TextEdit::new("abcdef").with_replacements([(2..4, "XX")]);
+    g2.undo_group(|e| {
+        e.set_caret(0);
+        e.insert("1");
+        e.set_caret(7);
+        e.insert("2");
+    });
+    assert_eq!(g2.text, "1abcdef2");
+    assert_eq!(g2.replacements(), &[(3..5, "XX".to_owned())]);
+    g2.undo();
+    assert_eq!(g2.text, "abcdef");
+    assert_eq!(g2.replacements(), &[(2..4, "XX".to_owned())]);
+    g2.redo();
+    assert_eq!(g2.text, "1abcdef2");
+    assert_eq!(g2.replacements(), &[(3..5, "XX".to_owned())]);
+
+    // Return before a concealed range starting with `\n` preserves the leading `\n` on undo.
+    let mut nl = TextEdit::new("a\nb\nc").with_concealed(std::iter::once(1..4));
+    nl.set_caret(1);
+    nl.key(&key_shift(Key::Enter), None);
+    assert_eq!(nl.text, "a\n\nb\nc");
+    assert_eq!(nl.concealed(), std::slice::from_ref(&(2..5)));
+    nl.undo();
+    assert_eq!(nl.text, "a\nb\nc");
+    assert_eq!(nl.concealed(), std::slice::from_ref(&(1..4)));
+    nl.redo();
+    assert_eq!(nl.text, "a\n\nb\nc");
+    assert_eq!(nl.concealed(), std::slice::from_ref(&(2..5)));
+
+    // Coalesced multi-caret typing straddling a replacement preserves it across undo/redo.
+    let mut m = TextEdit::new("a_cd_b").with_replacements([(2..4, "XX")]);
+    m.set_caret(0);
+    m.add_caret(6);
+    m.key(&key(Key::Text("1".into())), None);
+    m.key(&key(Key::Text("2".into())), None);
+    assert_eq!(m.text, "12a_cd_b12");
+    assert_eq!(m.replacements(), &[(4..6, "XX".to_owned())]);
+    m.undo();
+    assert_eq!(m.text, "a_cd_b");
+    assert_eq!(m.replacements(), &[(2..4, "XX".to_owned())]);
+    m.redo();
+    assert_eq!(m.text, "12a_cd_b12");
+    assert_eq!(m.replacements(), &[(4..6, "XX".to_owned())]);
+}
+
+#[test]
+fn active_transforms_two_pointer_merge_matches_reference_exhaustively() {
+    fn reference<'a>(
+        concealed: &[Range<usize>],
+        replacements: &'a [(Range<usize>, String)],
+    ) -> Vec<(Range<usize>, &'a str)> {
+        let mut raw: Vec<(Range<usize>, &str)> =
+            Vec::with_capacity(concealed.len() + replacements.len());
+        for r in concealed {
+            raw.push((r.clone(), ""));
+        }
+        for (r, rep) in replacements {
+            let overlaps = concealed.iter().any(|c| c.start < r.end && r.start < c.end);
+            if !overlaps {
+                raw.push((r.clone(), rep.as_str()));
+            }
+        }
+        raw.sort_unstable_by_key(|(r, _)| (r.start, r.end));
+        let mut merged: Vec<(Range<usize>, &str)> = Vec::with_capacity(raw.len());
+        for (r, s) in raw {
+            if s.is_empty()
+                && let Some((prev, prev_s)) = merged.last_mut()
+                && prev_s.is_empty()
+                && r.start <= prev.end
+            {
+                prev.end = prev.end.max(r.end);
+            } else {
+                merged.push((r, s));
+            }
+        }
+        merged
+    }
+
+    let text = "0123456789abcdef";
+    let concealed_cases: &[&[Range<usize>]] = &[
+        &[],
+        &[2..5],
+        &[0..2, 6..9, 12..15],
+        &[1..3, 5..7, 9..11, 13..15],
+    ];
+    let replacement_cases: &[&[(Range<usize>, &str)]] = &[
+        &[],
+        &[(0..2, "A"), (2..4, "B"), (4..6, "")],
+        &[(1..8, "SPAN"), (8..10, "OK"), (10..12, "NEXT")],
+        &[(2..4, ""), (5..7, "X"), (7..9, ""), (11..13, "Y"), (15..16, "Z")],
+        &[(0..1, "L"), (3..6, "MID"), (6..12, "WIDE"), (12..16, "TAIL")],
+    ];
+
+    for c_case in concealed_cases {
+        for r_case in replacement_cases {
+            for extra_r in [None, Some((4..11, "CROSS")), Some((2..5, ""))] {
+                let mut reps: Vec<(Range<usize>, &str)> = r_case.to_vec();
+                if let Some(er) = extra_r {
+                    reps.push(er);
+                }
+                let e = TextEdit::new(text)
+                    .with_concealed(c_case.iter().cloned())
+                    .with_replacements(reps);
+                let expected = reference(e.concealed(), e.replacements());
+                assert_eq!(e.active_transforms(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn sync_invariants_skips_realloc_when_transforms_are_already_canonical() {
+    let mut e = TextEdit::new("héllo world!").rich();
+    e.set_concealed([0..3, 7..12]);
+    e.set_replacements([(3..6, "LL")]);
+    let c_ptr = e.concealed().as_ptr();
+    let r_ptr = e.replacements().as_ptr();
+
+    // Repeated sync_invariants and canonical edits preserve existing allocations.
+    e.sync_invariants();
+    assert_eq!(e.concealed().as_ptr(), c_ptr);
+    assert_eq!(e.replacements().as_ptr(), r_ptr);
+
+    // Deleting the gap `3..7` makes concealed `0..3` and `7..12` touch (`0..3` and `3..8`),
+    // so canonicalization must merge them into `0..8` and drop the overlapped replacement.
+    e.set_selection(3, 7);
+    e.insert("");
+    assert_eq!(e.concealed(), &[0..8]);
+    assert!(e.replacements().is_empty());
+
+    // Direct text replacement that leaves a transform out-of-bounds or mid-codepoint is clamped.
+    let mut dirty = TextEdit::new("abcdef").with_concealed([1..5]).with_replacements([(5..6, "X")]);
+    dirty.text = "é!".into(); // 'é' is 0..2, '!' is 2..3
+    dirty.sync_invariants();
+    assert_eq!(dirty.concealed(), &[0..3]);
+    assert!(dirty.replacements().is_empty());
+}
+
+#[test]
+fn rich_specs_pills_and_soft_breaks_map_multiline_transforms_linearly() {
+    let mut e = TextEdit::new("h1\nhidden1\nhidden2\ncode line\npill @maya end\ntail").rich();
+    // Set heading on line 0, code on line 3, and soft break before line 5 ("tail").
+    e.set_caret(0);
+    e.set_block(crate::Block::Heading(1));
+    let code_byte = e.text.find("code line").unwrap();
+    e.set_caret(code_byte);
+    e.set_block(crate::Block::Code);
+    let maya_byte = e.text.find("@maya").unwrap();
+    e.set_selection(maya_byte, maya_byte + 5);
+    e.replace_with_pill(maya_byte..maya_byte + 5, "u:maya", "@maya");
+    let tail_byte = e.text.find("tail").unwrap();
+    e.set_caret(tail_byte - 1);
+    // Conceal lines 1..=2 ("hidden1\nhidden2\n") and replace "end" with a two-line badge "E1\nE2".
+    let hide_start = e.text.find("hidden1").unwrap();
+    let hide_end = e.text.find("code line").unwrap();
+    let end_start = e.text.find("end").unwrap();
+    e.set_concealed([hide_start..hide_end]);
+    e.set_replacements([(end_start..end_start + 3, "E1\nE2")]);
+    e.soft_breaks = vec![2, 5];
+    e.sync_invariants();
+
+    let base = rune_core::tok::TextStyle::new(14.0, 400.0);
+    let (spans, _, _, blocks) = e.rich_display_specs(base, crate::RichStyle::default());
+    // Display lines:
+    // 0: "h1" (model line 0 -> Heading(1))
+    // 1: "code line" (model line 3 -> Code)
+    // 2: "pill @maya E1" (model line 4 -> Paragraph)
+    // 3: "E2" (inside replacement at end of model line 4 -> Paragraph)
+    // 4: "tail" (model line 5 -> Paragraph)
+    assert_eq!(
+        blocks,
+        vec![
+            crate::Block::Heading(1),
+            crate::Block::Code,
+            crate::Block::Paragraph,
+            crate::Block::Paragraph,
+            crate::Block::Paragraph,
+        ]
+    );
+    assert!(spans.iter().any(|s| s.mono && s.start == 3 && s.end == 12));
+
+    let pills = e.display_pills();
+    let (disp, _) = e.display();
+    assert_eq!(pills.len(), 1);
+    assert_eq!(&disp[pills[0].0 as usize..pills[0].1 as usize], "@maya");
+    assert_eq!(pills[0].2, "u:maya");
+
+    // Model line 2 was concealed; model line 5 ("tail") lands on display line 4.
+    assert_eq!(e.display_soft_breaks(), vec![4]);
+}
+
+#[test]
+fn plain_display_map_is_cached_and_rebuilt_after_a_transform_or_text_change() {
+    let mut e = TextEdit::new("one two");
+    // No transform: the map is the identity over the text there is now, and a longer text is
+    // still the identity over its new length.
+    assert!(e.display_map_plain().is_identity());
+    e.insert("!");
+    assert_eq!(e.display_map_plain().model_len(), 8);
+
+    // A pill allocates its map once; the next query in the same frame reads the same one.
+    e.set_replacements([(0..3, "1")]);
+    assert_eq!(e.display_map_plain().display_len(), 6);
+    assert!(matches!(e.display_map_plain(), std::borrow::Cow::Borrowed(_)));
+    assert!(std::ptr::eq(&*e.display_map_plain(), &*e.display_map_plain()));
+
+    // Concealing more drops the cached map, so the next query sees both transforms.
+    e.set_concealed([(4..7)]);
+    assert_eq!(e.display_map_plain().display_len(), 3);
+
+    // Typing shifts both transforms, and the map follows the text it now describes: the pill,
+    // the space at model 3, the concealed bytes (which draw nothing) and the typed "XY".
+    e.insert("XY");
+    assert_eq!(e.display_map_plain().display_len(), 5);
+    assert_eq!(e.transform_model_to_display(3), 1);
+    assert_eq!(e.transform_model_to_display(4), 2, "the concealed span starts after the space");
+    assert_eq!(e.transform_model_to_display(7), 2);
+}
+
+#[test]
+fn a_direct_text_assignment_invalidates_a_warm_plain_map() {
+    let mut e = TextEdit::new("one two");
+    e.set_replacements([(0..3, "1")]);
+    assert_eq!(e.display_map_plain().model_len(), 7);
+    assert_eq!(e.display_map_plain().display_len(), 5);
+
+    // Growing `text` behind the cache's back: the next query answers for the new text instead
+    // of clamping to the length it last saw.
+    e.text.push_str(" more");
+    assert_eq!(e.display_map_plain().model_len(), 12);
+    assert_eq!(e.display_map_plain().display_len(), 10);
+    assert_eq!(e.transform_model_to_display(12), 10);
+
+    // Shrinking it while the transform still fits must not hand back a model offset past the
+    // end of the text.
+    e.text.truncate(5);
+    assert_eq!(e.display_map_plain().model_len(), 5);
+    assert!(e.model_index_start(4) <= e.text.len());
+
+    // `sync_invariants` drops the stale cache, so the map it keeps describes the text there is.
+    e.sync_invariants();
+    assert_eq!(e.display_map_plain().model_len(), 5);
+    assert_eq!(e.display_map_plain().display_len(), 3);
+    assert!(matches!(e.display_map_plain(), std::borrow::Cow::Borrowed(_)));
+
+    // A warm cache clones as a refcount bump, so a per-frame `text_input` clone shares its map.
+    let mut frame = e.clone();
+    frame.sync_invariants();
+    assert!(std::ptr::eq(&*frame.display_map_plain(), &*e.display_map_plain()));
+}
+
+#[test]
+fn display_map_cow_borrows_the_frame_cache_and_takes_a_preedit_copy() {
+    let mut e = TextEdit::new("one two");
+    e.set_replacements([(0..3, "1")]);
+    assert_eq!(e.display_map_plain().display_len(), 5);
+
+    // No composition: the shared map is the cached one, not a fresh build.
+    let borrowed = e.display_map_cow();
+    assert!(matches!(&borrowed, std::borrow::Cow::Borrowed(_)));
+    assert!(std::ptr::eq(&*borrowed, &*e.display_map_plain()));
+
+    // A composition splices its own preedit span, so it needs a map of its own.
+    e.ime(&Ime::Preedit("か".into(), None, Vec::new()));
+    let spliced = e.display_map_cow();
+    assert!(matches!(&spliced, std::borrow::Cow::Owned(_)));
+    assert!(spliced.display_len() > e.display_map_plain().display_len());
+
+    // Which goes back to the cached map once the composition ends.
+    e.ime(&Ime::Commit("か".into()));
+    assert!(matches!(e.display_map_cow(), std::borrow::Cow::Borrowed(_)));
+
+    // A plain field never warms the cache with an identity map.
+    let plain = TextEdit::new("plain");
+    assert!(plain.display_map_plain().is_identity());
+    assert!(matches!(plain.display_map_plain(), std::borrow::Cow::Owned(_)));
+}
+
+#[test]
+fn concealed_offsets_map_through_the_display_map_like_pills_do() {
+    let mut e = TextEdit::new("one two three");
+    e.set_concealed([(0..4)]);
+    assert_eq!(e.transform_model_to_display(0), 0);
+    assert_eq!(e.transform_model_to_display(4), 0);
+    assert_eq!(e.transform_model_to_display(5), 1);
+    assert_eq!(e.transform_model_to_display(13), 9);
+    assert_eq!(e.transform_display_to_model(0), 4);
+    assert_eq!(e.model_index_start(0), 0);
+    assert_eq!(e.model_index_start(1), 5);
+}
+
+#[test]
+fn a_warm_display_map_does_not_change_equality() {
+    let cold = TextEdit::new("one two").with_replacements([(0..3, "1")]);
+    let mut warm = cold.clone();
+    let _ = warm.display_map_plain();
+    assert!(!warm.display_map_plain().is_identity(), "the pill's map is warm");
+    assert_eq!(cold, warm, "the cached map is derived state, not part of the field's value");
+}
