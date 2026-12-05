@@ -40,6 +40,7 @@ mod isolates;
 pub(crate) mod items;
 mod layout;
 pub(crate) mod layout_watch;
+mod fork_live_redraw;
 mod live_colors;
 pub mod motion;
 mod paragraphs;

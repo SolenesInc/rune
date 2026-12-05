@@ -260,7 +260,7 @@ pub(super) fn static_ok(n: &Node) -> bool {
     });
     n.input.is_none()
         && !n.ime_cursor
-        && n.live.is_empty()
+        && n.live.iter().all(|b| b.property == crate::live::Property::Redraw)
         && n.vis.surface.is_none()
         && !n.vis_flags.cache()
         && !n.vis_flags.raise()
