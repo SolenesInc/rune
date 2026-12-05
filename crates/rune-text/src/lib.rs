@@ -253,6 +253,7 @@ pub use measure::content_widths;
 pub use measure::font_epoch;
 pub use measure::ink;
 pub use measure::layout;
+pub use measure::layout_styled;
 #[doc(hidden)]
 pub use measure::lend;
 #[cfg(target_arch = "wasm32")]

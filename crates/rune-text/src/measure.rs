@@ -17,6 +17,8 @@ use super::{InlineBox, InlineBoxRun, RichLayoutOptions, Span, SpanStyle, TextSys
 
 mod ink;
 pub use ink::{TextInk, ink};
+mod styled;
+pub use styled::layout_styled;
 use rune_core::tok::TextStyle;
 
 /// The primary font's `(ascent, descent)` per em for `style`, or `None` if unavailable.

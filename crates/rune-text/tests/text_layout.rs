@@ -3,7 +3,7 @@
 use rune_core::tok::TextStyle;
 use rune_text::parley::editing::{Cursor, Selection};
 use rune_text::parley::layout::Affinity;
-use rune_text::{Span, advance, layout, measure};
+use rune_text::{Span, SpanStyle, advance, layout, layout_styled, measure};
 
 fn style() -> TextStyle {
     TextStyle::new(15.0, 400.0).lh(22.0)
@@ -47,4 +47,13 @@ fn fork_spans_lay_out_as_rich_draws_them() {
     let plain = layout(text, &[], style(), None);
     let sized = layout(text, &big, style(), None);
     assert!(sized.width() > plain.width() * 1.5, "{} {}", sized.width(), plain.width());
+}
+#[test]
+fn fork_a_styled_layout_places_the_caret_by_its_ranges_family() {
+    let text = "iiiiiiii and";
+    let typed = [SpanStyle::new(0, 8).family(rune_core::tok::Family::Mono)];
+    let caret = |l: &rune_text::parley::Layout<rune_text::Ink>| Cursor::from_byte_index(l, 8, Affinity::Downstream).geometry(l, 1.0).x0 as f32;
+    let styled = caret(&layout_styled(text, &[], &typed, style(), None));
+    assert!((styled - advance("iiiiiiii", style().mono())).abs() < 0.5, "{styled}");
+    assert!(styled > caret(&layout(text, &[], style(), None)) * 1.5, "{styled}");
 }
