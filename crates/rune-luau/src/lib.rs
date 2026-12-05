@@ -58,6 +58,8 @@ mod workers;
 mod fork_hostile_tests;
 #[cfg(test)]
 mod fork_limits_tests;
+#[cfg(test)]
+mod fork_live_tests;
 
 pub use data::Data;
 pub use error::ErrorKind;

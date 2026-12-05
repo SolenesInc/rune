@@ -767,6 +767,10 @@ impl Props {
                 with(e, |e| e.press_offset(x, y));
                 Ok(())
             }
+            (Atom::Offset | Atom::Scale | Atom::Rotate | Atom::Opacity, Value::Other("userdata")) => {
+                // SAFETY: the caller passes a valid slot.
+                unsafe { super::fork_live::bind(e, state, idx, atom, NAMES[atom as usize].0) }
+            }
             (Atom::Gradient, Value::Other("table")) => {
                 // SAFETY: slot `idx` holds a table.
                 unsafe { self.gradient.get_or_insert_default().read_colors(state, idx, env) }

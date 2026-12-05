@@ -7,6 +7,7 @@
 //! copied after that ([`Templates`]).
 
 pub(crate) mod effects;
+pub(crate) mod fork_live;
 pub(crate) mod host;
 pub(crate) mod motion;
 pub(crate) mod nodes;
