@@ -45,11 +45,8 @@ rows cite. Each sync runs it and removes the rows of the tests that pass again.
 
 | Test | Platform | Fails alone at upstream | Run |
 |---|---|---|---|
-| `runtime::tests::one_snap::large_heading_glides_horizontally_within_a_phase` | macOS | `40eb4ae5b` | [47319704270](https://github.com/SolenesInc/rune/actions/runs/47319704270) |
-| `runtime::tests::text_glide::text_glides_with_its_box` | macOS | `40eb4ae5b` | [47319704270](https://github.com/SolenesInc/rune/actions/runs/47319704270) |
 | `render::device::limits_tests::gpu_limits_reach_offscreen_device_and_invalidate_parked_gpu` | macOS | `fc3989d7a` | [47495982403](https://github.com/SolenesInc/rune/actions/runs/47495982403) |
 | `runtime::key_capture_tests::text_focused_reports_in_key_modifier_pointer_poll_and_update_handlers` | macOS | `fc3989d7a` | [47495982403](https://github.com/SolenesInc/rune/actions/runs/47495982403) |
-| `platform::layer_shell::keys_tests::xkb_virtual_modifiers_distinguish_super_hyper_and_meta_in_layer_shell` | Linux | `40eb4ae5b` | [47143120837](https://github.com/SolenesInc/rune/actions/runs/47143120837) |
 
 ## Not carried over
 
