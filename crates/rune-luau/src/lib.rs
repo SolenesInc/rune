@@ -38,6 +38,7 @@ mod card;
 mod data;
 mod error;
 mod functions;
+mod limits;
 mod options;
 mod require;
 mod script;
@@ -52,6 +53,11 @@ mod watch;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
 mod workers;
+
+#[cfg(test)]
+mod fork_hostile_tests;
+#[cfg(test)]
+mod fork_limits_tests;
 
 pub use data::Data;
 pub use error::ErrorKind;

@@ -130,6 +130,9 @@ pub(crate) struct Env {
     /// While a frozen props table decodes: each colour it resolved, so its template knows
     /// when a theme change has outdated it.
     pub(crate) recording: RefCell<Option<Resolved>>,
+    /// Nodes the script built since its host last began a frame, and the most it may.
+    pub(crate) built: Rc<Cell<usize>>,
+    pub(crate) node_limit: usize,
 }
 
 /// Nodes decoded from frozen props tables, by table and node kind. A frozen table can't change,
@@ -428,7 +431,10 @@ fn reload<S: 'static>(el: El, script: Weak<Inner>) -> El {
 pub(crate) struct Arena {
     slots: Vec<Option<El>>,
     generation: usize,
+    built: Rc<Cell<usize>>,
+    node_limit: usize,
 }
+
 
 /// One render in progress: its arena and what it builds with.
 pub(crate) struct Frame {
@@ -472,7 +478,8 @@ pub(crate) fn with_frame<R>(attach: &'static Attach, env: Rc<Env>, f: impl FnOnc
     let generation = GENERATION.get().wrapping_add(1) & GEN_MASK;
     GENERATION.set(generation);
     let slots = POOL.with_borrow_mut(Vec::pop).unwrap_or_default();
-    FRAMES.with_borrow_mut(|f| f.push(Frame { arena: Arena { slots, generation }, attach, env }));
+    let arena = Arena { slots, generation, built: env.built.clone(), node_limit: env.node_limit };
+    FRAMES.with_borrow_mut(|f| f.push(Frame { arena, attach, env }));
     let _pop = Pop;
     f()
 }
@@ -505,6 +512,7 @@ impl Arena {
         if slot >= SLOT_MASK {
             return Err("more than a million nodes in one render".into());
         }
+        crate::limits::count_node(&self.built, self.node_limit)?;
         self.slots.push(Some(el));
         Ok(slot)
     }
