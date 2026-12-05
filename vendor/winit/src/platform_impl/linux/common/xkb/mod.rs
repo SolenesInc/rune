@@ -22,6 +22,7 @@ use crate::platform_impl::KeyEventExtra;
 mod compose;
 mod keymap;
 mod state;
+mod vmod_probe;
 
 use compose::{ComposeStatus, XkbComposeState, XkbComposeTable};
 use keymap::XkbKeymap;

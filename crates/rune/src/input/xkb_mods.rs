@@ -10,7 +10,12 @@
 //! - legacy layouts that alias `Hyper` onto `Super`'s `Mod4` or `Meta` onto `Alt`'s `Mod1` keep
 //!   `Super` and `Alt` working without fabricating false `Hyper` or `Meta` flags;
 //! - minimal keymaps without virtual modifier declarations fall back to `Mod1` for `Alt` and
-//!   `Mod4` for `Super`.
+//!   `Mod4` for `Super`, and so does libxkbcommon before 1.8, which never reports a virtual
+//!   modifier active.
+
+#[cfg(test)]
+#[path = "fork_xkb_mods_tests.rs"]
+mod fork_tests;
 
 /// Raw real-modifier bitmasks (bits `0..8`) probed once from an XKB keymap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,22 +108,28 @@ pub(crate) const fn resolve_mod_masks(raw: RawModMasks) -> ResolvedModMasks {
 
 /// Probes a virtual modifier's real-modifier bitmask using a callback that reports whether the
 /// virtual modifier is active when `depressed` is set as the sole depressed real-modifier mask.
-/// Handles unmapped (0), single-bit, and multi-bit virtual modifier mappings.
-pub(crate) fn probe_vmod_mask(mut is_active: impl FnMut(u32) -> bool) -> u32 {
+/// Handles unmapped (0), single-bit, and multi-bit virtual modifier mappings. A virtual modifier
+/// that never reads active, not even with all eight real modifiers held, is `None`, as if
+/// undeclared: libxkbcommon before 1.8 answers every virtual modifier that way.
+pub(crate) fn probe_vmod_mask(mut is_active: impl FnMut(u32) -> bool) -> Option<u32> {
     let mut mask = 0u32;
     for bit in 0..8u32 {
         if is_active(1u32 << bit) {
             mask |= 1u32 << bit;
         }
     }
-    if mask == 0 && is_active(0xff) {
-        for bit in 0..8u32 {
-            if !is_active(0xff & !(1u32 << bit)) {
-                mask |= 1u32 << bit;
-            }
+    if mask != 0 {
+        return Some(mask);
+    }
+    if !is_active(0xff) {
+        return None;
+    }
+    for bit in 0..8u32 {
+        if !is_active(0xff & !(1u32 << bit)) {
+            mask |= 1u32 << bit;
         }
     }
-    mask
+    Some(mask)
 }
 
 /// Probes an `xkbcommon` keymap once to resolve disjoint `Alt`, `Super`, `Hyper`, and `Meta`
@@ -135,10 +146,10 @@ pub(crate) fn resolve_keymap_masks(keymap: &xkbcommon::xkb::Keymap) -> ResolvedM
         if idx < 8 {
             return Some(1u32 << idx);
         }
-        Some(probe_vmod_mask(|depressed| {
+        probe_vmod_mask(|depressed| {
             probe.update_mask(depressed, 0, 0, 0, 0, 0);
             probe.mod_index_is_active(idx, xkb::STATE_MODS_EFFECTIVE)
-        }))
+        })
     };
     let raw = RawModMasks {
         alt: mask_for("Alt"),
@@ -277,9 +288,8 @@ mod tests {
 
     #[test]
     fn probe_vmod_mask_recovers_unmapped_single_and_multi_bit_mappings() {
-        assert_eq!(probe_vmod_mask(|_| false), 0);
-        assert_eq!(probe_vmod_mask(|dep| (dep & MOD3) == MOD3), MOD3);
-        assert_eq!(probe_vmod_mask(|dep| (dep & (MOD3 | MOD4)) == (MOD3 | MOD4)), MOD3 | MOD4);
-        assert_eq!(probe_vmod_mask(|dep| (dep & (MOD3 | MOD4)) != 0), MOD3 | MOD4);
+        assert_eq!(probe_vmod_mask(|dep| (dep & MOD3) == MOD3), Some(MOD3));
+        assert_eq!(probe_vmod_mask(|dep| (dep & (MOD3 | MOD4)) == (MOD3 | MOD4)), Some(MOD3 | MOD4));
+        assert_eq!(probe_vmod_mask(|dep| (dep & (MOD3 | MOD4)) != 0), Some(MOD3 | MOD4));
     }
 }
