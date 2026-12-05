@@ -117,11 +117,7 @@ where
 
         let pool = SlotPool::new(POOL_SIZE, shm)?;
 
-        let decorations = Some(DecorationParts::new(
-            &base_surface,
-            &subcompositor,
-            &queue_handle,
-        ));
+        let decorations = Some(DecorationParts::new());
 
         let theme = frame_config.theme;
 
@@ -224,9 +220,16 @@ where
         self.dirty = false;
         let should_sync = mem::take(&mut self.should_sync);
 
-        // Don't draw borders if the frame explicitly hidden or fullscreened.
-        if self.state.contains(WindowState::FULLSCREEN) {
-            decorations.hide();
+        // A fullscreen window shows no part, a maximized one its headerbar alone.
+        let fullscreen = self.state.contains(WindowState::FULLSCREEN);
+        let draw_borders = !self.state.contains(WindowState::MAXIMIZED);
+        decorations.show(
+            |idx| !fullscreen && (draw_borders || idx == DecorationParts::HEADER),
+            &self.base_surface,
+            &self.subcompositor,
+            &self.queue_handle,
+        );
+        if fullscreen {
             return Some(true);
         }
 
@@ -236,19 +239,8 @@ where
             &self.theme.inactive
         };
 
-        let draw_borders = if self.state.contains(WindowState::MAXIMIZED) {
-            // Don't draw the borders.
-            decorations.hide_borders();
-            false
-        } else {
-            true
-        };
-
         // Draw the borders.
-        for (idx, part) in decorations
-            .parts()
-            .filter(|(idx, _)| *idx == DecorationParts::HEADER || draw_borders)
-        {
+        for (idx, part, surface) in decorations.shown() {
             let scale = self.scale_factor;
 
             let mut rect = part.surface_rect;
@@ -339,20 +331,20 @@ where
             };
 
             if should_sync {
-                part.subsurface.set_sync();
+                surface.subsurface.set_sync();
             } else {
-                part.subsurface.set_desync();
+                surface.subsurface.set_desync();
             }
 
-            part.surface.set_buffer_scale(scale as i32);
+            surface.surface.set_buffer_scale(scale as i32);
 
-            part.subsurface.set_position(rect.x, rect.y);
-            buffer.attach_to(&part.surface).ok()?;
+            surface.subsurface.set_position(rect.x, rect.y);
+            buffer.attach_to(&surface.surface).ok()?;
 
-            if part.surface.version() >= 4 {
-                part.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            if surface.surface.version() >= 4 {
+                surface.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             } else {
-                part.surface.damage(0, 0, i32::MAX, i32::MAX);
+                surface.surface.damage(0, 0, i32::MAX, i32::MAX);
             }
 
             if let Some(input_rect) = part.input_rect {
@@ -364,11 +356,12 @@ where
                     input_rect.height as i32,
                 );
 
-                part.surface
+                surface
+                    .surface
                     .set_input_region(Some(input_region.wl_region()));
             }
 
-            part.surface.commit();
+            surface.surface.commit();
         }
 
         Some(should_sync)
@@ -402,11 +395,7 @@ where
             let _ = self.pool.resize(1);
             self.decorations = None;
         } else if self.decorations.is_none() {
-            self.decorations = Some(DecorationParts::new(
-                &self.base_surface,
-                &self.subcompositor,
-                &self.queue_handle,
-            ));
+            self.decorations = Some(DecorationParts::new());
             self.dirty = true;
             self.should_sync = true;
         }

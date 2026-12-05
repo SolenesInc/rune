@@ -292,7 +292,7 @@ zeno = { workspace = true }
 # Lines and words read from the accessibility tree as a screen reader's adapter reads them.
 accesskit_consumer = "0.39.2"
 
-# The compositor a window's Wayland decorations draw for in `tests/wayland_decorations.rs`.
+# The compositor a window's Wayland decorations draw for in `tests/wslg_compositor`.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server"] }
@@ -361,6 +361,9 @@ harness = false
 
 [[test]]
 name = "wayland_decorations"
+
+[[test]]
+name = "wayland_hidden_parts"
 
 [lints]
 workspace = true

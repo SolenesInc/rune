@@ -42,21 +42,12 @@ impl DecorationParts {
     pub const BOTTOM: usize = 3;
     pub const HEADER: usize = 4;
 
-    pub fn new<State>(
-        base_surface: &WlTyped<WlSurface, SurfaceData>,
-        subcompositor: &SubcompositorState,
-        queue_handle: &QueueHandle<State>,
-    ) -> Self
-    where
-        State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
-    {
+    /// The parts, each without a surface until `Self::show` shows it.
+    pub fn new() -> Self {
         // XXX the order must be in sync with associated constants.
         let parts = [
             // Top.
             Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
                 Rect {
                     x: -(BORDER_SIZE as i32),
                     y: -(HEADER_SIZE as i32 + BORDER_SIZE as i32),
@@ -72,9 +63,6 @@ impl DecorationParts {
             ),
             // Left.
             Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
                 Rect {
                     x: -(BORDER_SIZE as i32),
                     y: -(HEADER_SIZE as i32),
@@ -90,9 +78,6 @@ impl DecorationParts {
             ),
             // Right.
             Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
                 Rect {
                     x: 0, // Defined by `Self::resize`.
                     y: -(HEADER_SIZE as i32),
@@ -108,9 +93,6 @@ impl DecorationParts {
             ),
             // Bottom.
             Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
                 Rect {
                     x: -(BORDER_SIZE as i32),
                     y: 0,     // Defined by `Self::resize`.
@@ -123,9 +105,6 @@ impl DecorationParts {
             ),
             // Header.
             Part::new(
-                base_surface,
-                subcompositor,
-                queue_handle,
                 Rect {
                     x: 0,
                     y: -(HEADER_SIZE as i32),
@@ -139,22 +118,40 @@ impl DecorationParts {
         Self { parts }
     }
 
-    pub fn parts(&self) -> std::iter::Enumerate<std::slice::Iter<Part>> {
-        self.parts.iter().enumerate()
+    /// The parts on screen, with their surfaces.
+    pub fn shown(&self) -> impl Iterator<Item = (usize, &Part, &PartSurface)> {
+        self.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, part)| Some((idx, part, part.surface.as_ref()?)))
     }
 
-    pub fn hide(&self) {
-        for part in self.parts.iter() {
-            part.subsurface.set_sync();
-            part.surface.attach(None, 0, 0);
-            part.surface.commit();
-        }
-    }
-
-    pub fn hide_borders(&self) {
-        for (_, part) in self.parts().filter(|(idx, _)| *idx != Self::HEADER) {
-            part.surface.attach(None, 0, 0);
-            part.surface.commit();
+    /// Gives a surface to each part `shown` keeps, and destroys the surface of every other: a hidden
+    /// part has none. WSLg's compositor shows a surface until it is destroyed, so a part hidden with a
+    /// NULL buffer stayed on screen where the window had been. A part made while a later one is shown
+    /// goes below it, as the parts are stacked in order.
+    pub fn show<State>(
+        &mut self,
+        shown: impl Fn(usize) -> bool,
+        base_surface: &WlTyped<WlSurface, SurfaceData>,
+        subcompositor: &SubcompositorState,
+        queue_handle: &QueueHandle<State>,
+    ) where
+        State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
+    {
+        for idx in 0..self.parts.len() {
+            if !shown(idx) {
+                self.parts[idx].surface = None;
+            } else if self.parts[idx].surface.is_none() {
+                let surface = PartSurface::new(base_surface, subcompositor, queue_handle);
+                if let Some(above) = self.parts[idx + 1..]
+                    .iter()
+                    .find_map(|part| part.surface.as_ref())
+                {
+                    surface.subsurface.place_below(&above.surface);
+                }
+                self.parts[idx].surface = Some(surface);
+            }
         }
     }
 
@@ -194,11 +191,11 @@ impl DecorationParts {
     }
 
     pub fn find_surface(&self, surface: &ObjectId) -> Location {
-        let pos = match self
-            .parts
-            .iter()
-            .position(|part| &part.surface.id() == surface)
-        {
+        let pos = match self.parts.iter().position(|part| {
+            part.surface
+                .as_ref()
+                .is_some_and(|part| &part.surface.id() == surface)
+        }) {
             Some(pos) => pos,
             None => return Location::None,
         };
@@ -224,8 +221,8 @@ pub struct Rect {
 
 #[derive(Debug)]
 pub struct Part {
-    pub surface: WlTyped<WlSurface, SurfaceData>,
-    pub subsurface: WlTyped<WlSubsurface, SubsurfaceData>,
+    /// `None` while the part is hidden.
+    surface: Option<PartSurface>,
 
     /// Positioned relative to the main surface.
     pub surface_rect: Rect,
@@ -236,13 +233,28 @@ pub struct Part {
 }
 
 impl Part {
+    fn new(surface_rect: Rect, input_rect: Option<Rect>) -> Part {
+        Part {
+            surface: None,
+            surface_rect,
+            input_rect,
+        }
+    }
+}
+
+/// A shown part's surface, a subsurface of the window's.
+#[derive(Debug)]
+pub struct PartSurface {
+    pub surface: WlTyped<WlSurface, SurfaceData>,
+    pub subsurface: WlTyped<WlSubsurface, SubsurfaceData>,
+}
+
+impl PartSurface {
     fn new<State>(
         parent: &WlTyped<WlSurface, SurfaceData>,
         subcompositor: &SubcompositorState,
         queue_handle: &QueueHandle<State>,
-        surface_rect: Rect,
-        input_rect: Option<Rect>,
-    ) -> Part
+    ) -> PartSurface
     where
         State: Dispatch<WlSurface, SurfaceData> + Dispatch<WlSubsurface, SubsurfaceData> + 'static,
     {
@@ -255,16 +267,14 @@ impl Part {
         // Sync with the parent surface.
         subsurface.set_sync();
 
-        Part {
+        PartSurface {
             surface,
             subsurface,
-            surface_rect,
-            input_rect,
         }
     }
 }
 
-impl Drop for Part {
+impl Drop for PartSurface {
     fn drop(&mut self) {
         self.subsurface.destroy();
         self.surface.destroy();
