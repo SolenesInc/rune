@@ -150,6 +150,7 @@ fn flags_and_parser_stay_synchronized() {
             "--variant" => (vec!["--playground"], Some("1")),
             "--whole-window" => (vec!["--playground", "--snap", "out.png"], None),
             "--settle" => (vec!["--snap", "out.png"], None),
+            "--no-draw" => (vec!["--tree", "tree.json"], None),
             "--at" | "--start" => (vec![], Some("0.5")),
             "--size" => (vec![], Some("800x600")),
             "--scale" => (vec![], Some("2")),
