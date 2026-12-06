@@ -1,5 +1,5 @@
-//! `Tx::press_in` and `Tx::drag_in` reach the handlers inside their element, past what covers
-//! it, and leave the pointer, hover and keyboard focus where the person left them.
+//! `Tx::point_in`, `Tx::press_in` and `Tx::drag_in` reach the handlers inside their element, past
+//! what covers it, and leave the pointer, hover and keyboard focus where the person left them.
 
 use crate::{Cx, Drag, El, Env, Phase, Runtime, TextEdit, TextStyle, col, el, text_input};
 
@@ -52,5 +52,73 @@ fn fork_an_agent_press_and_drag_reach_the_tile_and_leave_the_person_s_pointer_an
     assert_eq!((rt.state.pressed, rt.state.covered, rt.state.outside), (1, 0, 0), "the press reaches the button under the cover, and nothing outside the tile");
     assert_eq!(rt.state.drags, [(Phase::Down, 0.0, 0.0), (Phase::Move, 40.0, 10.0), (Phase::Up, 40.0, 10.0)]);
     assert_eq!(rt.kbd.focus.path().map(str::to_owned), focus, "the field keeps the keyboard");
+    assert_eq!(rt.pointer(), pointer, "the pointer stays where the person left it");
+}
+
+#[derive(Default)]
+struct Moves {
+    heard: Vec<(&'static str, f32, f32, bool)>,
+    hovered: u32,
+}
+
+fn moves_view(_: &Moves, _: &mut Cx<Moves>) -> El {
+    col()
+        .size(300.0, 300.0)
+        .child(
+            el().key("tile").size(200.0, 100.0)
+                .on_pointer_move_local(|s: &mut Moves, p, _| s.heard.push(("tile", p.x, p.y, p.pressing)))
+                .child(
+                    el().key("canvas").size(100.0, 50.0)
+                        .on_pointer_move_local(|s: &mut Moves, p, _| s.heard.push(("canvas", p.x, p.y, p.pressing)))
+                        .on_hover_change(|s: &mut Moves, _: bool, _| s.hovered += 1),
+                ),
+        )
+        .child(el().key("outside").size(50.0, 30.0).on_pointer_move_local(|s: &mut Moves, p, _| s.heard.push(("outside", p.x, p.y, p.pressing))))
+        .child(el().key("cover").pin(Some(0.0), Some(0.0), None, None).size(300.0, 300.0).on_press(|_: &mut Moves| {}))
+}
+
+#[test]
+fn fork_an_agent_pointer_moves_inside_the_tile_alone_and_a_press_and_drag_move_it_first() {
+    let mut rt = Runtime::new(Moves::default(), moves_view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(5.0, 290.0);
+    rt.frame(1.0 / 60.0);
+    rt.state.heard.clear();
+    let pointer = rt.pointer();
+
+    let (tile, outside) = (rt.find("tile").unwrap(), rt.find("outside").unwrap());
+    let canvas = rt.find("canvas").unwrap();
+    let at = [canvas.0 - 50.0 + 10.0, canvas.1 - 25.0 + 20.0];
+    rt.update(|_, tx| {
+        tx.point_in("tile", at);
+        tx.point_in("tile", [outside.0, outside.1]);
+    });
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.heard, [("tile", 10.0, 20.0, false), ("canvas", 10.0, 20.0, false)], "the move reaches the canvas and the tile around it, under the cover, and nothing outside the tile");
+    assert_eq!(rt.pointer(), pointer, "the pointer stays where the person left it");
+    assert_eq!(rt.state.hovered, 0, "hover keeps following the person's pointer");
+
+    rt.state.heard.clear();
+    let below = [tile.0, tile.1 + 40.0];
+    rt.update(|_, tx| {
+        tx.press_in("tile", below);
+        tx.drag_in("tile", at, [at[0] + 30.0, at[1] + 5.0]);
+    });
+    rt.frame(3.0 / 60.0);
+    let local = |x: f32, y: f32| [x - (tile.0 - 100.0), y - (tile.1 - 50.0)];
+    let [bx, by] = local(below[0], below[1]);
+    assert_eq!(
+        rt.state.heard,
+        [
+            ("tile", bx, by, false),
+            ("tile", 10.0, 20.0, false),
+            ("canvas", 10.0, 20.0, false),
+            ("tile", 40.0, 25.0, true),
+            ("canvas", 40.0, 25.0, true),
+            ("tile", 40.0, 25.0, false),
+            ("canvas", 40.0, 25.0, false),
+        ],
+        "a press moves the pointer to its point; a drag moves it to its start, to its end with the button down, and lets go there",
+    );
     assert_eq!(rt.pointer(), pointer, "the pointer stays where the person left it");
 }
