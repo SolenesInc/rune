@@ -265,6 +265,21 @@ pub(crate) fn decode_filling_alive(bytes: Arc<[u8]>, fill: Fill, alive: &dyn Fn(
     decode_alive(bytes, None, fill, ImageLimits::new(), alive)
 }
 
+/// `bytes` decoded as [`decode_filling_alive`] decodes them, an animation keeping only its first
+/// frame.
+pub(crate) fn decode_filling_still_alive(bytes: Arc<[u8]>, fill: Fill, alive: &dyn Fn() -> bool) -> Option<Result<Decoded, ImageError>> {
+    if is_svg(&bytes) || avif::is_avif(&bytes) || bytes.starts_with(b"icns") {
+        return decode_filling_alive(bytes, fill, alive);
+    }
+    if !alive() { return None; }
+    let (w, h, rgba) = match decode_still_raster_with_limits(&bytes, ImageLimits::new(), None) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    if !alive() { return None; }
+    Some(mip_chain_filling(w, h, &rgba, fill))
+}
+
 pub(crate) fn decode_scaled_with_limits_alive(
     bytes: Arc<[u8]>,
     max_px: u32,

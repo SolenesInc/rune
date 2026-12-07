@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app_icon;
-use crate::decode::{decode_filling_alive, decode_scaled_with_limits_alive, decode_with_limits_alive};
+use crate::decode::{decode_filling_alive, decode_filling_still_alive, decode_scaled_with_limits_alive, decode_with_limits_alive};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::decode::{has_svg_extension, is_svg, read_regular_file_checked};
 use crate::freedesktop;
@@ -168,6 +168,8 @@ pub(crate) enum Input {
     EncodedScaledLimited(Arc<[u8]>, u32, ImageLimits),
     /// Bytes, and the pixels across a raster's smallest kept mip must cover.
     EncodedAcross(Arc<[u8]>, u32),
+    /// As `EncodedAcross`, an animation keeping only its first frame.
+    EncodedAcrossStill(Arc<[u8]>, u32),
     Rgba(u32, u32, Arc<[u8]>),
     Icon(
         #[cfg_attr(target_arch = "wasm32", allow(dead_code))] std::path::PathBuf,
@@ -202,6 +204,7 @@ impl Input {
             Input::EncodedScaled(bytes, max_px) => decode_scaled_with_limits_alive(bytes, max_px, ImageLimits::new(), alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::EncodedScaledLimited(bytes, max_px, limits) => decode_scaled_with_limits_alive(bytes, max_px, limits, alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::EncodedAcross(bytes, px) => decode_filling_alive(bytes, Fill::across(px), alive).map(|r| r.map_err(DecodeFailure::from)),
+            Input::EncodedAcrossStill(bytes, px) => decode_filling_still_alive(bytes, Fill::across(px), alive).map(|r| r.map_err(DecodeFailure::from)),
             Input::Rgba(w, h, bytes) => Some(mip_chain(w, h, &bytes).map_err(DecodeFailure::from)),
             Input::Svg(bytes, px) => {
                 let (w, h, intrinsic, rgba) = match svg_rgba_with_size(&bytes, px) {

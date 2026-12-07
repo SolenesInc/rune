@@ -184,6 +184,19 @@ impl ImageCache {
         self.request(*hash.finalize().as_bytes(), Input::EncodedAcross(bytes, px))
     }
 
+    /// As [`ImageCache::load_across`], with an animation decoded to its first frame only, as a
+    /// document shows a clip it plays elsewhere: no frame past the first is decoded or held, and
+    /// nothing wakes to play it.
+    pub fn load_across_still(&self, bytes: impl Into<Arc<[u8]>>, width_pt: f32, scale: f32) -> Image {
+        let bytes = bytes.into();
+        let px = scaled_pixels(width_pt, scale);
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-encoded-across-still\0");
+        hash.update(&px.to_le_bytes());
+        hash.update(&bytes);
+        self.request(*hash.finalize().as_bytes(), Input::EncodedAcrossStill(bytes, px))
+    }
+
     /// An image file, read and decoded on the worker. `.svg` and `.svgz` files (or SVG content)
     /// rasterize like [`ImageCache::svg`]; other formats decode like [`ImageCache::load`], ignoring
     /// the size. Handles are shared by path, size and scale, so an edited file needs a new handle
@@ -382,6 +395,12 @@ impl ImageCache {
                     }
                     Input::EncodedAcross(bytes, px) if browser_decodes(&bytes) => {
                         match decode_encoded_in_browser(&bytes, ImageLimits::new(), None, true, Fill::across(px), &alive).await {
+                            Some(res) => res.map_err(DecodeFailure::from),
+                            None => return,
+                        }
+                    }
+                    Input::EncodedAcrossStill(bytes, px) if browser_decodes(&bytes) => {
+                        match decode_encoded_in_browser(&bytes, ImageLimits::new(), None, false, Fill::across(px), &alive).await {
                             Some(res) => res.map_err(DecodeFailure::from),
                             None => return,
                         }
