@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::el::{ElementsReadFn, LinksReadFn, PickRead};
+use crate::el::{ElementReadFn, ElementsReadFn, LinksReadFn, PickRead};
 use crate::{ElementInfo, Tx};
 
 impl Tx {
@@ -40,6 +40,18 @@ impl Tx {
             if let Some(s) = s.cast::<S>() { f(s, elements, tx); }
         });
         self.cold_mut().pick_reads.push(PickRead::Elements { f: Rc::new(Cell::new(Some(f))) });
+    }
+
+    /// Read the live element keyed `key` (a key or key path) as [`Tx::read_elements`] would
+    /// list it, from the last presented frame, without building the list: a lookup, where
+    /// `read_elements` inspects every element. Runs `f` after this handler, like
+    /// [`Tx::read_layout`]; `f` receives `None` when no live element matches `key`. Queries
+    /// queued by `f` itself wait until the next frame.
+    pub fn read_element<S: 'static>(&mut self, key: impl Into<String>, f: impl FnOnce(&mut S, Option<ElementInfo>, &mut Tx) + 'static) {
+        let f: ElementReadFn = Box::new(move |s, element, tx| {
+            if let Some(s) = s.cast::<S>() { f(s, element, tx); }
+        });
+        self.cold_mut().pick_reads.push(PickRead::Keyed { key: key.into(), f: Rc::new(Cell::new(Some(f))) });
     }
 
     /// The links whose id starts with `prefix` that the last presented frame showed, as

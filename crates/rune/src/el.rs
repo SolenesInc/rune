@@ -351,6 +351,7 @@ pub(crate) type PickStackFn = Box<dyn FnOnce(crate::states::States<'_>, Vec<crat
 pub(crate) type TextOffsetFn = Box<dyn FnOnce(crate::states::States<'_>, Option<usize>, &mut Tx)>;
 pub(crate) type TextLineFn = Box<dyn FnOnce(crate::states::States<'_>, Option<crate::TextLine>, &mut Tx)>;
 pub(crate) type ElementsReadFn = Box<dyn FnOnce(crate::states::States<'_>, &[crate::ElementInfo], &mut Tx)>;
+pub(crate) type ElementReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<crate::ElementInfo>, &mut Tx)>;
 pub(crate) type LayoutReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<[f32; 4]>, &mut Tx)>;
 pub(crate) type PresentedReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<([f32; 4], f32)>, &mut Tx)>;
 pub(crate) type LinksReadFn = Box<dyn FnOnce(crate::states::States<'_>, Vec<crate::ShownLink>, &mut Tx)>;
@@ -385,6 +386,10 @@ pub(crate) enum PickRead {
     Elements {
         f: Rc<std::cell::Cell<Option<ElementsReadFn>>>,
     },
+    Keyed {
+        key: String,
+        f: Rc<std::cell::Cell<Option<ElementReadFn>>>,
+    },
     Layout {
         key: String,
         f: Rc<std::cell::Cell<Option<LayoutReadFn>>>,
@@ -408,6 +413,7 @@ impl std::fmt::Debug for PickRead {
             Self::Elements { .. } => f.write_str("PickRead::Elements"),
             Self::Layout { .. } => f.write_str("PickRead::Layout"),
             Self::Presented { .. } => f.write_str("PickRead::Presented"),
+            Self::Keyed { .. } => f.write_str("PickRead::Keyed"),
             Self::Links { .. } => f.write_str("PickRead::Links"),
         }
     }
