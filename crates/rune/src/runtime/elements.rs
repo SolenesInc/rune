@@ -679,42 +679,47 @@ impl RuntimeCore {
 
     pub(super) fn run_pick_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
         let mut elements: Option<Vec<ElementInfo>> = None;
-        let mut ran_any = false;
+        let mut changed = false;
         for read in tx.take_cold(|cold| &mut cold.pick_reads) {
-            ran_any = true;
-            let ok = self.run_guarded_handler(app, tx, |this, app, out| match read {
+            let ok = self.run_guarded_handler(app, tx, |this, app, out| {
+                let kept = std::mem::take(&mut out.live_only);
+                match read {
                 crate::el::PickRead::Element { within, x, y, pick, f } => {
                     let picked = this.element_at_within(within.as_deref(), x, y, pick);
-                    if let Some(f) = f.take() { f(app.states(), picked, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { f(app.states(), picked, out); }
                 }
                 crate::el::PickRead::Stack { within, x, y, pick, f } => {
-                    if let Some(f) = f.take() { let picked = this.elements_at_within(within.as_deref(), x, y, pick); f(app.states(), picked, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { let picked = this.elements_at_within(within.as_deref(), x, y, pick); f(app.states(), picked, out); }
                 }
                 crate::el::PickRead::TextOffset { key, x, y, f } => {
                     if !this.paint.text_rows.is_empty() { this.fill_text_near(); }
                     let offset = this.text_offset_at(&key, x, y);
-                    if let Some(f) = f.take() { f(app.states(), offset, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { f(app.states(), offset, out); }
                 }
                 crate::el::PickRead::TextLine { key, byte, f } => {
                     let line = this.text_line(&key, byte);
-                    if let Some(f) = f.take() { f(app.states(), line, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { f(app.states(), line, out); }
                 }
                 crate::el::PickRead::Elements { f } => {
-                    if let Some(f) = f.take() { let list = elements.get_or_insert_with(|| this.elements()); f(app.states(), list, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { let list = elements.get_or_insert_with(|| this.elements()); f(app.states(), list, out); }
                 }
                 crate::el::PickRead::Layout { key, f } => {
-                    if let Some(f) = f.take() { let rect = this.window_layout_now(&key); f(app.states(), rect, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { let rect = this.window_layout_now(&key); f(app.states(), rect, out); }
                 }
                 crate::el::PickRead::Presented { key, f } => {
-                    if let Some(f) = f.take() { let drawn = this.presented(&key); f(app.states(), drawn, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { let drawn = this.presented(&key); f(app.states(), drawn, out); }
                 }
                 crate::el::PickRead::Links { prefix, f } => {
-                    if let Some(f) = f.take() { let links = this.links(&prefix); f(app.states(), links, out); this.commit.dirty = true; }
+                    if let Some(f) = f.take() { let links = this.links(&prefix); f(app.states(), links, out); }
                 }
+                }
+                let live_only = std::mem::replace(&mut out.live_only, kept);
+                this.commit.dirty |= !live_only;
+                changed |= !live_only;
             });
             if !ok { break; }
         }
-        if ran_any {
+        if changed {
             app.notify_state_changed();
         }
         // A callback may ask again, but cannot keep this dispatch running indefinitely.

@@ -169,6 +169,23 @@ fn live_only_does_not_cancel_poll_update_or_later_event_commits() {
 }
 
 #[test]
+fn fork_a_read_whose_callback_says_live_only_commits_nothing() {
+    for live_only in [true, false] {
+        let mut rt = app(false);
+        rt.check_live_only(false);
+        let poll: fn(&mut S, f64, &mut Tx) -> bool = if live_only {
+            |_, _, tx| { tx.read_elements(|_: &mut S, _, tx| tx.live_only()); false }
+        } else {
+            |_, _, tx| { tx.read_elements(|_: &mut S, _, _| {}); false }
+        };
+        rt.poll = Some(poll);
+        let before = rt.stats.commits;
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(rt.stats.commits == before, live_only, "live_only {live_only}: {} commits", rt.stats.commits - before);
+    }
+}
+
+#[test]
 fn live_values_published_by_poll_draw_in_that_frame_after_a_scroll_callback() {
     fn view(pan: &Live<[f32; 2]>, _: &mut Cx<Live<[f32; 2]>>) -> El {
         let follow = pan.clone();
