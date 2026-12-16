@@ -37,7 +37,9 @@ pub(crate) enum InsertTextAction {
     /// Commit the marked text: clear `marked_text`, emit empty `Ime::Preedit`, emit `Ime::Commit`.
     CommitMarked,
     /// Rune: commit text inserted with nothing marked and outside `keyDown:`, as the Character
-    /// Viewer and the emoji picker insert it: emit `Ime::Commit` and leave the state alone.
+    /// Viewer and the emoji picker insert it: emit `Ime::Commit` and leave the state alone. Not
+    /// for an insert that replaces a range, such as a press-and-hold accent picked with the
+    /// pointer, which the app could only append.
     Commit,
     /// Do not emit an IME event; any follow-up key forwarding is recorded on the state machine.
     None,
@@ -124,7 +126,12 @@ impl MacosIme {
     }
 
     /// Called from `insertText:replacementRange:` before clearing `marked_text`.
-    pub(crate) fn insert_text(&mut self, has_marked_text: bool, text: &str) -> InsertTextAction {
+    pub(crate) fn insert_text(
+        &mut self,
+        has_marked_text: bool,
+        replaces_range: bool,
+        text: &str,
+    ) -> InsertTextAction {
         let is_control = text.chars().next().is_some_and(|c| c.is_control());
 
         if has_marked_text && self.is_enabled() && !is_control {
@@ -133,7 +140,8 @@ impl MacosIme {
             return InsertTextAction::CommitMarked;
         }
 
-        if !self.in_key_down && !has_marked_text && !text.is_empty() && !is_control {
+        if !self.in_key_down && !has_marked_text && !replaces_range && !text.is_empty() && !is_control
+        {
             return InsertTextAction::Commit;
         }
 
@@ -230,7 +238,15 @@ mod tests {
         }
 
         fn insert_text(&mut self, text: &str) {
-            let action = self.ime.insert_text(self.has_marked(), text);
+            self.insert(false, text);
+        }
+
+        fn replace_text(&mut self, text: &str) {
+            self.insert(true, text);
+        }
+
+        fn insert(&mut self, replaces_range: bool, text: &str) {
+            let action = self.ime.insert_text(self.has_marked(), replaces_range, text);
             match action {
                 InsertTextAction::CommitMarked => {
                     self.marked.clear();
@@ -661,6 +677,7 @@ mod tests {
         assert_eq!(h.events, vec!["key_down:,"]);
         h.events.clear();
         h.insert_text("\n");
+        h.replace_text("á");
         assert_eq!(h.events, Vec::<String>::new());
 
         h.key_down("a", |h| h.set_marked_text("あ"));

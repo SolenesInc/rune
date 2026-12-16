@@ -395,7 +395,7 @@ declare_class!(
         }
 
         #[method(insertText:replacementRange:)]
-        fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
+        fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             trace_scope!("insertText:replacementRange:");
 
@@ -414,7 +414,9 @@ declare_class!(
             // and let `MacosIme` forward a follow-up `insertText:` (e.g. Space ending a Telex word
             // or punctuation after a Korean syllable) in the same `keyDown:`.
             let has_marked_text = unsafe { self.hasMarkedText() };
-            match self.with_ime(|ime| ime.insert_text(has_marked_text, &string)) {
+            let replaces_range =
+                replacement_range.location != NSNotFound as NSUInteger && replacement_range.length > 0;
+            match self.with_ime(|ime| ime.insert_text(has_marked_text, replaces_range, &string)) {
                 InsertTextAction::CommitMarked => {
                     *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
                     self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));

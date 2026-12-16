@@ -6032,3 +6032,63 @@ index 9a339d990..461420438 100644
 +        assert_eq!(h.events, vec!["preedit:", "commit:👍"]);
 +    }
  }
+diff --git a/src/platform_impl/macos/view.rs b/src/platform_impl/macos/view.rs
+index 8cff9373b..f595e29e0 100644
+--- a/src/platform_impl/macos/view.rs
++++ b/src/platform_impl/macos/view.rs
+@@ -397,3 +397,3 @@ declare_class!(
+         #[method(insertText:replacementRange:)]
+-        fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
++        fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
+             // TODO: Use _replacement_range, requires changing the event to report surrounding text.
+@@ -416,3 +416,5 @@ declare_class!(
+             let has_marked_text = unsafe { self.hasMarkedText() };
+-            match self.with_ime(|ime| ime.insert_text(has_marked_text, &string)) {
++            let replaces_range =
++                replacement_range.location != NSNotFound as NSUInteger && replacement_range.length > 0;
++            match self.with_ime(|ime| ime.insert_text(has_marked_text, replaces_range, &string)) {
+                 InsertTextAction::CommitMarked => {
+diff --git a/src/platform_impl/macos_ime.rs b/src/platform_impl/macos_ime.rs
+index 461420438..63958c8cd 100644
+--- a/src/platform_impl/macos_ime.rs
++++ b/src/platform_impl/macos_ime.rs
+@@ -39,3 +39,5 @@ pub(crate) enum InsertTextAction {
+     /// Rune: commit text inserted with nothing marked and outside `keyDown:`, as the Character
+-    /// Viewer and the emoji picker insert it: emit `Ime::Commit` and leave the state alone.
++    /// Viewer and the emoji picker insert it: emit `Ime::Commit` and leave the state alone. Not
++    /// for an insert that replaces a range, such as a press-and-hold accent picked with the
++    /// pointer, which the app could only append.
+     Commit,
+@@ -126,3 +128,8 @@ impl MacosIme {
+     /// Called from `insertText:replacementRange:` before clearing `marked_text`.
+-    pub(crate) fn insert_text(&mut self, has_marked_text: bool, text: &str) -> InsertTextAction {
++    pub(crate) fn insert_text(
++        &mut self,
++        has_marked_text: bool,
++        replaces_range: bool,
++        text: &str,
++    ) -> InsertTextAction {
+         let is_control = text.chars().next().is_some_and(|c| c.is_control());
+@@ -135,3 +142,4 @@ impl MacosIme {
+ 
+-        if !self.in_key_down && !has_marked_text && !text.is_empty() && !is_control {
++        if !self.in_key_down && !has_marked_text && !replaces_range && !text.is_empty() && !is_control
++        {
+             return InsertTextAction::Commit;
+@@ -232,3 +240,11 @@ mod tests {
+         fn insert_text(&mut self, text: &str) {
+-            let action = self.ime.insert_text(self.has_marked(), text);
++            self.insert(false, text);
++        }
++
++        fn replace_text(&mut self, text: &str) {
++            self.insert(true, text);
++        }
++
++        fn insert(&mut self, replaces_range: bool, text: &str) {
++            let action = self.ime.insert_text(self.has_marked(), replaces_range, text);
+             match action {
+@@ -663,2 +679,3 @@ mod tests {
+         h.insert_text("\n");
++        h.replace_text("á");
+         assert_eq!(h.events, Vec::<String>::new());
