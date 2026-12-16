@@ -36,6 +36,9 @@ enum KeyDownPhase {
 pub(crate) enum InsertTextAction {
     /// Commit the marked text: clear `marked_text`, emit empty `Ime::Preedit`, emit `Ime::Commit`.
     CommitMarked,
+    /// Rune: commit text inserted with nothing marked and outside `keyDown:`, as the Character
+    /// Viewer and the emoji picker insert it: emit `Ime::Commit` and leave the state alone.
+    Commit,
     /// Do not emit an IME event; any follow-up key forwarding is recorded on the state machine.
     None,
 }
@@ -47,6 +50,7 @@ pub(crate) struct MacosIme {
     state: ImeState,
     key_down_phase: KeyDownPhase,
     forward_key_to_app: bool,
+    in_key_down: bool,
 }
 
 impl MacosIme {
@@ -87,6 +91,7 @@ impl MacosIme {
     pub(crate) fn begin_key_down(&mut self) -> ImeState {
         self.key_down_phase = KeyDownPhase::Idle;
         self.forward_key_to_app = false;
+        self.in_key_down = true;
         self.state
     }
 
@@ -128,6 +133,10 @@ impl MacosIme {
             return InsertTextAction::CommitMarked;
         }
 
+        if !self.in_key_down && !has_marked_text && !text.is_empty() && !is_control {
+            return InsertTextAction::Commit;
+        }
+
         // After committing marked text in the same `keyDown:`, a follow-up `insertText:` with
         // non-empty, non-control text (such as Space ending a Vietnamese Telex word, or ASCII
         // punctuation/digits after a Korean syllable) means the input method committed the
@@ -157,6 +166,7 @@ impl MacosIme {
     /// Returns `true` if `WindowEvent::KeyboardInput` (Pressed) should be queued.
     pub(crate) fn finish_key_down(&mut self, old_state: ImeState) -> bool {
         let committed_in_key_down = self.key_down_phase == KeyDownPhase::Committed;
+        self.in_key_down = false;
         self.key_down_phase = KeyDownPhase::Idle;
         let forward = self.forward_key_to_app;
         self.forward_key_to_app = false;
@@ -221,10 +231,14 @@ mod tests {
 
         fn insert_text(&mut self, text: &str) {
             let action = self.ime.insert_text(self.has_marked(), text);
-            if action == InsertTextAction::CommitMarked {
-                self.marked.clear();
-                self.events.push("preedit:".to_owned());
-                self.events.push(format!("commit:{text}"));
+            match action {
+                InsertTextAction::CommitMarked => {
+                    self.marked.clear();
+                    self.events.push("preedit:".to_owned());
+                    self.events.push(format!("commit:{text}"));
+                },
+                InsertTextAction::Commit => self.events.push(format!("commit:{text}")),
+                InsertTextAction::None => {},
             }
         }
 
@@ -628,5 +642,30 @@ mod tests {
 
         h.key_down("z", |h| h.insert_text("z"));
         assert_eq!(h.events, vec!["disabled", "key_down:z"]);
+    }
+
+    #[test]
+    fn fork_picker_insert_outside_key_down_commits_without_swallowing_the_next_key() {
+        let mut h = Harness::default();
+        h.insert_text("😀");
+        assert_eq!(h.events, vec!["commit:😀"]);
+        assert_eq!(h.ime.state(), ImeState::Disabled);
+        h.events.clear();
+
+        h.key_down("a", |h| h.insert_text("a"));
+        h.key_up("a");
+        assert_eq!(h.events, vec!["key_down:a", "key_up:a"]);
+        h.events.clear();
+
+        h.key_down(",", |h| h.insert_text("\u{3001}"));
+        assert_eq!(h.events, vec!["key_down:,"]);
+        h.events.clear();
+        h.insert_text("\n");
+        assert_eq!(h.events, Vec::<String>::new());
+
+        h.key_down("a", |h| h.set_marked_text("あ"));
+        h.events.clear();
+        h.insert_text("👍");
+        assert_eq!(h.events, vec!["preedit:", "commit:👍"]);
     }
 }

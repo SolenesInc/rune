@@ -414,12 +414,17 @@ declare_class!(
             // and let `MacosIme` forward a follow-up `insertText:` (e.g. Space ending a Telex word
             // or punctuation after a Korean syllable) in the same `keyDown:`.
             let has_marked_text = unsafe { self.hasMarkedText() };
-            if self.with_ime(|ime| ime.insert_text(has_marked_text, &string))
-                == InsertTextAction::CommitMarked
-            {
-                *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
-                self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
-                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+            match self.with_ime(|ime| ime.insert_text(has_marked_text, &string)) {
+                InsertTextAction::CommitMarked => {
+                    *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
+                    self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
+                    self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                },
+                // Rune: the Character Viewer and the emoji picker insert outside `keyDown:`.
+                InsertTextAction::Commit if self.ivars().ime_allowed.get() => {
+                    self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                },
+                InsertTextAction::Commit | InsertTextAction::None => {},
             }
         }
 

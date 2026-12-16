@@ -374,5 +374,9 @@ pub(crate) fn has_rtl_keyboard_layout() -> bool {
 }
 
 #[cfg(test)]
+#[path = "fork_macos_ime_tests.rs"]
+mod fork_macos_ime_tests;
+
+#[cfg(test)]
 #[path = "ime_tests.rs"]
 mod tests;
