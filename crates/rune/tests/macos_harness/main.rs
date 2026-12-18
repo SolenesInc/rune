@@ -37,6 +37,8 @@ mod help_macos;
 #[cfg(target_os = "macos")]
 mod fork_launcher_panel_hide;
 #[cfg(target_os = "macos")]
+mod fork_nested_loop_quit;
+#[cfg(target_os = "macos")]
 mod launcher_wakes;
 #[cfg(target_os = "macos")]
 mod macos_appearance_kvo;
@@ -81,6 +83,10 @@ fn main() {
         macos_quit_request::main();
         return;
     }
+    if std::env::var_os("RUNE_NESTED_LOOP_CASE").is_some() {
+        fork_nested_loop_quit::main();
+        return;
+    }
     if std::env::var_os("RUNE_APPEARANCE_CASE").is_some() {
         macos_appearance_kvo::main();
         return;
@@ -103,6 +109,7 @@ fn main() {
         Suite { name: "tray_macos", gui_only: false, skip_message: "", run: tray_macos::main },
         Suite { name: "macos_callback_panic", gui_only: false, skip_message: "", run: macos_callback_panic::main },
         Suite { name: "macos_quit_request", gui_only: false, skip_message: "", run: macos_quit_request::main },
+        Suite { name: "fork_nested_loop_quit", gui_only: false, skip_message: "", run: fork_nested_loop_quit::main },
         // Interactive GUI suites gated behind RUNE_GUI_TESTS=1.
         Suite {
             name: "macos_appearance_kvo",

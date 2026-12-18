@@ -97,7 +97,7 @@ pub(super) fn classify_apple_event(event: Option<&AnyObject>) -> QuitReason {
 
 /// Captures the quit reason synchronously from
 /// `NSAppleEventManager.sharedAppleEventManager().currentAppleEvent`.
-fn current_quit_reason() -> QuitReason {
+pub(super) fn current_quit_reason() -> QuitReason {
     // SAFETY: called on the main thread inside `applicationShouldTerminate:`;
     // `sharedAppleEventManager` and `currentAppleEvent` are standard Foundation selectors.
     autoreleasepool(|_| unsafe {

@@ -436,6 +436,8 @@ pub use quit::QuitReason;
 #[cfg(not(target_arch = "wasm32"))]
 pub use quit::exit_deadline;
 pub use quit::fast_exit;
+#[cfg(not(target_arch = "wasm32"))]
+pub use quit::nested_loop;
 pub use quit::orderly_exit;
 pub use quit::quit_reason;
 pub use quit::quitting;

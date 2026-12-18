@@ -21,6 +21,10 @@ use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(not(target_arch = "wasm32"))]
+mod nested;
+#[cfg(not(target_arch = "wasm32"))]
+pub use nested::nested_loop;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod relaunch;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod request;

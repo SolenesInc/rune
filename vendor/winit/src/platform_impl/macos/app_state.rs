@@ -18,6 +18,16 @@ use crate::event::{DeviceEvent, Event, StartCause, WindowEvent};
 use crate::event_loop::{ActiveEventLoop as RootActiveEventLoop, ControlFlow};
 use crate::window::WindowId as RootWindowId;
 
+thread_local! {
+    /// Rune: `applicationWillTerminate:` ends nothing while this holds (`set_will_terminate_ignored`).
+    pub(crate) static WILL_TERMINATE_IGNORED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Rune: what `applicationWillTerminate:` does (`platform::macos::exit_as_terminating`).
+pub(crate) fn exit_as_terminating(mtm: MainThreadMarker) {
+    ApplicationDelegate::get(mtm).exit_as_terminating();
+}
+
 #[derive(Debug)]
 pub(super) struct AppState {
     activation_policy: Option<NSApplicationActivationPolicy>,
@@ -208,6 +218,13 @@ impl ApplicationDelegate {
 
     fn will_terminate(&self, _notification: &NSNotification) {
         trace_scope!("applicationWillTerminate:");
+        if WILL_TERMINATE_IGNORED.get() {
+            return;
+        }
+        self.exit_as_terminating();
+    }
+
+    fn exit_as_terminating(&self) {
         let mtm = MainThreadMarker::from(self);
         let app = NSApplication::sharedApplication(mtm);
         notify_windows_of_exit(&app);

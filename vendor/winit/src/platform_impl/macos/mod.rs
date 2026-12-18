@@ -19,6 +19,7 @@ mod window_delegate;
 
 use std::fmt;
 
+pub(crate) use self::app_state::{exit_as_terminating, WILL_TERMINATE_IGNORED};
 pub(crate) use self::event::{physicalkey_to_scancode, scancode_to_physicalkey, KeyEventExtra};
 pub(crate) use self::event_loop::{
     ActiveEventLoop, EventLoop, EventLoopProxy, OwnedDisplayHandle,

@@ -553,6 +553,23 @@ pub fn install_default_menu() {
     }
 }
 
+/// Rune: while `ignored`, `applicationWillTerminate:` ends nothing: another framework's event loop
+/// running nested in this one, such as Chromium's, posts it as that loop quits, before the loop
+/// has returned. Returns what it was. Per thread: the main thread's is the one AppKit reads.
+pub fn set_will_terminate_ignored(ignored: bool) -> bool {
+    crate::platform_impl::WILL_TERMINATE_IGNORED.replace(ignored)
+}
+
+/// Rune: ends the event loop at once, as `applicationWillTerminate:` does: the windows hear the
+/// exit and the handler gets `Event::LoopExiting`, with no further turn of the run loop. For an
+/// app whose nested framework shut down as it quits, so nothing that framework left on the run
+/// loop runs. Call it on the main thread, inside `run_app` but outside its handler.
+pub fn exit_as_terminating() {
+    if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
+        crate::platform_impl::exit_as_terminating(mtm);
+    }
+}
+
 /// Rune: the focused field's text around its selection (the selection a byte range of it), which
 /// the input method reads through `selectedRange` and `attributedSubstringForProposedRange:` to
 /// convert committed text again; `None` when nothing takes text.
