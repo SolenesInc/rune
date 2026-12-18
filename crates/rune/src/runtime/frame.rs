@@ -467,6 +467,7 @@ impl RuntimeCore {
         #[cfg(debug_assertions)]
         let mut ran_other = ran;
         let mut handler_ran = false;
+        self.run_pick_reads(app, &mut tx);
         let mut drag_cancelled = self.flush_cancel_pointer(app, &mut tx, &mut ran, &mut why, &mut handler_ran, #[cfg(debug_assertions)] &mut ran_other);
         // A host settle (an uncover, a restore, a shown window) lands the tree the frame began
         // with, before this frame's input runs. The input's own commit below then animates, so

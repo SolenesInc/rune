@@ -689,7 +689,9 @@ impl RuntimeCore {
     pub(super) fn run_pick_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
         let mut elements: Option<Vec<ElementInfo>> = None;
         let mut changed = false;
-        for read in tx.take_cold(|cold| &mut cold.pick_reads) {
+        let (now, after_paint) = self.split_unpainted_reads(tx.take_cold(|cold| &mut cold.pick_reads));
+        if !after_paint.is_empty() { self.frame.pending.cold_mut().pick_reads.extend(after_paint); }
+        for read in now {
             let ok = self.run_guarded_handler(app, tx, |this, app, out| {
                 let kept = std::mem::take(&mut out.live_only);
                 match read {

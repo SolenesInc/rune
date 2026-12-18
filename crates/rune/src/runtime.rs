@@ -273,6 +273,7 @@ mod drop_tests;
 mod elements_tests;
 #[cfg(test)]
 mod fork_element_tests;
+mod fork_unpainted_reads;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]

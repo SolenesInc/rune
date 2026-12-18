@@ -40,3 +40,40 @@ fn fork_read_element_is_the_listed_element_without_building_the_list() {
         );
     }
 }
+
+#[derive(Default)]
+struct Toggled {
+    extra: bool,
+    reads: Vec<[f32; 4]>,
+}
+
+fn toggled_view(s: &Toggled, _: &mut Cx<Toggled>) -> El {
+    let left = col().key("left").w(50.0).h_full().children(s.extra.then(|| (0..4).map(|n| el().key(format!("extra-{n}")).w_full().h(10.0))).into_iter().flatten());
+    let toggle = el().key("toggle").size(50.0, 20.0).on_press(|s: &mut Toggled| s.extra = !s.extra);
+    crate::row().size(200.0, 100.0).child(col().w(50.0).h_full().child(toggle).child(left)).child(el().key("page").size(100.0, 80.0))
+}
+
+fn read_page(_: &mut Toggled, _: f64, tx: &mut crate::Tx) -> bool {
+    tx.read_element("page", |s: &mut Toggled, e, _| s.reads.extend(e.map(|e| e.rect)));
+    false
+}
+
+/// A press that adds nodes ahead of `page`, then a key, commits the new tree before the key
+/// routes and before it is drawn; the poll after that input reads `page` and gets its own rect.
+#[test]
+fn fork_read_element_after_a_commit_that_moves_nodes_is_the_elements_own_rect() {
+    let mut rt = Runtime::new(Toggled::default(), toggled_view, (200.0, 100.0), Env::new(true, 1.0));
+    rt.poll = Some(read_page);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let page = rt.element("page").expect("page").rect;
+    for _ in 0..2 {
+        rt.pointer_down(10.0, 10.0);
+        rt.pointer_up(10.0, 10.0);
+        rt.key(crate::KeyEvent { key: crate::Key::Escape, mods: crate::Mods::default() });
+        for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    }
+    let reads = std::mem::take(&mut rt.state.reads);
+    assert!(reads.len() >= 6, "{reads:?}");
+    assert!(reads.iter().all(|r| *r == page), "page at {page:?}, read {reads:?}");
+}
