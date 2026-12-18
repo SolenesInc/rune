@@ -109,6 +109,7 @@
 mod canvas;
 mod chart;
 mod error;
+mod fork_ground;
 mod graph;
 mod layout;
 mod sequence;
@@ -717,3 +718,6 @@ impl<'a> Cur<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fork_tests;

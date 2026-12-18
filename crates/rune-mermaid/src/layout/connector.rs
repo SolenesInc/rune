@@ -52,7 +52,7 @@ fn pen(e: &Edge, paint: &DiagramStyle) -> (Color, f32) {
         Line::Thick => 2.75,
         _ => 1.5,
     });
-    let color = e.style.stroke.map_or(paint.line, |col| adapt_stroke(paint.line, col, paint.node_fill.to_oklab()[0] < 0.5));
+    let color = e.style.stroke.map_or(paint.line, |col| adapt_stroke(paint.line, col, paint.dark_ground()));
     (color, width)
 }
 

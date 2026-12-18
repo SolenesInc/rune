@@ -30,10 +30,11 @@ impl NodeStyle {
     /// Resolves `(fill, border, text)` against `paint` in Oklab so light-mode Mermaid hex fills
     /// (like `fill:#dcf5dc`) read cleanly in both dark and light themes without washing out text.
     pub(crate) fn resolve(self, paint: &DiagramStyle) -> (Color, Color, Color) {
-        let fill = self.fill.map_or(paint.node_fill, |c| adapt_fill(paint.node_fill, c, 0.055, 0.035));
-        let border = self.stroke.or(self.fill).map_or(paint.node_border, |c| adapt_stroke(paint.node_border, c, paint.node_fill.to_oklab()[0] < 0.5));
+        let fill = self.fill.map_or(paint.node_fill, |c| adapt_fill(paint.node_ground(), c, 0.055, 0.035));
+        let border = self.stroke.or(self.fill).map_or(paint.node_border, |c| adapt_stroke(paint.node_border, c, paint.dark_ground()));
+        let shown = crate::canvas::over_color(fill, paint.surface);
         let text = match self.color {
-            Some(c) if (c.to_oklab()[0] - fill.to_oklab()[0]).abs() > 0.35 => c,
+            Some(c) if (c.to_oklab()[0] - shown.to_oklab()[0]).abs() > 0.35 => c,
             _ => paint.text,
         };
         (fill, border, text)
