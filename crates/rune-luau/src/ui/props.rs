@@ -428,7 +428,10 @@ impl Props {
             with(e, |e| (attach.scroll)(e, cb, key));
         }
         if let Some(k) = self.key {
-            e.set_key(k);
+            match env.key_prefix.is_empty() {
+                true => e.set_key(k),
+                false => e.set_key(format!("{}{k}", env.key_prefix)),
+            };
         }
     }
 

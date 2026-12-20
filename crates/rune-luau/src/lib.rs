@@ -53,9 +53,12 @@ mod watch;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
 mod workers;
+mod fork_keys;
 
 #[cfg(test)]
 mod fork_hostile_tests;
+#[cfg(test)]
+mod fork_keys_tests;
 #[cfg(test)]
 mod fork_limits_tests;
 #[cfg(test)]

@@ -50,6 +50,8 @@ pub struct ScriptOptions {
     pub(crate) text: TextStyle,
     /// `weight = "regular"`, `"medium"`, `"semibold"` and `"bold"`.
     pub(crate) weights: [f32; 4],
+    /// What leads each key the script gives a node ([`ScriptOptions::key_prefix`]).
+    pub(crate) key_prefix: Rc<str>,
 }
 
 impl Default for ScriptOptions {
@@ -69,6 +71,7 @@ impl Default for ScriptOptions {
             on_log: None,
             text: TextStyle::new(13.0, 400.0),
             weights: [400.0, 500.0, 600.0, 700.0],
+            key_prefix: Rc::from(""),
         }
     }
 }
