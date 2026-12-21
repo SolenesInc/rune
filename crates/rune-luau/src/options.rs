@@ -22,8 +22,9 @@ pub(crate) type SetupFn = dyn Fn(&Host<'_>) -> mlua::Result<()>;
 pub(crate) type StartFn = dyn Fn(&Lua, &Table, u64) -> mlua::Result<()>;
 
 /// Wraps an entry into the VM that comes from the UI (a press, a hover, a list's visible rows)
-/// with the app's state and the transaction, when the UI hands one over.
-pub(crate) type AroundFn = dyn Fn(&mut dyn Any, Option<&mut Tx>, &mut dyn FnMut(Option<&mut Tx>));
+/// with the app's state, the transaction when the UI hands one over, and the kind of the event
+/// the handler hears.
+pub(crate) type AroundFn = dyn Fn(&mut dyn Any, Option<&mut Tx>, &str, &mut dyn FnMut(Option<&mut Tx>));
 
 /// Wraps an entry that only reads the app's state: a virtual list building a row.
 pub(crate) type AroundReadFn = dyn Fn(&dyn Any, &mut dyn FnMut());
@@ -110,10 +111,12 @@ impl ScriptOptions {
     }
 
     /// Wraps every entry the UI makes (a press, `onHover`, a list's `onVisibleRows`): the hook
-    /// gets the app's state and the transaction, and must call `run` once. A host whose
-    /// bindings reach its own state sets it up around `run`, then carries out what the script
-    /// asked for in the same transaction.
-    pub fn around(mut self, around: impl Fn(&mut dyn Any, Option<&mut Tx>, &mut dyn FnMut(Option<&mut Tx>)) + 'static) -> Self {
+    /// gets the app's state, the transaction and the `kind` of the event the handler hears
+    /// (`"press"`, `"middle-press"`, `"drag"`, `"link"`, `"hover"`, `"visible-rows"`, or
+    /// `"reload"` for an error card's reload), and must call `run` once. A host whose bindings
+    /// reach its own state sets it up around `run`, then carries out what the script asked for
+    /// in the same transaction.
+    pub fn around(mut self, around: impl Fn(&mut dyn Any, Option<&mut Tx>, &str, &mut dyn FnMut(Option<&mut Tx>)) + 'static) -> Self {
         self.around = Some(Rc::new(around));
         self
     }

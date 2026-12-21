@@ -108,10 +108,10 @@ impl Inner {
     }
 
     /// Runs `f` inside the host's [`ScriptOptions::around`](crate::ScriptOptions::around) hook.
-    pub(crate) fn around_write<S: 'static>(&self, s: &mut S, tx: Option<&mut Tx>, f: impl FnOnce(Option<&mut Tx>)) {
+    pub(crate) fn around_write<S: 'static>(&self, s: &mut S, tx: Option<&mut Tx>, kind: &str, f: impl FnOnce(Option<&mut Tx>)) {
         let Some(hook) = self.options.around.clone() else { return f(tx) };
         let mut f = Some(f);
-        hook(s, tx, &mut |tx| {
+        hook(s, tx, kind, &mut |tx| {
             if let Some(f) = f.take() {
                 f(tx);
             }

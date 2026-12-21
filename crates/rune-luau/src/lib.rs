@@ -56,6 +56,8 @@ mod workers;
 mod fork_keys;
 
 #[cfg(test)]
+mod fork_around_tests;
+#[cfg(test)]
 mod fork_hostile_tests;
 #[cfg(test)]
 mod fork_keys_tests;

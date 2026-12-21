@@ -239,7 +239,7 @@ pub(crate) fn run_press<S: 'static>(s: &mut S, tx: &mut rune::Tx, cb: &Rc<Callba
     if let Some(script) = cb.script.upgrade() {
         let mods = tx.mods();
         let event = Event { fields: fields.clone(), ..Event::press(key, mods.shift, mods.alt, mods.cmd) };
-        script.around_write(s, Some(tx), |tx| script.handle(cb, event, tx));
+        script.around_write(s, Some(tx), event.kind, |tx| script.handle(cb, event, tx));
     }
 }
 
@@ -250,7 +250,7 @@ fn middle<S: 'static>(el: El, cb: Rc<Callback>, key: Option<Rc<str>>) -> El {
         if let Some(script) = cb.script.upgrade() {
             let mods = tx.mods();
             let event = Event { kind: "middle-press", ..Event::press(key.as_deref(), mods.shift, mods.alt, mods.cmd) };
-            script.around_write(s, Some(tx), |tx| script.handle(&cb, event, tx));
+            script.around_write(s, Some(tx), event.kind, |tx| script.handle(&cb, event, tx));
         }
     })
 }
@@ -288,7 +288,7 @@ fn drag<S: 'static>(el: El, cb: Rc<Callback>, key: Option<Rc<str>>) -> El {
                 href: None,
                 fields: Rc::new([]),
             };
-            script.around_write(s, Some(tx), |tx| script.handle(&cb, event, tx));
+            script.around_write(s, Some(tx), event.kind, |tx| script.handle(&cb, event, tx));
         }
     })
 }
@@ -309,7 +309,7 @@ fn link<S: 'static>(el: El, cb: Rc<Callback>, key: Option<Rc<str>>) -> El {
                 href: Some(href),
                 fields: Rc::new([]),
             };
-            script.around_write(s, Some(tx), |tx| script.handle(&cb, event, tx));
+            script.around_write(s, Some(tx), event.kind, |tx| script.handle(&cb, event, tx));
         }
     })
 }
@@ -318,7 +318,7 @@ fn hover<S: 'static>(el: El, cb: Rc<Callback>, key: Option<Rc<str>>) -> El {
     el.on_hover_change(move |s: &mut S, on: bool, tx: &mut rune::Tx| {
         if let Some(script) = cb.script.upgrade() {
             let event = Event { kind: "hover", key: key.as_deref(), mods: None, rows: None, entered: Some(on), scroll: None, drag: None, href: None, fields: Rc::new([]) };
-            script.around_write(s, Some(tx), |tx| script.handle(&cb, event, tx));
+            script.around_write(s, Some(tx), event.kind, |tx| script.handle(&cb, event, tx));
         }
     })
 }
@@ -419,7 +419,7 @@ impl<'a> Event<'a> {
 fn reload<S: 'static>(el: El, script: Weak<Inner>) -> El {
     el.on_press_tx(move |s: &mut S, tx| {
         if let Some(script) = script.upgrade() {
-            script.around_write(s, Some(tx), |tx| {
+            script.around_write(s, Some(tx), "reload", |tx| {
                 if let Some(tx) = tx {
                     script.reload_from_card(tx);
                 }

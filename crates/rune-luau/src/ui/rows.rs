@@ -224,7 +224,7 @@ pub(crate) fn attach<S: 'static>(list: El, spec: Spec) -> El {
         stack = stack.on_visible_rows(move |s: &mut S, range| {
             let Some(script) = cb.script.upgrade() else { return false };
             let event = Event { kind: "visible-rows", key: None, mods: None, rows: Some((range.start + 1, range.end)), entered: None, scroll: None, drag: None, href: None, fields: Rc::new([]) };
-            script.around_write(s, None, |tx| script.handle(&cb, event, tx));
+            script.around_write(s, None, event.kind, |tx| script.handle(&cb, event, tx));
             true
         });
     }
