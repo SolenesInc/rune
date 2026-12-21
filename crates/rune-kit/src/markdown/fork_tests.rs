@@ -795,3 +795,39 @@ fn the_diagram_frame_carries_its_cards_layout_which_draws_at_natural_size() {
     }
     assert_eq!(framed(2200.0).0.scale(), 1.0, "a wide column draws it at its natural size");
 }
+
+#[test]
+fn fork_inline_code_padding_keeps_ordered_list_markers_aligned() {
+    for (size, line_height) in [(13.0_f32, 20.0_f32), (14.0_f32, 22.0_f32)] {
+        let src = "1. **Inspected** in `src/parser.rs` and `tokens.pop()`\n2. Plain item without inline code\n";
+        let rt = styled(src, move |s| {
+            let font = TextStyle { size, line_height, ..Kit::neutral(true).ty.body };
+            s.body_font(font)
+                .list_font(font)
+                .list_markers_outside(true)
+                .inline_code_size(12.0)
+                .inline_code_pad(6.0)
+                .inline_code_pad_y(2.0)
+        });
+        let els = rt.elements();
+        let with_code = els
+            .iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("Inspected")))
+            .expect("item 1 text");
+        let plain = els
+            .iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("Plain item")))
+            .expect("item 2 text");
+        assert!(
+            (with_code.rect[3] - plain.rect[3]).abs() <= 0.5,
+            "at {size}/{line_height}, inline code padding must not inflate the first line box: with_code={} vs plain={}",
+            with_code.rect[3],
+            plain.rect[3]
+        );
+        assert!(
+            (with_code.rect[3] - line_height).abs() <= 0.5,
+            "at {size}/{line_height}, single-line item height should stay at line_height, got {}",
+            with_code.rect[3]
+        );
+    }
+}
