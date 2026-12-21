@@ -22,8 +22,14 @@ pub(super) fn mono_fits(layout: &Layout<Ink>, text: &str, spans: &[Span], style:
     if !spans.iter().any(|s| s.mono) || style.size <= 0.0 || scale <= 0.0 {
         return Vec::new();
     }
-    // The smaller spaces that stand for the code's padding: they make room and show nothing.
-    let room = |s: &Span| !s.mono && s.size.is_some_and(|z| z < style.size) && text.get(s.start as usize..s.end as usize).is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+    let adjacent_to_mono = |s: &Span| spans.iter().any(|m| m.mono && (m.start == s.end || m.end == s.start));
+    let pad_char = |c: char| c.is_whitespace() || super::shape::is_zero_width_format_control(c);
+    let room = |s: &Span| {
+        !s.mono
+            && s.bg.is_none()
+            && s.size.is_some_and(|z| z < style.size || adjacent_to_mono(s))
+            && text.get(s.start as usize..s.end as usize).is_some_and(|t| !t.is_empty() && t.chars().all(pad_char))
+    };
     let rooms = super::span_map::SpanMap::new(spans.iter().filter(|s| room(s)).map(|s| (s.start as usize..s.end as usize, ())));
     if rooms.is_empty() {
         return Vec::new();
@@ -40,9 +46,6 @@ pub(super) fn mono_fits(layout: &Layout<Ink>, text: &str, spans: &[Span], style:
                 continue;
             }
             let size = run.font_size();
-            if size > style.size * scale + 1e-3 {
-                continue;
-            }
             // The span's line height as `layout_rich` gave it: the text's, scaled with a span size.
             let own = line / (style.size * scale) * size;
             let m = run.font_metrics();
@@ -74,7 +77,7 @@ fn fit(a: f32, d: f32, own: f32, over: f32, under: f32) -> Option<f32> {
     if o <= over && u <= under {
         return None;
     }
-    let mut k = ((own - a - d) / 2.0).floor();
+    let mut k = (over - a).min(under - d).min((own - a - d) / 2.0).floor();
     for _ in 0..64 {
         let low = a + d + 2.0 * k;
         let h = own.min(under + a + k).min(low + 2.0 - 1.0 / 64.0);

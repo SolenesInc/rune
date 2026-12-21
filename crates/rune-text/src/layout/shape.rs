@@ -49,7 +49,7 @@ fn variations(style: TextStyle, size: f32) -> Vec<parley::FontVariation> {
 /// standalone `Cf` default-ignorable controls that form their own grapheme cluster).
 /// Excludes `Extend`/`ZWJ` controls such as U+200C (ZWNJ) and U+200D (ZWJ), which attach to
 /// neighbouring clusters and must never split a shaping item.
-fn is_zero_width_format_control(c: char) -> bool {
+pub(super) fn is_zero_width_format_control(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
