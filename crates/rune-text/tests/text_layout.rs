@@ -3,7 +3,7 @@
 use rune_core::tok::TextStyle;
 use rune_text::parley::editing::{Cursor, Selection};
 use rune_text::parley::layout::Affinity;
-use rune_text::{Span, SpanStyle, advance, layout, layout_styled, measure};
+use rune_text::{Span, SpanStyle, advance, layout, layout_no_wrap, layout_styled, measure};
 
 fn style() -> TextStyle {
     TextStyle::new(15.0, 400.0).lh(22.0)
@@ -56,4 +56,16 @@ fn fork_a_styled_layout_places_the_caret_by_its_ranges_family() {
     let styled = caret(&layout_styled(text, &[], &typed, style(), None));
     assert!((styled - advance("iiiiiiii", style().mono())).abs() < 0.5, "{styled}");
     assert!(styled > caret(&layout(text, &[], style(), None)) * 1.5, "{styled}");
+}
+
+#[test]
+fn fork_a_no_wrap_layout_keeps_a_name_whole_on_the_next_line_and_a_press_there_finds_its_start() {
+    let text = "run cargo-mutants";
+    let name = 4..text.len();
+    let width = Some(advance("run cargo-mu", style()));
+    let broken = layout(text, &[], style(), width);
+    assert_eq!(broken.get(1).expect("a second line").text_range().start, 10, "a line may end after a hyphen");
+    let whole = layout_no_wrap(text, &[], std::slice::from_ref(&name), style(), width);
+    assert_eq!(whole.get(1).expect("a second line").text_range(), name);
+    assert_eq!(Selection::from_point(&whole, 0.0, 33.0).focus().index(), name.start);
 }

@@ -17,6 +17,8 @@ use super::{InlineBox, InlineBoxRun, RichLayoutOptions, Span, SpanStyle, TextSys
 
 mod ink;
 pub use ink::{TextInk, ink};
+mod no_wrap;
+pub use no_wrap::layout_no_wrap;
 mod styled;
 pub use styled::layout_styled;
 use rune_core::tok::TextStyle;
