@@ -660,7 +660,7 @@ const DRAWN_HELD: &str = "Noted[^1] here.\n\n1. first\n2. second\n   - nested\n\
 
 fn drawn_view((src, wide, measure): &(String, bool, Option<f32>), _: &mut Cx<(String, bool, Option<f32>)>) -> El {
     let style = MarkdownStyle::from_kit(&Kit::neutral(true));
-    let style = match measure { Some(m) => style.prose_measure(*m), None => style };
+    let style = match measure { Some(m) => style.text_width(480.0).prose_measure(*m).prose_lines(*m * 0.75), None => style };
     col().w_full().child(Markdown::new(src.clone()).style(style).smart_punctuation(true).selectable(true).scroll_wide(*wide).build(&Kit::neutral(true)).key("md"))
 }
 
@@ -830,4 +830,61 @@ fn fork_inline_code_padding_keeps_ordered_list_markers_aligned() {
             with_code.rect[3]
         );
     }
+}
+
+#[test]
+fn fork_a_hyphenated_name_in_code_stays_on_one_line_unless_it_is_wider_than_the_line() {
+    let size = |src: &str, column: f32| {
+        let mut rt = Runtime::new(src.to_owned(), view, (column, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.elements().into_iter().find_map(|e| e.text_size).expect("the paragraph")
+    };
+    let columns = || (140..480).step_by(4).map(|w| w as f32);
+    for w in columns() {
+        assert_eq!(
+            size("The first run used `cargo-mutants` and then `git add -p` twice.", w),
+            size("The first run used `cargo_mutants` and then `git add _p` twice.", w),
+            "a hyphen in code is no place to end a line, at {w}"
+        );
+    }
+    assert!(
+        size("Then used cargo-mutants", 150.0)[0] > size("Then used `cargo-mutants`", 150.0)[0],
+        "a hyphen in prose still ends a line"
+    );
+    let narrow = size("Read `set-reading-text-plain-code-style` first.", 90.0);
+    assert!(narrow[0] <= 90.0 && narrow[1] > 60.0, "a name wider than its line breaks inside it: {narrow:?}");
+}
+
+#[test]
+fn fork_prose_lines_cap_lines_from_the_start_of_the_prose_measure() {
+    const MEASURE: f32 = 736.0;
+    const LINES: f32 = 560.0;
+    const LONG: &str = "words long enough to fill the line and wrap at least once, whatever the measure turns out to be, because they go on and on past the end of it";
+    fn view((src, column): &(String, f32), _: &mut Cx<(String, f32)>) -> El {
+        let style = MarkdownStyle::from_kit(&Kit::neutral(true)).table_full_width(true).text_width(*column).prose_measure(MEASURE).prose_lines(LINES);
+        col().w_full().child(Markdown::new(src.clone()).style(style).build(&Kit::neutral(true)))
+    }
+    let src = format!("# Heading {LONG}\n\nParagraph {LONG}\n\n- Item {LONG}\n\n  ```\n  code\n  ```\n\n> Quote {LONG}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    let spans = |column: f32| {
+        let mut rt = Runtime::new((src.clone(), column), view, (column, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let span = |e: &rune::ElementInfo| ((e.rect[0] + e.inset[0]).round(), (e.rect[0] + e.rect[2] - e.inset[2]).round());
+        let line = |t: &str| elements.iter().find(|e| e.text.as_deref().is_some_and(|s| s.starts_with(t))).map(span).unwrap_or_else(|| panic!("no text {t:?}"));
+        let table = elements.iter().find(|e| e.role == "table").map(|e| (e.rect[0].round(), (e.rect[0] + e.rect[2]).round())).expect("the table");
+        let keyed = |t: &str, key: &str| elements.iter().any(|e| e.key.as_deref() == Some(key) && e.text.as_deref().is_some_and(|s| s.starts_with(t)));
+        assert!(keyed("Heading", "b0") && keyed("Paragraph", "b1"), "a selection still finds a text by its block's key");
+        let code = elements.iter().find(|e| e.role == "code").map(|e| (e.rect[0] + e.rect[2]).round()).expect("the item's code");
+        (["Heading", "Paragraph", "Item", "Quote"].map(line), code, table)
+    };
+    let start = (1600.0 - MEASURE) / 2.0;
+    let ([heading, paragraph, item, quote], code, table) = spans(1600.0);
+    assert_eq!([heading, paragraph], [(start, start + LINES); 2]);
+    assert!(item.0 > start && quote.0 > start, "an item and a quote sit in from the start: {item:?} {quote:?}");
+    assert_eq!([item.1, quote.1], [start + LINES; 2], "their lines end where the others do");
+    assert_eq!(code, start + MEASURE, "an item's code runs to the end of the measure");
+    assert_eq!(table, (0.0, 1600.0), "a table still takes the column");
+    let ([heading, paragraph, item, quote], code, _) = spans(500.0);
+    assert_eq!([heading, paragraph], [(0.0, 500.0); 2], "a narrow column is filled");
+    assert_eq!([item.1, quote.1, code], [500.0; 3]);
 }

@@ -38,6 +38,20 @@ pub(in crate::markdown) struct Place {
     outer: Flow,
 }
 
+/// The hyphens inside each `code` range of `text`, each with the character after it, for
+/// [`El::no_wrap_ranges`]: a line ends before or after a name such as `cargo-mutants`, not inside
+/// it. An app that draws inline code itself keeps its names whole as [`Markdown`] does.
+pub fn code_hyphens(text: &str, code: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let code = code.into_iter().filter_map(|r| Some((r.start, text.get(r)?)));
+    code.flat_map(|(start, code)| {
+        code.match_indices('-').filter_map(move |(at, _)| {
+            let next = code[at + 1..].chars().next().filter(|c| !c.is_whitespace())?;
+            Some(start + at..start + at + 1 + next.len_utf8())
+        })
+    })
+    .collect()
+}
+
 impl Renderer {
     pub(in crate::markdown) fn flow_font(&self, style: TextStyle) -> TextStyle {
         TextStyle { italic: style.italic || self.flow.get().italic, ..style }
@@ -68,9 +82,21 @@ impl Renderer {
             let before = self.s.text_width.map_or(0.0, |width| (width - measure).max(0.0) / if spans { 2.0 } else { 1.0 });
             self.flow.set(Flow { inset: outer.inset + before, measure: spans.then_some(measure), ..outer });
         }
-        let held = outer.measure.filter(|_| own.is_none() && !holds(b) && !wide(b));
+        let past_lines = match (self.s.prose_measure, self.s.prose_lines) {
+            (Some(measure), Some(lines)) if matches!(b, Block::Para(_) | Block::Heading(..)) => (measure - lines).max(0.0),
+            _ => 0.0,
+        };
+        let held = outer.measure.filter(|_| own.is_none() && !holds(b) && !wide(b)).map(|m| (m - past_lines).max(0.0));
         let center = top_level && self.s.prose_measure.is_some() && centered(b) && !own.is_some_and(|(_, spans)| spans);
         Place { own, held, center, outer }
+    }
+
+    /// What [`MarkdownStyle::prose_lines`] leaves between a line's end and the measure's, in a
+    /// column as wide as [`MarkdownStyle::text_width`]. The block's own padding holds it, so the
+    /// text keeps the block's key and place, which selections find it by.
+    fn room_past_lines(&self, measure: f32) -> f32 {
+        let (Some(lines), Some(width)) = (self.s.prose_lines, self.s.text_width) else { return 0.0 };
+        (measure.min(width) - lines).max(0.0)
     }
 
     pub(in crate::markdown) fn leave(&self, place: Place) {
@@ -83,7 +109,15 @@ impl Renderer {
     pub(in crate::markdown) fn place(&self, place: Place, drawn: El, dir: Option<rune::Direction>, key: String, top: f32) -> El {
         let drawn = match (place.own, place.held) {
             (Some((measure, true)), _) => drawn.grow_from(1.0, measure),
-            (Some((measure, false)), _) | (None, Some(measure)) => drawn.w_full().max_w(measure),
+            (Some((measure, false)), _) => {
+                let drawn = drawn.w_full().max_w(measure);
+                match self.room_past_lines(measure) {
+                    0.0 => drawn,
+                    room if dir == Some(rune::Direction::Rtl) => drawn.pl(room),
+                    room => drawn.pr(room),
+                }
+            }
+            (None, Some(measure)) => drawn.w_full().max_w(measure),
             (None, None) => drawn,
         };
         let drawn = if place.center { drawn.self_center() } else { drawn };

@@ -105,6 +105,7 @@ mod text_links;
 pub use drawn::{Drawn, DrawnStep, DrawnText};
 pub use find::{Case, Rendered, find};
 pub use image::{ImageFrame, MissingImage, MissingImageFrame};
+pub use render::code_hyphens;
 pub use style::MarkdownStyle;
 pub use table::TableShrink;
 pub use task::TaskActiveMark;

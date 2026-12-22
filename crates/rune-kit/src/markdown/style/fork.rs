@@ -100,6 +100,15 @@ impl MarkdownStyle {
         self
     }
 
+    /// The widest a line runs in a block that keeps [`Self::prose_measure`], from the measure's
+    /// start, as a page sets `max-width: 65ch` on text in a column its other blocks fill (the
+    /// whole measure by default). Code in a list or a quote keeps the measure. It takes effect
+    /// once [`Self::text_width`] is set.
+    pub fn prose_lines(mut self, points: f32) -> Self {
+        self.prose_lines = (points.is_finite() && points > 0.0).then_some(points);
+        self
+    }
+
     /// A code block that scrolls sideways ([`Markdown::scroll_wide`]) gets a scroll bar in
     /// `style` along its bottom edge, as a web page's `pre { overflow-x: auto }` does: an overlay
     /// bar draws over the block's bottom padding, and a classic one (the system showing classic

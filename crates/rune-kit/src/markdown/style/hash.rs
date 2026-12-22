@@ -37,6 +37,7 @@ impl std::hash::Hash for MarkdownStyle {
             table_text,
             inline_code_pad_y,
             prose_measure,
+            prose_lines,
             code_bar,
             code_block,
             code_text,
@@ -108,7 +109,7 @@ impl std::hash::Hash for MarkdownStyle {
         } = *self;
         (text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule).hash(state);
         (list_font, list_marker, heading_text).hash(state);
-        (f32_bits(line), heading_margins_collapse, list_marker_gap.map(f32_bits), inline_code_size.map(f32_bits), table_text, inline_code_pad_y.map(f32_bits), prose_measure.map(f32_bits)).hash(state);
+        (f32_bits(line), heading_margins_collapse, list_marker_gap.map(f32_bits), inline_code_size.map(f32_bits), table_text, inline_code_pad_y.map(f32_bits), prose_measure.map(f32_bits), prose_lines.map(f32_bits)).hash(state);
         code_bar.map(|bar| format!("{bar:?}")).hash(state);
         (body, headings, heading_color, code_block, (code_text, plain_code_text, inline_code_text, strong_color), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text, quote.italic, alerts).hash(state);

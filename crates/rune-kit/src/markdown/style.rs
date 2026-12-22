@@ -56,6 +56,8 @@ pub struct MarkdownStyle {
     pub(super) inline_code_pad_y: Option<f32>,
     /// The widest a top-level prose block runs (see [`MarkdownStyle::prose_measure`]).
     pub(super) prose_measure: Option<f32>,
+    /// The widest a line of a measured block runs (see [`MarkdownStyle::prose_lines`]).
+    pub(super) prose_lines: Option<f32>,
     /// A wide code block's scroll bar (`None`: no bar).
     pub(super) code_bar: Option<crate::ScrollBarStyle>,
     pub(super) code_block: TextStyle,
@@ -236,6 +238,7 @@ impl MarkdownStyle {
             table_text: None,
             inline_code_pad_y: None,
             prose_measure: None,
+            prose_lines: None,
             code_bar: None,
             code_block: TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono },
             code_text: None,

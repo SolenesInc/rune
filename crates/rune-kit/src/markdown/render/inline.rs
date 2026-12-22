@@ -286,10 +286,13 @@ impl Renderer {
         let style = self.flow_font(style);
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
+        let hyphens = super::fork::code_hyphens(&inl.text, inl.spans.iter().filter(|s| s.2 == Style::Code).map(|s| s.0..s.1));
         let mut e = rich(inl.text.clone(), self.spans(inl, style)).font(style).color(color).exact_lines();
-        if self.wrap_anywhere {
+        // A name wider than its line still breaks, now that it has no hyphen to break at.
+        if self.wrap_anywhere || !hyphens.is_empty() {
             e = e.wrap_anywhere();
         }
+        let e = e.no_wrap_ranges(hyphens);
         let e = self.with_reveal(self.with_emoji(self.with_math(e, inl, style, color), inl, style)).w_full();
         let e = self.flow_strike(e, inl.text.len());
         let e = bidi::directed(bidi::isolated(e, inl), bidi::inline_dir(inl));
