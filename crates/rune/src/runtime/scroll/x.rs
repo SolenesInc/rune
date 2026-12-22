@@ -739,7 +739,7 @@ impl RuntimeCore {
                     (!self.subtree_exiting(i)).then_some((i, x0, (x1 - x0).max(0.0)))
                 })
                 .and_then(|(i, target_x, target_w)| {
-                    let v = std::iter::successors(self.tree.nodes[i].parent, |&p| self.tree.nodes[p].parent)
+                    let v = sticky::in_flow_ancestors(&self.tree.nodes, i)
                         .take_while(|&p| in_scope(&self.tree.nodes[p].path, scope))
                         .find(|&p| self.tree.nodes[p].scroll.is_some() && self.tree.nodes[p].scroll_axes.x())?;
                     let view = &self.tree.nodes[v];

@@ -76,6 +76,11 @@ fn vertical_viewport(nodes: &[Node], i: usize) -> Option<usize> {
         .find(|&p| nodes[p].scroll.is_some() && nodes[p].scroll_axes.y())
 }
 
+/// Node `i`'s ancestors, up to the `El::anchored` overlay it is or sits in.
+pub(in crate::runtime) fn in_flow_ancestors(nodes: &[Node], i: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(i), |&p| nodes[p].parent.filter(|_| nodes[p].above.is_none())).skip(1)
+}
+
 /// How far a sticky box with edges `top`, `bottom`, `left` and `right` moves from where
 /// scrolling put it, along the edge's axis. `frame` holds its viewport's top and bottom, then
 /// its parent's content box top and bottom, then the same four for the horizontal axis.
@@ -253,6 +258,13 @@ impl RuntimeCore {
     /// The nearest vertical scroll viewport around node `i`.
     pub(crate) fn viewport_of(&self, i: usize) -> Option<usize> {
         vertical_viewport(&self.tree.nodes, i)
+    }
+
+    /// The nearest vertical scroll viewport whose scrolling moves node `i` past it: none outside an
+    /// `El::anchored` overlay, which is laid out beside its anchor in the window.
+    pub(in crate::runtime) fn reveal_viewport(&self, i: usize) -> Option<usize> {
+        in_flow_ancestors(&self.tree.nodes, i)
+            .find(|&p| self.tree.nodes[p].scroll.is_some() && self.tree.nodes[p].scroll_axes.y())
     }
 
     pub(super) fn keep_virtual_row(&self, i: usize, s: usize) -> Option<(String, String, f32)> {

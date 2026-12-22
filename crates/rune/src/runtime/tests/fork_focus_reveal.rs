@@ -215,3 +215,62 @@ fn a_focus_in_a_strip_inside_a_vertical_viewport_moves_sideways_only_when_cut_si
     assert!(x >= sx - 0.5 && x + w <= sx + sw + 0.5, "chip5 at {:?} is cut by the strip {:?}", rect(&rt, "chip5"), rect(&rt, "strip"));
     assert!(whole_in(&rt, "chip5", "outer"));
 }
+
+fn popover_in_a_document(_: &S, _: &mut Cx<S>) -> El {
+    let ring = crate::color::oklch(0.7, 0.15, 60.0);
+    let scroll = ScrollSpec { stick_bottom: false };
+    let popover = col().key("popover").w(150.0)
+        .child(button("field"))
+        .child(col().key("list").size(150.0, 40.0).scroll(scroll).children(rows("choice", 5)))
+        .anchored("line40", crate::Side::Top, crate::Align::Start, 4.0)
+        .anchored_in("viewport");
+    col().key("root").size(200.0, 400.0)
+        .child(col().key("viewport").size(200.0, 300.0).scroll(scroll)
+            .child(el().size(200.0, 20.0))
+            .child(col().key("editor").w_full().focusable(true).role("textbox").focus_within_ring(2.0, 2.0, ring)
+                .children((0..50).map(|i| el().key(format!("line{i}")).size(200.0, 30.0)))
+                .child(popover))
+            .child(el().size(200.0, 20.0)))
+}
+
+fn document_scrolled_to(offset: f32) -> Runtime<S> {
+    let mut rt = Runtime::new(S, popover_in_a_document, (200.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(move |_, tx| { tx.instant(); tx.scroll_to_y("viewport", offset) });
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn a_focus_in_a_popover_beside_a_scrolled_line_leaves_the_document_where_it_was() {
+    let mut rt = document_scrolled_to(1000.0);
+    let line = rect(&rt, "line40");
+    assert!(whole_in(&rt, "field", "viewport"));
+    focus(&mut rt, "field");
+    assert_eq!(focused(&rt).as_deref(), Some("field"));
+    assert_eq!(rect(&rt, "line40"), line);
+    rt.key(crate::KeyEvent { key: crate::Key::Tab, mods: crate::Mods::default() });
+    rt.frame(0.0);
+    assert_eq!(rect(&rt, "line40"), line, "Tab inside the popover scrolled the document");
+}
+
+#[test]
+fn a_focus_in_a_popover_s_own_list_scrolls_the_list_and_not_the_document() {
+    let mut rt = document_scrolled_to(1000.0);
+    let line = rect(&rt, "line40");
+    assert!(!whole_in(&rt, "choice4", "list"));
+    focus(&mut rt, "choice4");
+    assert!(whole_in(&rt, "choice4", "list"));
+    assert_eq!(rect(&rt, "line40"), line);
+}
+
+#[test]
+fn a_focus_on_a_control_taller_than_its_viewport_leaves_the_part_in_view_where_it_was() {
+    for offset in [0.0, 700.0, 1240.0] {
+        let mut rt = document_scrolled_to(offset);
+        let editor = rect(&rt, "editor");
+        focus(&mut rt, "editor");
+        assert_eq!(focused(&rt).as_deref(), Some("editor"));
+        assert_eq!(rect(&rt, "editor"), editor, "scrolled to {offset}");
+    }
+}

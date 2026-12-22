@@ -194,10 +194,10 @@ impl RuntimeCore {
         let geometry = target_node.and_then(|(i, target_top, target_h, is_whole_node)| {
             let s = match through {
                 Some(path) => self.tree.nodes.iter().position(|n| n.path == path)?,
-                None => self.viewport_of(i).filter(|&s| in_scope(&self.tree.nodes[s].path, scope))?,
+                None => self.reveal_viewport(i).filter(|&s| in_scope(&self.tree.nodes[s].path, scope))?,
             };
             let parent = &self.tree.nodes[s];
-            let scrolled_between = std::iter::successors(self.viewport_of(i), |&v| self.viewport_of(v))
+            let scrolled_between = std::iter::successors(self.reveal_viewport(i), |&v| self.reveal_viewport(v))
                 .take_while(|&v| v != s)
                 .filter_map(|v| self.scroll.scrolls.get(&self.tree.nodes[v].id))
                 .map(|st| st.offset as f32)
