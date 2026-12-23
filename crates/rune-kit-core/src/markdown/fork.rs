@@ -7,11 +7,13 @@ use super::*;
 pub(super) struct ForkWires {
     /// See [`Markdown::details`].
     pub(super) details: Option<quote::DetailsWire>,
+    /// See [`Markdown::on_highlight`].
+    pub(super) on_highlight: Option<highlight::press::HighlightWire>,
 }
 
 impl ForkWires {
     /// Whether a document with these draws the same from the same source and style.
     pub(super) fn can_cache(&self) -> bool {
-        self.details.is_none()
+        self.details.is_none() && self.on_highlight.is_none()
     }
 }

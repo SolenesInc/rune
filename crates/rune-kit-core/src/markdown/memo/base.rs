@@ -60,7 +60,8 @@ fn compute_base(r: &Renderer<'_>) -> (u64, u64) {
         code_frame: _, code_frame_key: _, diff_frame: _, code_wrap: _, code_wrap_key: _,
         quote_frame: _, table_frame: _, table_header_cell: _, table_frame_key: _, table_collapsed: _, table_column_hidden: _, table_state_key: _, link_favicon: _, link_pill: _, emoji: _, images: _, on_image: _, missing_image,
         trailing_last_line: _, justify, reveal_lines, heading_level_offset,
-        // `details` is guarded per quote in `can_memo_flags`.
+        // `details` is guarded per quote in `can_memo_flags`, `on_highlight` in
+        // `can_memo_inline_text`.
         fork: _,
     } = *cfg;
     let mut h = PairHasher::new();

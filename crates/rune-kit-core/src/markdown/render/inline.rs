@@ -629,6 +629,7 @@ impl Renderer<'_> {
 
     /// `e`, a text, selectable when the markdown is (after its links, so it shows the I-beam).
     pub(in crate::markdown) fn select(&self, e: El) -> El {
+        let e = self.act_on_highlights(e);
         if self.selectable { e.selectable(true).selection_color(self.s.selection) } else { e }
     }
 
