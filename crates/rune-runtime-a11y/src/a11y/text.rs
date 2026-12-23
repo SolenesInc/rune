@@ -15,6 +15,7 @@ use crate::runtime::semantic::SemanticView;
 use crate::runtime::text_origin;
 use crate::text::TextFlow;
 
+mod fork_caret;
 #[doc(hidden)] pub mod lang;
 #[doc(hidden)] pub mod line_cache;
 #[doc(hidden)] pub mod long_field;
@@ -430,7 +431,13 @@ fn in_document_text_scope(view: SemanticView<'_>, i: usize) -> bool {
         // A row's line ends in a line break, as a text field's does, so a reader's text
         // calls (and braille, and say-all) keep rows apart; a wrapped row runs on into the
         // next. The break takes no room, at the row's end.
-        let end = places.iter().rev().find(|&&(_, w)| w != 0).map_or(0, |&(c, w)| c.saturating_add(w));
+        let mut end = places.iter().rev().find(|&&(_, w)| w != 0).map_or(0, |&(c, w)| c.saturating_add(w));
+        if !row.wraps && let Some(caret) = fork_caret::before(g, k) {
+            text.extend((end..caret).map(|_| ' '));
+            places.extend((end..caret).map(|col| (col, 1)));
+            read = places.len();
+            end = end.max(caret);
+        }
         if !row.wraps && k + 1 < shown {
             text.push('\n');
             places.push((end, 0));

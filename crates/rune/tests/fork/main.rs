@@ -6,6 +6,7 @@ mod fork_dead_key;
 mod fork_disabled_help;
 mod fork_find_links;
 mod fork_focus_reveal;
+mod fork_grid_caret_spaces;
 mod fork_inspect;
 mod fork_keep_on_screen;
 mod fork_labelled_buttons;
