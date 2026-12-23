@@ -527,7 +527,7 @@ pub fn classify_caret_key(ev: &super::KeyEvent, macos: bool, line_home_end: bool
 #[doc(hidden)]
 pub fn classify_caret_key_on(ev: &super::KeyEvent, platform: super::KeyPlatform, line_home_end: bool) -> Option<(CaretMove, bool)> {
     use super::Key;
-    if matches!(ev.key, Key::Modifier { .. } | Key::Media(_)) {
+    if matches!(ev.key, Key::Modifier { .. } | Key::Media(_) | Key::Dead(_)) {
         return None;
     }
     let m = ev.mods;

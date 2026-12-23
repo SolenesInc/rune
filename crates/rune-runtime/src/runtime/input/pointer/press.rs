@@ -48,7 +48,11 @@ impl RuntimeCore {
     }
 
     #[doc(hidden)] pub fn pointer_down(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
-        self.observe_pointer_down(x, y, true, None, |rt| { let _ = rt.press_down(app, x, y, false); });
+        self.observe_pointer_down(x, y, true, None, |rt| {
+            if rt.press_down(app, x, y, false) && let Some((x, y)) = rt.pointer.pos {
+                rt.queue_presses_within(x, y, crate::PointerButton::Primary);
+            }
+        });
     }
 
     /// Queues the focus or blur change caused by a primary press on non-textbox node `ti` at
@@ -77,11 +81,16 @@ impl RuntimeCore {
                 None => {}
             }
         }
-        let (preserve_focus, keeps) = (self.press_keeps_focus(ti), self.press_keeps_selection(ti));
+        // Under `Cx::controls_keep_focus` a control leaves focus alone like one that preserves it,
+        // but an `on_key` or scroll ancestor still takes the keyboard, as a click on a table view's
+        // button focuses the table.
+        let control_keeps = self.control_keeps_focus(n);
+        let (preserve_focus, keeps) = (self.press_keeps_focus(ti) || control_keeps, self.press_keeps_selection(ti));
         let takes_focus = self.allows_press_focus(n)
+            && !control_keeps
             && ((n.focus.enabled && !n.focus.preserve_on_press.focus) || (self.takes_focus(n) && !preserve_focus))
             && !focus::ancestor_disabled_tree(&self.tree, ti);
-        let keyed = (!takes_focus && !self.is_selectable(ti) && !preserve_focus).then(|| std::iter::successors(n.parent(), |&p| self.tree.node(p).parent())
+        let keyed = (!takes_focus && !self.is_selectable(ti) && !self.press_keeps_focus(ti)).then(|| std::iter::successors(n.parent(), |&p| self.tree.node(p).parent())
             .take_while(|&p| self.allowed(p))
             .find(|&p| (self.tree.node(p).focus.key.is_some() || self.focuses_on_click(p)) && self.can_focus(p) && self.allows_press_focus(self.tree.node(p)))).flatten();
         let in_textbox = std::iter::successors(n.parent(), |&p| self.tree.node(p).parent()).any(|p| self.textbox_input(p).is_some());
@@ -206,18 +215,23 @@ impl RuntimeCore {
         if !touch && (modified_target.is_some() || target.and_then(|t| self.textbox_input(t)).is_none()) {
             self.edit.clear_input_click();
         }
-        if let Some(i) = self.modal_blocking_point(x, y) {
-            let _ = self.disarm_space_for_pointer(None);
-            if !touch { self.cancel_gesture_arena(); }
-            self.pointer.clear_press_clicks();
-            self.host.titlebar.other_press();
-            if self.tree.node(i).handlers.modal.as_ref().is_some_and(|m| m.outside && m.dismiss.is_some()) {
+        if let Some(i) = self.modal_isolating_point(x, y) {
+            let outside = self.outside_press(i, target);
+            if !outside.through {
+                let _ = self.disarm_space_for_pointer(None);
+                if !touch { self.cancel_gesture_arena(); }
+                self.pointer.clear_press_clicks();
+                self.host.titlebar.other_press();
+            }
+            if outside.dismiss && self.tree.node(i).handlers.modal.as_ref().is_some_and(|m| m.outside && m.dismiss.is_some()) {
                 self.frame.queue.push_press(Action::Dismiss(self.tree.node(i).path.to_string()), activation);
             }
-            if can_catch_scroll_drag {
-                self.interrupt_scroll_coast(None);
+            if !outside.through {
+                if can_catch_scroll_drag {
+                    self.interrupt_scroll_coast(None);
+                }
+                return false;
             }
-            return false;
         }
         if modified_target.is_none() && target.is_none() && self.point_in_any_modal(x, y) {
             let _ = self.disarm_space_for_pointer(None);
@@ -664,7 +678,7 @@ impl RuntimeCore {
             return moved;
         };
         if let Some(mods) = modified_press {
-            if inside && self.allowed(i) && !self.node_disabled(i) {
+            if inside && self.pointer_allowed(i) && !self.node_disabled(i) {
                 let point = Some(self.pointer_event(i, x, y).with_touch(held.touch));
                 self.frame.queue.push_press(Action::ModifiedPress(path, mods, held.touch, point, press_clicks), activation);
             }

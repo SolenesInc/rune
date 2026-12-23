@@ -466,6 +466,7 @@ impl El {
             outside: click_outside,
             wheel_outside: false,
             secondary_repost: None,
+            press_through: false,
             scope: None,
             dismiss: Some(dismiss.0),
         });

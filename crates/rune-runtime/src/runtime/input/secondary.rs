@@ -384,6 +384,7 @@ impl RuntimeCore {
         if let Some(control) = i.and_then(|i| self.secondary_focus_control(i)) {
             self.frame.queue.push(Action::FocusControl(control));
         }
+        self.queue_presses_within(x, y, crate::PointerButton::Secondary);
     }
 
     fn count_secondary_press(

@@ -203,7 +203,7 @@ impl TextEdit {
 
     pub(super) fn key_inner_on(&mut self, ev: &KeyEvent, layout: Option<EditFlowRef<'_>>, read_only: bool, platform: KeyPlatform) -> EditOutcome {
         let mut out = EditOutcome::default();
-        if matches!(ev.key, Key::Modifier { .. } | Key::Media(_)) { return out; }
+        if matches!(ev.key, Key::Modifier { .. } | Key::Media(_) | Key::Dead(_)) { return out; }
         // Any key but Up and Down lets the column go.
         let column = std::mem::take(&mut self.column);
         self.sync_invariants();
@@ -460,7 +460,7 @@ impl TextEdit {
                 .min(n);
                 self.finish_vertical_move(i, down, m.shift, kept);
             }
-            Key::Command(_) | Key::Function(_) | Key::ContextMenu | Key::Insert | Key::PrintScreen | Key::CapsLock | Key::NumLock | Key::ScrollLock | Key::ModeChange | Key::GroupNext | Key::Pause | Key::Media(_) | Key::BrowserBack | Key::BrowserForward | Key::Modifier { .. } => {}
+            Key::Command(_) | Key::Function(_) | Key::ContextMenu | Key::Insert | Key::PrintScreen | Key::CapsLock | Key::NumLock | Key::ScrollLock | Key::ModeChange | Key::GroupNext | Key::Pause | Key::Media(_) | Key::BrowserBack | Key::BrowserForward | Key::Modifier { .. } | Key::Dead(_) => {}
             _ => {}
         }
         out

@@ -155,6 +155,7 @@ fn key_label(ev: &KeyEvent) -> (String, bool) {
             out.push(if *c == ' ' { '␣' } else { key_table::cap_char(*c) });
             return (out, false);
         }
+        Key::Dead(c) => key_table::title_case(&c.to_string()).into(),
         Key::Function(n) => format!("F{n}").into(),
         // Its own flag is already in `mods`.
         Key::Modifier { modifier: crate::Modifier::Fn, .. } => "fn".into(),

@@ -682,6 +682,7 @@ impl RuntimeCore {
                     && ((c.app.has_poll() && (*c.handler_ran || c.tx.request_poll))
                         || c.tx.cold().is_some_and(|cold| {
                             !cold.keys.is_empty()
+                                || !cold.agent_input.is_empty()
                                 || !cold.dispatch_actions.is_empty()
                                 || cold.keymap_op.is_some()
                                 || cold.cancel_pending_key_sequence
@@ -727,6 +728,9 @@ impl RuntimeCore {
                 }
                 for ev in c.tx.take_cold(|cold| &mut cold.keys) {
                     c.rt.key(ev);
+                }
+                for input in c.tx.take_cold(|cold| &mut cold.agent_input) {
+                    c.rt.queue_agent_input(input);
                 }
                 c.rt.latch_keymap(c.tx);
                 let mut drag_cancelled = c.rt.flush_cancel_pointer(

@@ -23,7 +23,7 @@ impl RuntimeCore {
             .filter(|h| h.hit != capture::Hit::Cancelled)
             .and_then(|h| {
                 let i = self.node_index(&h.path)?;
-                if !self.allowed(i) || self.node_disabled(i) {
+                if !self.pointer_allowed(i) || self.node_disabled(i) {
                     return None;
                 }
                 let hd = self.tree.node(i).handlers.get()?;
@@ -197,7 +197,7 @@ impl RuntimeCore {
         });
         if still_owns
             && let Some(i) = self.node_index(obs_path)
-            && self.allowed(i)
+            && self.pointer_allowed(i)
             && !self.node_disabled(i)
         {
             if let Some(fresh) = self.tree.node(i).handlers.get().and_then(|h| h.on_pressing_change.clone())

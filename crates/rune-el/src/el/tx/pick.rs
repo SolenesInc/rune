@@ -62,6 +62,10 @@ pub type ScrollOffsetReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<c
     Elements {
         f: Rc<std::cell::Cell<Option<ElementsReadFn>>>,
     },
+    Links {
+        prefix: String,
+        f: Rc<std::cell::Cell<Option<super::fork_find_links::LinksReadFn>>>,
+    },
     FrameDamage {
         f: Rc<std::cell::Cell<Option<FrameDamageReadFn>>>,
     },
@@ -90,6 +94,7 @@ impl std::fmt::Debug for PickRead {
             Self::TextOffsetOnEdgeLine { .. } => f.write_str("PickRead::TextOffsetOnEdgeLine"),
             Self::TextLine { .. } => f.write_str("PickRead::TextLine"),
             Self::Elements { .. } => f.write_str("PickRead::Elements"),
+            Self::Links { .. } => f.write_str("PickRead::Links"),
             Self::FrameDamage { .. } => f.write_str("PickRead::FrameDamage"),
             Self::Layout { .. } => f.write_str("PickRead::Layout"),
             Self::Presented { .. } => f.write_str("PickRead::Presented"),

@@ -567,7 +567,7 @@ impl RuntimeCore {
 
     pub(super) fn has_gesture_in_chain_from(&self, mut at: Option<usize>, has: impl Fn(&CanvasInput) -> bool) -> bool {
         while let Some(i) = at {
-            if self.subtree_exiting(i) || !self.allowed(i) { break; }
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) { break; }
             if !self.node_disabled(i) && self.tree.node(i).handlers.gestures.as_deref().is_some_and(&has) { return true; }
             at = self.tree.node(i).parent();
         }
@@ -585,7 +585,7 @@ impl RuntimeCore {
         let mut chain = Vec::new();
         let mut at = start;
         while let Some(i) = at {
-            if self.subtree_exiting(i) || !self.allowed(i) { break; }
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) { break; }
             let n = self.tree.node(i);
             if !self.node_disabled(i) && n.handlers.gestures.as_deref().is_some_and(&has) {
                 chain.push(n.path.clone());
@@ -617,7 +617,7 @@ impl RuntimeCore {
         self.find_wheel_hit_at(x, y, |id, r| {
             if !self.hit_contains(id, r, x, y) { return None; }
             let i = self.tree.slot_of_id(id)?;
-            (!self.subtree_exiting(i) && self.allowed(i) && accept(i)).then_some(i)
+            (!self.subtree_exiting(i) && self.pointer_allowed(i) && accept(i)).then_some(i)
         })
     }
 
@@ -631,7 +631,7 @@ impl RuntimeCore {
     fn gesture_handler_at<F>(&self, path: &str, allow_blocked: bool, pick: impl Fn(&CanvasInput) -> Option<F>) -> Option<(usize, F)> {
         let i = self.tree.find_path(path, |i| {
             !self.subtree_exiting(i) && !self.subtree_unmounted(i)
-                && (allow_blocked || (self.allowed(i) && !self.node_disabled(i)))
+                && (allow_blocked || (self.pointer_allowed(i) && !self.node_disabled(i)))
         })?;
         Some((i, pick(self.tree.node(i).handlers.gestures.as_deref()?)?))
     }
@@ -662,7 +662,7 @@ impl RuntimeCore {
         let matched: rune_core::SmallVec<usize, 8> = match self.tree.fresh_input_indices() {
             Some(indices) => {
                 let mut v: rune_core::SmallVec<usize, 8> = indices.any_press_nodes.iter().copied().filter(|&i| {
-                    self.allowed(i) && !self.subtree_exiting(i) && !self.subtree_unmounted(i)
+                    self.pointer_allowed(i) && !self.subtree_exiting(i) && !self.subtree_unmounted(i)
                 }).collect();
                 if v.len() > 1 {
                     v.sort_unstable_by(|&a, &b| crate::runtime::input::focus::cmp_preorder(&self.tree, b, a));
@@ -671,7 +671,7 @@ impl RuntimeCore {
             }
             None => self.tree.walk_nodes_rev().filter_map(|(i, n)| {
                 (n.handlers.get().is_some_and(|h| h.on_any_press.is_some())
-                    && self.allowed(i) && !self.subtree_exiting(i) && !self.subtree_unmounted(i)).then_some(i)
+                    && self.pointer_allowed(i) && !self.subtree_exiting(i) && !self.subtree_unmounted(i)).then_some(i)
             }).collect(),
         };
         for i in matched {
@@ -710,14 +710,15 @@ impl RuntimeCore {
         if button == PointerButton::Middle { self.tint_down(x, y, button); }
         // On Linux a middle click in a text field pastes the primary selection there.
         #[cfg(any(target_os = "linux", any(test, feature = "test-helpers")))]
-        if primary_paste && button == PointerButton::Middle && self.primary_paste_down(x, y) { let _ = self.disarm_space_for_pointer(None); self.pointer.clear_press_clicks(); return; }
+        if primary_paste && button == PointerButton::Middle && self.primary_paste_down(x, y) { let _ = self.disarm_space_for_pointer(None); self.pointer.clear_press_clicks(); self.queue_presses_within(x, y, button); return; }
         #[cfg(not(any(target_os = "linux", any(test, feature = "test-helpers"))))]
         let _ = primary_paste;
+        self.queue_presses_within(x, y, button);
         if self.modal_blocking_point(x, y).is_some() { let _ = self.disarm_space_for_pointer(None); self.pointer.clear_press_clicks(); return; }
         let hit = self.top_hit_id_at(x, y).and_then(|id| self.tree.slot_of_id(id));
         let middle = button == PointerButton::Middle;
         let target = std::iter::successors(hit, |&i| self.tree.node(i).parent())
-            .take_while(|&i| !self.subtree_exiting(i) && self.allowed(i))
+            .take_while(|&i| !self.subtree_exiting(i) && self.pointer_allowed(i))
             .find_map(|i| {
                 if self.node_disabled(i) { return None; }
                 let h = &self.tree.node(i).handlers;
@@ -793,6 +794,6 @@ impl RuntimeCore {
 
     /// Some reachable element has an `on_wheel` handler.
     #[doc(hidden)] pub fn hears_wheel(&self) -> bool {
-        self.tree.walk_nodes().any(|(i, n)| n.handlers.get().is_some_and(|h| h.gestures.as_ref().is_some_and(|g| g.wheel.is_some())) && self.allowed(i) && !self.node_disabled(i))
+        self.tree.walk_nodes().any(|(i, n)| n.handlers.get().is_some_and(|h| h.gestures.as_ref().is_some_and(|g| g.wheel.is_some())) && self.pointer_allowed(i) && !self.node_disabled(i))
     }
 }

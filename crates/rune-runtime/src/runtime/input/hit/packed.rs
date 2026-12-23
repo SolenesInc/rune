@@ -513,7 +513,7 @@ impl RuntimeCore {
             let i = e.node_idx as usize;
             if i >= drawn_len
                 || (check_exit && self.subtree_exiting(i))
-                || (check_modal && !self.kbd.modal_member(i))
+                || (check_modal && !self.pointer_member(i))
                 || scope.is_some_and(|sc| !self.tree.contains_descendant(sc, i))
             {
                 return None;

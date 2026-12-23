@@ -202,7 +202,7 @@ impl RuntimeCore {
     /// The innermost active modal whose isolation blocks `(x, y)`, if any: outside a whole-window
     /// modal, or inside a host-scoped modal's host container outside that modal's own surface.
     #[cold] #[inline(never)]
-    #[doc(hidden)] pub fn modal_blocking_point(&self, x: f32, y: f32) -> Option<usize> {
+    #[doc(hidden)] pub fn modal_isolating_point(&self, x: f32, y: f32) -> Option<usize> {
         let scope = self.kbd.modal_scope.as_ref()?;
         let fresh = scope.nodes_gen == self.tree.nodes_gen() && scope.members.len() == self.tree.slot_cap();
         if scope.exempt.is_some() && self.point_in_modal_exempt(scope, fresh, x, y) {

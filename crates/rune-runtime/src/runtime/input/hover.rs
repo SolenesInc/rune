@@ -231,7 +231,7 @@ impl RuntimeCore {
             while let Some(i) = cur {
                 let n = self.tree.node(i);
                 if n.handlers.get().is_some_and(|h| h.on_hover_change.is_some())
-                    && self.allowed(i)
+                    && self.pointer_allowed(i)
                     && self.tree.slot_of_id(n.id) == Some(i)
                 {
                     w.inside.push(i);
@@ -261,7 +261,7 @@ impl RuntimeCore {
         if !self.pointer.is_touch_input() && !self.pointer.is_touch_coasting() && let Some(captured) = self.within_captured_path() {
             for path in &self.pointer.hover_within {
                 if !has(&w.inside, path) && holds(path, captured)
-                    && let Some(i) = self.tree.find_path(path, |i| self.allowed(i) && !self.tree.node(i).handlers.hover_tracks_bounds)
+                    && let Some(i) = self.tree.find_path(path, |i| self.pointer_allowed(i) && !self.tree.node(i).handlers.hover_tracks_bounds)
                 {
                     w.inside.push(i);
                 }
@@ -331,7 +331,7 @@ impl RuntimeCore {
             self.pointer.pos.and_then(|(x, y)| {
                 let path = self.pointer.hovered.as_deref()?;
                 let i = self.live_index(path)?;
-                if !self.allowed(i) || self.node_disabled(i) { return None; }
+                if !self.pointer_allowed(i) || self.node_disabled(i) { return None; }
                 let cold = self.tree.node(i).text_spec()?.cold.get()?;
                 let handler = cold.on_link_hover.clone()?;
                 if cold.links.is_empty() { return None; }
@@ -413,7 +413,7 @@ impl RuntimeCore {
             self.pointer.pos.and_then(|(x, y)| {
                 let path = self.pointer.hover_hit.as_deref()?;
                 let i = self.live_index(path)?;
-                if !self.allowed(i) || self.node_disabled(i) {
+                if !self.pointer_allowed(i) || self.node_disabled(i) {
                     return None;
                 }
                 let handler = self.tree.node(i).text_spec()?.cold.get()?.on_hover_offset.clone()?;
@@ -495,6 +495,6 @@ impl RuntimeCore {
 
     /// The element at `path`, while it's in the tree, not leaving it, and not inert.
     #[doc(hidden)] pub fn hover_live(&self, path: &str) -> Option<usize> {
-        self.tree.find_path(path, |i| !self.subtree_exiting(i) && !self.subtree_unmounted(i)).filter(|&i| self.allowed(i))
+        self.tree.find_path(path, |i| !self.subtree_exiting(i) && !self.subtree_unmounted(i)).filter(|&i| self.pointer_allowed(i))
     }
 }

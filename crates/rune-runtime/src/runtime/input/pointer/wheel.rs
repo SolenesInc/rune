@@ -35,7 +35,7 @@ impl RuntimeCore {
         n.scroll.is_some()
             && n.scroll_axes.has(horizontal)
             && !self.subtree_exiting(i)
-            && self.allowed(i)
+            && self.pointer_allowed(i)
     }
 
     /// Configured [`crate::OverscrollBehavior`] for live node `i` on `horizontal`.
@@ -161,7 +161,7 @@ impl RuntimeCore {
                 .tree
                 .find_slot(|n| n.named(key) && within(&n.path, scope))
             {
-                return (!self.subtree_exiting(i) && self.allowed(i)).then_some(i);
+                return (!self.subtree_exiting(i) && self.pointer_allowed(i)).then_some(i);
             }
             at = self.tree.node(a).parent();
         }
@@ -282,7 +282,7 @@ impl RuntimeCore {
             let n = self.tree.node(i);
             if n.scroll.is_some()
                 && !self.subtree_exiting(i)
-                && self.allowed(i)
+                && self.pointer_allowed(i)
                 && let Some(st) = self.scroll.scrolls.get(&n.id)
             {
                 if n.scroll_axes == crate::el::ScrollAxes::X && n.scroll_edges.x_wheel {

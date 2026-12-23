@@ -81,6 +81,7 @@ use core_prefix::runtime_core_fields;
 #[doc(hidden)] pub mod elements;
 #[doc(hidden)] pub mod event_log;
 #[doc(hidden)] pub mod font_families;
+#[doc(hidden)] pub mod fork_links;
 #[doc(hidden)] pub mod frame;
 #[doc(hidden)] pub mod hooks;
 #[cfg(feature = "hot")]
@@ -299,6 +300,7 @@ pub use input::focus::access_keys::{focus_target_key_matches, has_native_menubar
 pub use elements::{ClickError, ElementDetails, ElementInfo, FlexAlign, FlexInfo, FlexJustify, FrameDamage, LayoutNode, MatchedHandover, Occluder, OverflowKind, OverflowWarning, Pose, PresentedDamage, ResolvedTextStyle, RoleQueryError, TextHit};
 pub use panic_recovery::{PanicPhase, PanicReport, panic_boundary};
 pub use pick::{Pick, Picked};
+pub use rune_el::ShownLink;
 #[cfg(debug_assertions)]
 #[doc(hidden)] pub use layout_read::{anchor_read_key, split_scoped_key, window_read_key};
 #[doc(hidden)] pub use rect::intersect;

@@ -499,7 +499,7 @@ enum TypedKey {
 /// `None`.
 fn classify_typed(key: &Key) -> Option<TypedKey> {
     match key {
-        Key::Command(c) => Some(TypedKey::Single(lower(*c))),
+        Key::Command(c) | Key::Dead(c) => Some(TypedKey::Single(lower(*c))),
         Key::Text(t) => {
             if t.len() == 1 {
                 return Some(TypedKey::Single(char::from(t.as_bytes()[0].to_ascii_lowercase())));

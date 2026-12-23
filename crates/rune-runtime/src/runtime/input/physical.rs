@@ -53,17 +53,18 @@ impl Fallback {
 /// app's item marked `MenuItem::keys_first`, asks for it, so an app's own binding wins. On
 /// Windows and Linux, Alt+Space opens the window menu.
 #[derive(Clone)]
-#[doc(hidden)] pub enum Unhandled { Close, Minimize, Menu(std::sync::Arc<dyn Fn() + Send + Sync>), WindowMenu }
+#[doc(hidden)] pub enum Unhandled { Close, Minimize, Menu(std::sync::Arc<dyn Fn() + Send + Sync>), WindowMenu, Compose(crate::edit::Ime) }
 
 impl Unhandled {
-    /// The public category reported through [`Tx::key_fallback`].
-    #[doc(hidden)] pub fn kind(&self) -> crate::KeyFallback {
-        match self {
+    /// The public category reported through [`Tx::key_fallback`]; none for a dead key's accent.
+    #[doc(hidden)] pub fn kind(&self) -> Option<crate::KeyFallback> {
+        Some(match self {
             Self::Close => crate::KeyFallback::Close,
             Self::Minimize => crate::KeyFallback::Minimize,
             Self::Menu(_) => crate::KeyFallback::Menu,
             Self::WindowMenu => crate::KeyFallback::WindowMenu,
-        }
+            Self::Compose(_) => return None,
+        })
     }
 
     /// Whether this fallback action fires when no handler consumes a key press with `repeat`.
@@ -76,7 +77,7 @@ impl Unhandled {
 
 impl std::fmt::Debug for Unhandled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self { Self::Close => "Close", Self::Minimize => "Minimize", Self::Menu(_) => "Menu", Self::WindowMenu => "WindowMenu" })
+        f.write_str(match self { Self::Close => "Close", Self::Minimize => "Minimize", Self::Menu(_) => "Menu", Self::WindowMenu => "WindowMenu", Self::Compose(_) => "Compose" })
     }
 }
 
@@ -394,7 +395,7 @@ impl RuntimeCore {
         let code = match event { PhysicalInput::Key { key, .. } => Some(key), _ => None };
         let pending_fallback = match (&event, &fallback) {
             (PhysicalInput::Key { pressed: true, repeat, .. }, Some(Fallback { unhandled: Some(u), .. }))
-                if u.fires_on(*repeat) => Some(u.kind()),
+                if u.fires_on(*repeat) => u.kind(),
             _ => None,
         };
         // Live-only when every handler that took the event said so (`Tx::live_only`);
@@ -466,13 +467,16 @@ impl RuntimeCore {
                     };
                     let outcome = self.route_key_with_commands(app, &key, repeat, &commands, &mut one);
                     let took = outcome.consumed();
+                    // A dead key a handler took leaves no accent in the input method.
+                    if took && matches!(unhandled, Some(Unhandled::Compose(_))) { self.edit.ime_reset = true; }
                     let unhandled = unhandled.filter(|u| !took && u.fires_on(repeat));
-                    let fell = unhandled.is_some();
+                    let mut fell = unhandled.is_some();
                     match unhandled {
                         Some(Unhandled::Close) => one.request_user_close(),
                         Some(Unhandled::Minimize) => one.minimize(),
                         Some(Unhandled::Menu(run)) => run(),
                         Some(Unhandled::WindowMenu) => self.request_window_menu(),
+                        Some(Unhandled::Compose(preedit)) => fell = self.run_ime(app, preedit, &mut one),
                         None => {}
                     }
                     let commits = outcome.commits() || fell;

@@ -8,6 +8,8 @@
 #![cfg_attr(not(feature = "text-edit"), allow(dead_code, unused_imports))]
 
 #[cfg(target_os = "macos")]
+#[doc(hidden)] pub mod fork_dead_key;
+#[cfg(target_os = "macos")]
 #[doc(hidden)] pub mod macos;
 #[cfg(target_os = "windows")]
 #[doc(hidden)] pub mod windows;
