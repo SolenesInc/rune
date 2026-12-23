@@ -2,11 +2,12 @@
 
 #![allow(unsafe_code)]
 
+use super::jumps::Stands;
 use super::{Decoded, Native, Objects, Player, asset, park};
 use crate::lock::lock;
 use crate::native_surface::macos::PixelBuffer;
 use crate::native_surface::{ByteFrame, NativeSurface};
-use crate::video::phases::Item;
+use crate::video::phases::{Item, Jump};
 use crate::video::turn::Port;
 use crate::video::{Kind, MediaSource, Meta, Shared};
 use block2::RcBlock;
@@ -14,7 +15,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, MainThreadMarker, msg_send};
 use rune_core::main_queue::on_main;
-use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput};
+use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVPlayerTimeControlStatus};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_video::{
     CVGetCurrentHostTime, CVGetHostClockFrequency, kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
@@ -99,6 +100,15 @@ impl<'a> Av<'a> {
 
     fn objects(&self) -> &Objects {
         self.native.player.as_ref().unwrap().objects.as_ref().unwrap()
+    }
+
+    /// AVPlayer calls a jump done as soon as it stands at the new place, before the bytes there
+    /// have come. Past the last picture there is nothing to wait for.
+    fn starved(&self) -> bool {
+        let item = &self.objects().item;
+        // SAFETY: `item` is a live `AVPlayerItem` accessed on the main thread.
+        let (empty, duration) = unsafe { (item.isPlaybackBufferEmpty(), asset::seconds(item.duration())) };
+        empty && self.current() < duration - 1e-3
     }
 }
 
@@ -201,8 +211,43 @@ impl Port for Av<'_> {
     fn seek_to(&mut self, at: f64, exact: bool) {
         self.player().suppress_cm = None;
         let tolerance = if exact { asset::zero() } else { asset::positive_infinity() };
-        // SAFETY: `player` is a live `AVPlayer` accessed on the main thread with valid `CMTime` values.
-        unsafe { self.objects().player.seekToTime_toleranceBefore_toleranceAfter(asset::cm(at), tolerance, tolerance) };
+        let jump = self.player().jumps.start();
+        let clip = Arc::downgrade(self.shared);
+        let done = RcBlock::new(move |_: Bool| {
+            let clip = clip.clone();
+            on_main(move || {
+                if let Some(clip) = clip.upgrade() {
+                    super::jump_done(&clip, jump);
+                }
+            });
+        });
+        let player = &self.objects().player;
+        // SAFETY: `player` is a live `AVPlayer` accessed on the main thread, the `CMTime` values are
+        // valid, and `&*done` is a live `RcBlock` copied by AVFoundation for
+        // `seekToTime:toleranceBefore:toleranceAfter:completionHandler:`.
+        unsafe {
+            let _: () = msg_send![
+                player,
+                seekToTime: asset::cm(at),
+                toleranceBefore: tolerance,
+                toleranceAfter: tolerance,
+                completionHandler: &*done
+            ];
+        }
+    }
+
+    fn jump(&self) -> Jump {
+        match self.native.player.as_ref().map(|p| p.jumps.stands) {
+            Some(Stands::OnTheWay) => Jump::OnTheWay,
+            Some(Stands::Arrived) => Jump::Arrived { at: self.current(), starved: self.starved() },
+            Some(Stands::Untold) | None => Jump::Untold,
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        // SAFETY: `player` is a live `AVPlayer` accessed on the main thread.
+        let status = unsafe { self.objects().player.timeControlStatus() };
+        self.item() == Item::Loading || status == AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate
     }
 
     fn snap_for_step(&mut self, attempt: Attempt, frames: i32) -> bool {
@@ -213,6 +258,7 @@ impl Port for Av<'_> {
             return false;
         }
         self.player().suppress_cm = Some(target);
+        self.player().jumps.forget();
         let clip = Arc::downgrade(self.shared);
         let done = RcBlock::new(move |finished: Bool| {
             let finished = finished.as_bool();
@@ -244,10 +290,11 @@ impl Port for Av<'_> {
         if frames == 0 {
             return true;
         }
-        let item = &self.objects().item;
-        if !can_step(item, frames) {
+        if !can_step(&self.objects().item, frames) {
             return false;
         }
+        self.player().jumps.forget();
+        let item = &self.objects().item;
         // SAFETY: `item` is a live `AVPlayerItem` accessed on the main thread and `canStep*` returned true.
         unsafe { item.stepByCount(frames as isize) };
         true
@@ -264,6 +311,7 @@ impl Port for Av<'_> {
 
     fn restart(&mut self, rate: f32) {
         self.player().suppress_cm = None;
+        self.player().jumps.forget();
         let player = &self.objects().player;
         // SAFETY: `player` is a live `AVPlayer` accessed on the main thread with valid `CMTime` values.
         unsafe {

@@ -83,5 +83,9 @@ wgpu = { workspace = true, features = ["vulkan"] }
 name = "step_after_seek_macos"
 harness = false
 
+[[test]]
+name = "fork_slow_link_macos"
+harness = false
+
 [lints]
 workspace = true

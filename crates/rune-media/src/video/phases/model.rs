@@ -1,5 +1,6 @@
 //! Phase, settle, item, event and effect types for [`super::step`].
 
+use super::Jump;
 use crate::video::Meta;
 use rune_core::machine::Attempt;
 use rune_core::time::Instant;
@@ -185,6 +186,12 @@ pub(in crate::video) enum Event {
     Stepped,
     /// A new frame reached the surface, at this item time.
     Framed { shown: f64 },
+    /// A new frame reached the surface while the player is still on its way to a jump's place.
+    FramedOnTheWay { shown: f64 },
+    /// The player says where its last jump stands.
+    Jump { jump: Jump, now: Instant },
+    /// Told to run, the player waits for bytes, or no longer does.
+    Waiting(bool),
     /// The player reports its position, and that it stopped though told to run; `frame_time`
     /// is the frame's item time, for video.
     Follow { current: f64, stopped: bool, frame_time: Option<f64>, now: Instant },

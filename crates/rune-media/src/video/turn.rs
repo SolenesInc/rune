@@ -5,7 +5,7 @@
 use super::Control;
 use super::Kind;
 use super::Meta;
-use super::phases::{Effect, Event, Item, step};
+use super::phases::{Effect, Event, Item, Jump, step};
 use rune_core::machine::{Attempt, Effects};
 use rune_core::time::Instant;
 
@@ -48,6 +48,14 @@ pub(super) trait Port {
     fn current(&self) -> f64;
     /// Whether the player has stopped. Asked only of one told to run.
     fn stopped(&mut self) -> bool;
+    /// Where the player's last [`seek_to`](Self::seek_to) stands, when it says.
+    fn jump(&self) -> Jump {
+        Jump::Untold
+    }
+    /// Whether the player, told to run, waits for bytes. Asked only while the clip plays.
+    fn waiting(&self) -> bool {
+        false
+    }
 }
 
 /// How a turn ended.
@@ -162,6 +170,9 @@ pub(super) fn turn(c: &mut Control, port: &mut impl Port, now: Instant) -> Turn 
         return Turn::Idle;
     }
     reconcile(c, port, now);
+    let waiting = c.playing() && port.waiting();
+    step(c, Event::Waiting(waiting));
+    let jump = port.jump();
     match (c.kind, c.stage.ready()) {
         (Kind::Video, true) => {
             // While snapping to the already-shown frame before stepping, do not pull or present
@@ -169,6 +180,9 @@ pub(super) fn turn(c: &mut Control, port: &mut impl Port, now: Instant) -> Turn 
             if !c.stage.snapping() {
                 let (item_time, landed) = port.frame(&mut || c.next_frame_id());
                 match landed {
+                    Ok(Some(shown)) if jump == Jump::OnTheWay => {
+                        step(c, Event::FramedOnTheWay { shown });
+                    }
                     Ok(Some(shown)) => {
                         step(c, Event::Framed { shown });
                     }
@@ -186,6 +200,7 @@ pub(super) fn turn(c: &mut Control, port: &mut impl Port, now: Instant) -> Turn 
         (Kind::Audio, false) => return Turn::Loading,
         (Kind::Audio, true) => follow(c, port, None, now),
     }
+    step(c, Event::Jump { jump, now });
     step(c, Event::Finish { now });
     Turn::Finished
 }

@@ -162,6 +162,8 @@ struct Fake {
     can_step_forward: bool,
     can_step_backward: bool,
     poster_pts: f64,
+    jump: Jump,
+    waiting: bool,
 }
 
 impl Port for Fake {
@@ -283,6 +285,12 @@ impl Port for Fake {
         self.log.push(Cmd::ReadRate);
         self.script.player_rate == 0.0
     }
+    fn jump(&self) -> Jump {
+        self.jump
+    }
+    fn waiting(&self) -> bool {
+        self.waiting
+    }
 }
 
 #[derive(Clone)]
@@ -298,7 +306,7 @@ impl New {
         let kind = if audio { Kind::Audio } else { Kind::Video };
         Self {
             c: Control { muted: !audio, kind, ..Control::default() },
-            fake: Fake { script: Script::READY, checked: false, surface: !audio, done: None, kept: None, asked: Attempt::default(), pending: Vec::new(), player: false, now, log: Vec::new(), output_devices: Vec::new(), seeks: Vec::new(), snaps: Vec::new(), steps: Vec::new(), can_step_forward: true, can_step_backward: true, poster_pts: 0.0 },
+            fake: Fake { script: Script::READY, checked: false, surface: !audio, done: None, kept: None, asked: Attempt::default(), pending: Vec::new(), player: false, now, log: Vec::new(), output_devices: Vec::new(), seeks: Vec::new(), snaps: Vec::new(), steps: Vec::new(), can_step_forward: true, can_step_backward: true, poster_pts: 0.0, jump: Jump::Untold, waiting: false },
         }
     }
 
@@ -574,6 +582,9 @@ mod poster;
 
 #[path = "phases_step_tests.rs"]
 mod step_tests;
+
+#[path = "fork_jump_tests.rs"]
+mod fork_jump_tests;
 
 #[test]
 fn the_newest_seek_replaces_an_earlier_one() {

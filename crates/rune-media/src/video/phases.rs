@@ -4,7 +4,9 @@
 //! the poster worker and the native player all report to [`step`], and what it asks for comes
 //! back as [`Effect`]s, carried out by `turn` or the caller.
 
+mod jump;
 mod model;
+pub(super) use jump::Jump;
 pub(super) use model::*;
 
 use super::{Control, DEFAULT_FRAME, Kind, Meta, Pending, PlayerState, Seek};
@@ -218,6 +220,20 @@ pub(super) fn step(c: &mut Control, event: Event) -> Effects<Effect> {
             }
             if c.kind == Kind::Video && !c.failed() {
                 c.presented = Some(c.clamp_time(at));
+            }
+        }
+        Event::FramedOnTheWay { shown: at } => {
+            if let Stage::Ready { shown, .. } = &mut c.stage {
+                *shown = Some(at);
+            }
+            c.presented = Some(c.clamp_time(at));
+            jump::framed_on_the_way(c, at);
+        }
+        Event::Jump { jump, now } => jump::jump_reported(c, jump, now),
+        Event::Waiting(waiting) => {
+            if c.waiting != waiting {
+                c.waiting = waiting;
+                c.generation += 1;
             }
         }
         Event::Follow { current, stopped, frame_time, now } => return follow(c, current, stopped, frame_time, now),

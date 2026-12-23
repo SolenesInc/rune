@@ -300,6 +300,8 @@ pub(crate) struct Control {
     pub(super) frame_id: u64,
     /// Headless: the frame index on the surface.
     pub(super) shown: Option<i64>,
+    /// Told to run, the native player waits for bytes.
+    pub(super) waiting: bool,
 }
 
 impl Default for Control {
@@ -327,6 +329,7 @@ impl Default for Control {
             generation: 0,
             frame_id: 0,
             shown: None,
+            waiting: false,
         }
     }
 }

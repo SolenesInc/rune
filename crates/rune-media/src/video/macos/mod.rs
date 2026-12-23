@@ -2,6 +2,7 @@
 //! posters and headless frames, and a bare AVPlayer for audio.
 
 mod asset;
+mod jumps;
 mod park;
 mod port;
 
@@ -22,6 +23,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_av_foundation::{AVAssetImageGenerator, AVPlayer, AVPlayerItem, AVPlayerItemVideoOutput};
 use objc2_core_media::CMTime;
+use jumps::{Jumps, Stands, jump_done};
 use port::Av;
 use rune_core::machine::{Attempt, Effects};
 use rune_core::main_queue::on_main;
@@ -82,6 +84,7 @@ pub(super) struct Player {
     /// Set during a snap-before-step so any duplicate pixel buffer AVFoundation re-emits for the
     /// already-shown frame is discarded rather than flashing or ending `Settle::Seeking` early.
     pub(super) suppress_cm: Option<CMTime>,
+    jumps: Jumps,
 }
 pub(super) struct Objects {
     pub(super) player: Retained<AVPlayer>,
@@ -92,7 +95,7 @@ pub(super) struct Objects {
 
 impl Player {
     pub(super) fn new(objects: Objects) -> Self {
-        Self { objects: Some(objects), orient: Orient::UP, shown_cm: None, suppress_cm: None }
+        Self { objects: Some(objects), orient: Orient::UP, shown_cm: None, suppress_cm: None, jumps: Jumps::default() }
     }
 }
 
@@ -539,6 +542,9 @@ fn finish(shared: &Arc<Shared>, native: MutexGuard<'_, Native>, c: MutexGuard<'_
         Turn::Loading => true,
         Turn::Finished => {
             let (active, should_park) = (c.active(), c.parkable());
+            // A paused video on its way to a jump draws nothing new: `jump_done` wakes the windows.
+            let on_the_way = native.player.as_ref().is_some_and(|p| p.jumps.stands == Stands::OnTheWay);
+            let active = active && (c.playing() || shared.kind == Kind::Audio || !on_the_way);
             drop(c);
             drop(native);
             if should_park { park::park(shared) } else { park::unpark(shared) }
