@@ -7,6 +7,7 @@ use crate::edit::Key;
 #[doc(hidden)] pub mod keys;
 #[doc(hidden)] pub mod back_gesture;
 #[doc(hidden)] pub mod fork_controls_keep_focus;
+mod fork_modal_order;
 #[doc(hidden)] pub mod link_focus;
 #[doc(hidden)] pub mod magic_tap;
 #[doc(hidden)] pub mod query;
@@ -695,6 +696,7 @@ impl ModalScope {
                 }
             }
         }
+        fork_modal_order::rank_unpainted(tree, &all, &mut paint_ranks);
         let paint_pos = |idx: usize| -> usize {
             paint_ranks.get(&idx).copied().filter(|&pos| pos != usize::MAX).unwrap_or(idx)
         };

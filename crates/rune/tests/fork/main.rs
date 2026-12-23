@@ -11,6 +11,7 @@ mod fork_keep_on_screen;
 mod fork_labelled_buttons;
 mod fork_modal_autofocus;
 mod fork_modal_close;
+mod fork_modal_order;
 mod fork_modal_press_through;
 mod fork_press_within;
 mod fork_rollback_keeps_parked;
