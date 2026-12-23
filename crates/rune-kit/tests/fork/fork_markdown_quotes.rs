@@ -1,8 +1,8 @@
 //! GFM alerts and `<details>` blocks in a [`Markdown`].
 
-use rune::{Cx, El, ElementInfo, Env, Runtime, col};
+use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col};
 use rune_kit::markdown::{Alert, Block, Case, Markdown, Quote, QuoteKind, find, parse};
-use rune_kit::Kit;
+use rune_kit::{Kit, MarkdownStyle};
 
 fn view(src: &String, _: &mut Cx<String>) -> El {
     col().w_full().child(Markdown::new(src.clone()).build(&Kit::neutral(true)))
@@ -171,4 +171,39 @@ fn a_folded_block_keeps_the_code_after_it_in_its_own_language_and_the_tasks_in_t
     assert_eq!(a.iter().find(|e| code(e)).expect("the code").text_color, b.iter().find(|e| code(e)).expect("the code").text_color);
     let checked: Vec<_> = a.iter().filter(|e| e.role == "checkbox").map(|e| e.label.clone()).collect();
     assert_eq!(checked, [Some("shown task".to_owned())]);
+}
+
+#[test]
+fn words_know_whether_they_take_a_quotes_own_colour() {
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+    type Seen = Rc<RefCell<BTreeMap<String, (bool, bool)>>>;
+    fn listening(seen: &Seen, _: &mut Cx<Seen>) -> El {
+        let src = "Outside\n\n> Plain\n\n> | Head |\n> |---|\n> | Cell |\n\n> [!NOTE]\n> Alert\n\n<details>\n<summary>More</summary>\n\nFolded\n\n</details>\n\n> > [!TIP]\n> > Alert in a quote\n";
+        let seen = seen.clone();
+        col().w_full().child(
+            Markdown::new(src.to_owned())
+                .on_inline_text(move |words, text| {
+                    seen.borrow_mut().insert(text.trim().to_owned(), (words.in_quote(), words.in_quote_ink()));
+                    Default::default()
+                })
+                .style(MarkdownStyle::neutral(true).quote(Color::WHITE, 2.0, 12.0, Color::WHITE))
+                .build(&Kit::neutral(true)),
+        )
+    }
+    let seen = Seen::default();
+    let mut rt = Runtime::new(seen.clone(), listening, (480.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let seen = seen.borrow();
+    let expected = [
+        ("Outside", (false, false)),
+        ("Plain", (true, true)),
+        ("Head", (true, true)),
+        ("Cell", (true, true)),
+        ("Alert", (true, false)),
+        ("Folded", (true, false)),
+        ("Alert in a quote", (true, true)),
+    ];
+    for (words, takes) in expected {
+        assert_eq!(seen.get(words), Some(&takes), "{words:?} (in a quote, in its colour)");
+    }
 }

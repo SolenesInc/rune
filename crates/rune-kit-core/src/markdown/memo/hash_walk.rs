@@ -529,7 +529,7 @@ impl Renderer<'_> {
         if self.inline_text.is_some() {
             let flow = self.flow.get();
             let tw = self.s.text_width.map(f32_bits);
-            (self.base_hash(), tw, self.s.table_head_text, self.s.text, flow.lists, flow.quoted).hash(&mut h);
+            (self.base_hash(), tw, self.s.table_head_text, self.s.text, flow.lists, flow.quoted, flow.ink).hash(&mut h);
         }
         Some(h.finish128())
     }
@@ -552,7 +552,7 @@ impl Renderer<'_> {
         if self.inline_text.is_some() {
             let flow = self.flow.get();
             let tw = self.s.text_width.map(f32_bits);
-            (self.base_hash(), tw, is_head, cell_color, flow.lists, flow.quoted).hash(&mut h);
+            (self.base_hash(), tw, is_head, cell_color, flow.lists, flow.quoted, flow.ink).hash(&mut h);
         }
         match pre.filter(|p| cells.len() <= n && self.can_use_pre(p.flags, &p.links)) {
             Some(p) => {
