@@ -11,7 +11,7 @@ mod icons;
 
 /// Blocks inside a block: what a `>` quote, a GFM alert or a `<details>` block holds. It reads
 /// as its `Vec` of blocks.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Quote {
     pub kind: QuoteKind,
     /// The blocks inside. A `<details>` block's first is always its summary, a paragraph that is
@@ -62,6 +62,16 @@ impl From<BlockQuoteKind> for Alert {
             BlockQuoteKind::Important => Alert::Important,
             BlockQuoteKind::Warning => Alert::Warning,
             BlockQuoteKind::Caution => Alert::Caution,
+        }
+    }
+}
+
+/// A plain quote prints as its blocks, as upstream's `Block::Quote(Vec<Block>)` does.
+impl std::fmt::Debug for Quote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            QuoteKind::Plain => self.blocks.fmt(f),
+            kind => f.debug_struct("Quote").field("kind", &kind).field("blocks", &self.blocks).finish(),
         }
     }
 }
