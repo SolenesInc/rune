@@ -11,6 +11,14 @@ impl<S: 'static> Runtime<S> {
 }
 
 impl RuntimeCore {
+    /// Runs what a [`Tx::find_links`] asked for, with the modifiers held as the answer arrives.
+    #[doc(hidden)] pub fn answer_links(&self, app: &mut dyn AppDriver, tx: &mut Tx, prefix: &str, f: crate::el::tx::fork_find_links::LinksReadFn) {
+        let links = self.links(prefix);
+        let asked = std::mem::replace(&mut tx.mods, self.kbd.held_mods);
+        f(app.states(), links, tx);
+        tx.mods = asked;
+    }
+
     /// [`Runtime::links`].
     #[doc(hidden)] pub fn links(&self, prefix: &str) -> Vec<ShownLink> {
         let mut found = Vec::new();

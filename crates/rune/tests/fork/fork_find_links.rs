@@ -102,3 +102,20 @@ fn fork_a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_
     assert_eq!(rt.state.found, rt.links("id:"));
     assert_eq!(rt.state.found[0].lines[0][1], 70.0);
 }
+
+#[test]
+fn fork_find_links_answers_with_the_modifiers_held() {
+    fn view(_: &Option<Mods>, _: &mut Cx<Option<Mods>>) -> El {
+        el().key("ask").size(40.0, 40.0).on_press(|_: &mut Option<Mods>, tx: &mut Tx| {
+            tx.find_links("id:", |held: &mut Option<Mods>, _, tx| *held = Some(tx.mods()));
+        })
+    }
+    let mut rt = Runtime::new(None, view, (100.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let mods = Mods { alt: true, ..Mods::default() };
+    rt.physical_input(PhysicalInput::Modifiers(mods));
+    rt.pointer_down(20.0, 20.0);
+    rt.pointer_up(20.0, 20.0);
+    rt.frame(0.0);
+    assert_eq!(rt.state, Some(mods));
+}
