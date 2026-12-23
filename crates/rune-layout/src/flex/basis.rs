@@ -240,6 +240,11 @@ pub(super) fn step_flex_base_size(
     }
 }
 
+/// How far a line's items may pass its room before the last one wraps, in points. A row as wide as
+/// its items takes its width from one sum of theirs and breaks its lines by another, and in `f32`
+/// the two can differ in their last bits (`fork_wrap_zoom`).
+const SUM_ROUNDING: f32 = 1.0 / 256.0;
+
 pub(super) fn collect_flex_lines(
     c: &AlgoConstants,
     avail: Size<AvailableSpace>,
@@ -298,7 +303,7 @@ pub(super) fn collect_flex_lines(
                 for idx in cursor..item_end {
                     let g = if idx == cursor { 0.0 } else { gap };
                     len += items[idx].hypothetical_outer_size.main_axis(dir) + g;
-                    if len > avail_main && idx != cursor {
+                    if len > avail_main + SUM_ROUNDING && idx != cursor {
                         end = idx;
                         break;
                     }

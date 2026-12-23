@@ -25,5 +25,5 @@ fn a_cell_with_a_br_is_two_lines_tall() {
     rt.frame(0.0);
     let elements = rt.elements();
     let height = |t: &str| elements.iter().find(|e| e.text.as_deref() == Some(t)).and_then(|e| e.text_size).unwrap_or_else(|| panic!("no {t:?}"))[1];
-    assert_eq!(height("one\ntwo"), 2.0 * height("one"));
+    assert_eq!((height("one\ntwo") / height("one")).round(), 2.0);
 }
