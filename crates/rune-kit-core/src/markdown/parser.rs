@@ -437,6 +437,7 @@ pub(super) fn parse_doc_tail(src: &str, dialect: Dialect) -> (ParsedDoc, Tail, b
                     push_inline_html(&mut b, src, t, range, dialect.hard_breaks);
                 }
             }
+            Event::InlineHtml(t) if html::is_break(&t) => b.push_break(range),
             Event::Html(t) if dialect.html_as_text => {
                 if b.code.is_none() {
                     let inl = b.inline();

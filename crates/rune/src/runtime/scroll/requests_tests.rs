@@ -781,6 +781,7 @@ fn cancel_viewport_already_visible_reveal_and_caret_follow_preserve_sibling_hold
         hold: None,
         fallbacks: Vec::new(),
         explicit: true,
+        on_screen: None,
     };
     reqs.step(Event::Arrive(Request::Capture(anchor("left"))));
     reqs.step(Event::Arrive(Request::Capture(anchor("right"))));
