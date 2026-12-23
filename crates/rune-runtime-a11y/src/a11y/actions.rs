@@ -562,6 +562,7 @@ fn queue_delegate_to(
             host.set_caret_browse_selection(app, &path, anchor_path.into_string(), anchor, focus_path.into_string(), focus)
         }
         A11yAct::ScrollIntoView => {
+            host.reveal_through_viewports(&path);
             tx.scroll_into_view(path);
             true
         }

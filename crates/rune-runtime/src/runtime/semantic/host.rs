@@ -206,6 +206,12 @@ impl<'a> SemanticHost<'a> {
         self.core.with_focused(app, cause, f, tx)
     }
 
+    /// Shows the element at `path` through every scroll viewport around it on the next frame, as
+    /// focus moving to it does (`scroll/fork_focus_reveal.rs`).
+    #[doc(hidden)] pub fn reveal_through_viewports(&mut self, path: &str) {
+        self.core.kbd.focus_reveal = Some(path.to_owned());
+    }
+
     #[inline(always)]
     #[doc(hidden)] pub fn log_event(&mut self, build: impl FnOnce() -> String) {
         if self.core.frame.record_events() || self.core.frame.tracing_channels() {
