@@ -324,6 +324,14 @@ web-sys = "0.3"
 # line tables keep backtraces and file:line in panics at a fraction of that.
 # `split-debuginfo = "unpacked"` avoids macOS `dsymutil` `.dSYM` packing (and emits split `.dwo`
 # files on ELF targets); Cargo ignores it on targets that do not support it (MSVC, wasm32).
+[patch.crates-io]
+# luau0-src as published plus `vendor/luau0-src.patch`: Luau's built-in loops that can outlast a
+# script's time limit call the host's interrupt every few thousand bytes or elements, as Luau's
+# pattern matching does, so attn's watchdog cuts `table.sort` of a million numbers instead of
+# holding the thread for its whole run; `scripts/vendor-luau0-src.sh` lists the loops and re-makes
+# it. Nothing here uses it: attn patches its own build with it.
+luau0-src = { path = "vendor/luau0-src" }
+
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
