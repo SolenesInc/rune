@@ -428,7 +428,7 @@ impl PopupBind for ErasedPopupBind {
     }
 
     fn bind_content(&self, content: El) -> El {
-        content.on_press(self.state.noop_press())
+        content.on_press(self.state.noop_press()).role("group")
     }
 
     fn has_row_heights(&self) -> bool {
@@ -501,7 +501,7 @@ impl<S: 'static> PopupBind for PopupHandlers<S> {
     }
 
     fn bind_content(&self, content: El) -> El {
-        content.on_press(StateCheck::of::<S>().noop_press())
+        content.on_press(StateCheck::of::<S>().noop_press()).role("group")
     }
 
     fn has_row_heights(&self) -> bool {
