@@ -285,6 +285,11 @@ impl<'a> SemanticView<'a> {
         self.core.commit.defaults.web_focus
     }
 
+    /// `Cx::labelled_buttons_keep_text`.
+    #[doc(hidden)] pub fn labelled_buttons_keep_text(self) -> bool {
+        self.core.commit.defaults.labelled_buttons_keep_text
+    }
+
     #[inline(always)]
     #[doc(hidden)] pub fn a11y_view_seen(self) -> Option<bool> {
         self.core.commit.a11y_view()

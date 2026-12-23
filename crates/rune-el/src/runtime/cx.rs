@@ -50,6 +50,8 @@ impl Default for Env {
     #[doc(hidden)] pub no_focus_rescue: bool,
     /// `Cx::controls_keep_focus`.
     pub controls_keep_focus: bool,
+    /// `Cx::labelled_buttons_keep_text`.
+    pub labelled_buttons_keep_text: bool,
     pub keyboard_focus_only: bool, pub keyboard_shift: KeyboardShift,
     #[doc(hidden)] pub force_focus_rings: bool,
     pub marks: Rc<[super::TextMark]>,
@@ -328,7 +330,7 @@ impl CxCore {
     cx_core_methods! { @flag
         force_focus_rings, web_focus, press_on_return, press_on_space_release, tab_into_view,
         focus_into_popovers, option_tab, no_focus_rescue, keyboard_focus_only,
-        controls_keep_focus,
+        controls_keep_focus, labelled_buttons_keep_text,
     }
     cx_core_methods! { @wm
         decoration_mode -> crate::DecorationMode => decoration_mode;
@@ -628,6 +630,11 @@ impl<S> Cx<S> {
         /// [`El::on_physical_input`](crate::El::on_physical_input)) still takes focus. Set it on
         /// every run of the view.
         pub fn controls_keep_focus();
+        /// Text inside a button that has its own label ([`El::label`](crate::El::label)) stays in the
+        /// accessibility tree unless the label already says it: a row that is one button still
+        /// reads its status and time. By default a labelled button reads as its label alone. Set it
+        /// on every run of the view.
+        pub fn labelled_buttons_keep_text();
         /// Override the host preference for this commit: travel jumps, opacity/colour briefly fade.
         pub fn reduced_motion(on: bool);
         /// Scale the window's animation clock (slow motion below 1, paused at 0). To slow or freeze
