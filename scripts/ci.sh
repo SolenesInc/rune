@@ -26,8 +26,9 @@ suite() {
   scripts/test.sh "$@" -p rune "${rune_targets[@]}" --no-fail-fast -- --test-threads=1 || status=1
   scripts/test.sh "$@" -p rune-kit -p rune-mermaid --test '*' \
     --features rune-kit/code-editor,rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1 || status=1
+  scripts/test.sh "$@" -p rune-motion --test '*' --no-fail-fast -- --test-threads=1 || status=1
   scripts/test.sh "$@" -p rune-core -p rune-edit -p rune-el -p rune-host -p rune-kit-core -p rune-layout -p rune-markdown \
-    -p rune-mermaid -p rune-runtime -p rune-runtime-a11y -p rune-runtime-paint -p rune-text -p rune-text-raster -p rune-window --lib \
+    -p rune-mermaid -p rune-motion -p rune-runtime -p rune-runtime-a11y -p rune-runtime-paint -p rune-text -p rune-text-raster -p rune-window --lib \
     --features rune-host/test-hooks,rune-kit-core/markdown,rune-kit-core/mermaid --no-fail-fast -- --test-threads=1 || status=1
   return $status
 }
