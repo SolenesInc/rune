@@ -8,6 +8,7 @@ use super::*;
 use crate::tokens::palette::tint;
 
 mod builders;
+pub(in crate::markdown) mod fork;
 pub(in crate::markdown) mod hash;
 
 /// How markdown looks. [`MarkdownStyle::from_kit`] takes every colour and font from the kit's
@@ -139,6 +140,7 @@ pub struct MarkdownStyle {
     pub(crate) diagram: DiagramPaint,
     #[cfg(feature = "mermaid")]
     pub(crate) diagram_flowchart: rune_mermaid::FlowchartGeometry,
+    pub(super) fork: fork::ForkStyle,
     /// Cached 128-bit `PairHasher` digest with `include_text_width == false`, cleared by every
     /// mutator via [`Self::invalidate_digest`].
     pub(super) cached_digest: OnceLock<(u64, u64)>,
@@ -362,6 +364,7 @@ impl MarkdownStyle {
             },
             #[cfg(feature = "mermaid")]
             diagram_flowchart: rune_mermaid::FlowchartGeometry::default(),
+            fork: fork::ForkStyle::new(k.dark),
             cached_digest: OnceLock::new(),
         }
     }

@@ -558,9 +558,9 @@ fn fold_pre_blocks(children: &[Rc<PreBlock>], h: &mut PairHasher, init_flags: u8
     FoldedBlocks { flags, dir, has_table, links: links.into_boxed_slice(), counts: (src_n, diff_n, task_n) }
 }
 
-pub(super) fn rebuild_quote_meta(inner: Box<[Rc<PreBlock>]>) -> Rc<PreBlock> {
+pub(super) fn rebuild_quote_meta(kind: QuoteKind, inner: Box<[Rc<PreBlock>]>) -> Rc<PreBlock> {
     let mut h = PairHasher::new();
-    (8u8, inner.len()).hash(&mut h);
+    (8u8, kind, inner.len()).hash(&mut h);
     let f = fold_pre_blocks(&inner, &mut h, HAS_QUOTE);
     let extra = if f.has_table { PreBlockExtra::QuoteWithTable(inner) } else { PreBlockExtra::Quote(inner) };
     Rc::new(PreBlock::new(h.finish128(), f.flags, f.dir, f.links, f.counts, extra))
@@ -603,14 +603,14 @@ pub(super) fn rebuild_list_meta(start: Option<u64>, items: Box<[PreItem]>) -> Rc
 /// Precomputes `root_b`'s 128-bit digest tree iteratively (`O(1)` call stack at up to `511` nested
 /// container levels).
 pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> Rc<PreBlock> {
-    enum Step<'a> { Enter(&'a Block, Option<&'a BlockMap>), FinishQuote(usize), FinishItem(usize), FinishList(Option<u64>, usize) }
+    enum Step<'a> { Enter(&'a Block, Option<&'a BlockMap>), FinishQuote(QuoteKind, usize), FinishItem(usize), FinishList(Option<u64>, usize) }
     let (mut vals, mut items_stack, mut stack) = (Vec::new(), Vec::new(), vec![Step::Enter(root_b, root_map)]);
     while let Some(step) = stack.pop() {
         match step {
             Step::Enter(b, map) => match (b, map) {
                 (Block::Quote(inner), map_opt) => {
                     let inner_maps = quote_child_maps(map_opt);
-                    stack.push(Step::FinishQuote(inner.len()));
+                    stack.push(Step::FinishQuote(inner.kind, inner.len()));
                     for (i, child) in inner.iter().enumerate().rev() { stack.push(Step::Enter(child, inner_maps.get(i))); }
                 }
                 (Block::List { start, items }, map_opt) => {
@@ -651,7 +651,7 @@ pub(super) fn precompute_block(root_b: &Block, root_map: Option<&BlockMap>) -> R
                     )));
                 }
             },
-            Step::FinishQuote(n) => { let inner = vals.split_off(vals.len() - n).into_boxed_slice(); vals.push(rebuild_quote_meta(inner)); }
+            Step::FinishQuote(kind, n) => { let inner = vals.split_off(vals.len() - n).into_boxed_slice(); vals.push(rebuild_quote_meta(kind, inner)); }
             Step::FinishItem(n) => { let children = vals.split_off(vals.len() - n).into_boxed_slice(); items_stack.push(rebuild_item_meta(children)); }
             Step::FinishList(start, n) => { let items = items_stack.split_off(items_stack.len() - n).into_boxed_slice(); vals.push(rebuild_list_meta(start, items)); }
         }

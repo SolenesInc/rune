@@ -4,7 +4,7 @@ use super::{cap_prose_width, is_prose_block, list_container, list_item_gap, list
 use crate::markdown::render::chunks::{BlockCursor, LEAF_SIZE, note_memo_lookup};
 use crate::markdown::render::{Flow, Lead, Renderer, collapsed, fmt_prefixed_usize};
 use crate::markdown::{Block, BlockMap, MarkdownStyle, QuoteFrame, TaskState, bidi, memo, plain};
-use rune::{El, col, el, row};
+use rune::{El, col, row};
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -302,11 +302,10 @@ impl Renderer<'_> {
         match b {
             Block::Quote(inner) => {
                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
-                let q = self.s.quote;
                 let saved = self.flow.get();
                 let first_task = self.next_task.get();
                 let quote_dir = pb.map_or_else(|| dirs.of(b), |p| p.dir);
-                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, quoted: true, ..saved });
+                self.flow.set(self.quote_flow(inner, saved));
                 self.run_frames(
                     vec![
                         RenderFrame::quote(b, quote_dir, inner, inner_maps, saved, first_task),
@@ -466,10 +465,9 @@ impl Renderer<'_> {
                             Block::Quote(inner) => {
                                 *pending = Some((key_slot, top, prose, cap_prose, own));
                                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
-                                let q = self.s.quote;
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
-                                self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, quoted: true, ..saved });
+                                self.flow.set(self.quote_flow(inner, saved));
                                 stack.push(RenderFrame::quote(b, own, inner, inner_maps, saved, first_task));
                                 stack.push(RenderFrame::blocks(inner, pb.map(memo::PreBlock::inner), inner_maps, false, false, child_open_tail, am, col().w_full()));
                                 descended = true;
@@ -523,13 +521,8 @@ impl Renderer<'_> {
                     let Some(RenderFrame::Quote { quote_block, quote_dir, inner, inner_maps, saved_flow, first_task }) = stack.pop() else { unreachable!() };
                     let drawn = ret.take().unwrap();
                     self.flow.set(saved_flow);
-                    let q = self.s.quote;
-                    let quote = bidi::directed(
-                        row().role("blockquote").w_full()
-                            .child(el().w(q.width).h_full().radius((q.width / 2.0).min(1.0)).fill(self.s.quote_rule))
-                            .child(drawn.shrink().pl(q.pad)),
-                        quote_dir,
-                    );
+                    let Block::Quote(quote) = quote_block else { unreachable!() };
+                    let quote = bidi::directed(self.quote_element(quote, inner_maps, drawn), quote_dir);
                     ret = Some(match &self.quote_frame {
                         Some(f) => {
                             let txt = self.plain_text_rc(quote_block, inner, inner_maps, first_task, Flow { lead: None, ..saved_flow }, quote_plain_cache);

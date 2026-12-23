@@ -4,6 +4,8 @@
 use super::*;
 
 mod builder;
+mod footnote;
+mod html;
 mod map;
 mod math;
 mod probe;
@@ -28,6 +30,13 @@ pub(in crate::markdown) use text::{backward_scan_steps, reset_backward_scan_step
 /// `builder::MAX_ELEMENT_DEPTH` (`511`) plus the nested-list (`256+` lists = `512+` containers)
 /// and blockquote (`515+`) inputs that enter `DeepTail` collapsing, while staying bounded.
 const PARSER_MAX_BLOCK_DEPTH: usize = 1024;
+
+/// The extensions every parse of a document reads.
+pub(super) const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_ALERTS)
+    .union(Options::ENABLE_FOOTNOTES);
 
 #[inline]
 pub(super) fn parser_ext(src: &str, opts: Options) -> Parser<'_> {
@@ -258,11 +267,11 @@ pub(super) fn parse_doc_tail(src: &str, dialect: Dialect) -> (ParsedDoc, Tail, b
     #[cfg(test)]
     PARSED_BYTES.with(|n| n.set(n.get() + src.len()));
     let mut b = Builder::new(dialect.autolink, dialect.autolink_code);
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let opts = OPTIONS;
     let (parse_src, mut math) = math::Math::prepare(src, opts, dialect.math_allow_suffix);
     let parse_src: &str = &parse_src;
     let parser = parser_ext(parse_src, opts);
-    let has_ref_def = parser.reference_definitions().iter().next().is_some();
+    let mut has_ref_def = parser.reference_definitions().iter().next().is_some();
     let mut events = super::interrupt::list_interrupts(parse_src, parser.into_offset_iter());
     let mut skip: Option<SkipMode> = None;
     let mut top_list_cut: Option<usize> = None;
@@ -434,6 +443,8 @@ pub(super) fn parse_doc_tail(src: &str, dialect: Dialect) -> (ParsedDoc, Tail, b
                     push_html_text(src, &mut inl.1.text, &mut inl.3, &t, range, '\n');
                 }
             }
+            Event::Html(t) => b.push_html(&t, range),
+            Event::FootnoteReference(label) => b.footnote_mark(&label, range),
             Event::Code(t) => {
                 let code_src = code_span_content_range(src, range, &t);
                 let in_link = b.in_link();
@@ -492,6 +503,7 @@ pub(super) fn parse_doc_tail(src: &str, dialect: Dialect) -> (ParsedDoc, Tail, b
     if let Some((text, fence, map, verbatim)) = b.code.take() {
         b.push_code(text, fence, map, true, verbatim);
     }
+    b.end_html();
     // Unwind containers left open by a partial stream.
     while b.stack.len() > 1 {
         b.pop_container();
@@ -504,6 +516,9 @@ pub(super) fn parse_doc_tail(src: &str, dialect: Dialect) -> (ParsedDoc, Tail, b
         *blocks.last_mut().unwrap() = Block::Table(t);
         *maps.last_mut().unwrap() = map;
     }
+    // Like a link's, a footnote's definition changes marks anywhere before it.
+    has_ref_def |= !b.footnotes.is_empty();
+    b.end_footnotes(&mut blocks, &mut maps, src.len());
     ((blocks, b.sources, b.tasks, b.cuts, b.block_starts, maps), b.tail, has_ref_def)
 }
 

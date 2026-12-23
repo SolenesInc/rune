@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::super::cache::Meta;
 use super::super::memo::{self, PreBlock, PreItem, PreRow};
-use super::super::{Block, BlockMap, Inline, SpanMap, Table};
+use super::super::{Block, BlockMap, Inline, Quote, SpanMap, Table};
 use super::cache::{self, BlockEdits, cache_key};
 use super::inline::{link_inline, remap_block_map};
 use super::{Edits, RowRes, TextLinksWire};
@@ -212,9 +212,9 @@ fn transform_block(
                 } else {
                     let Block::Quote(orig_inner) = orig_b else { unreachable!() };
                     let merged = merge_block_children(children, orig_inner, orig_pre.inner());
-                    let new_pre = memo::rebuild_quote_meta(merged.pres);
+                    let new_pre = memo::rebuild_quote_meta(orig_inner.kind, merged.pres);
                     let block_edits = edits_if(merged.any_edits, || BlockEdits::Quote(merged.edits));
-                    BlockOut::Changed(Block::Quote(merged.blocks), new_pre, block_edits)
+                    BlockOut::Changed(Block::Quote(Quote { kind: orig_inner.kind, blocks: merged.blocks }), new_pre, block_edits)
                 };
                 block_vals.push(cache::store_block(key, out));
             }

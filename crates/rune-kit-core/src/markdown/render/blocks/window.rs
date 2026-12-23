@@ -23,7 +23,7 @@ use super::estimate::{
 use super::stack::RenderFrame;
 use super::{cap_prose_width, is_prose_block};
 use crate::budget::Budget;
-use crate::markdown::render::{ChunkIndex, Flow, Renderer, VerifiedStream, hash_of, rendered_keys};
+use crate::markdown::render::{ChunkIndex, Renderer, VerifiedStream, hash_of, rendered_keys};
 use crate::markdown::table::WINDOW_TABLE_MIN_ROWS;
 use crate::markdown::{
     Block, BlockMap, CopySourceOwner, Markdown, MarkdownStyle, Source, TaskState, bidi, cache, memo, plain,
@@ -635,9 +635,9 @@ impl WindowedBlocks {
             let child_el = match b {
                 Block::Quote(inner) => {
                     let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
-                    let (q, saved, first_task) = (r.s.quote, r.flow.get(), r.next_task.get());
+                    let (saved, first_task) = (r.flow.get(), r.next_task.get());
                     let own = pb.map_or_else(|| own_block_dir(b), |p| p.dir);
-                    r.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, quoted: true, ..saved });
+                    r.flow.set(r.quote_flow(inner, saved));
                     r.run_frames(
                         vec![
                             RenderFrame::quote(b, own, inner, inner_maps, saved, first_task),

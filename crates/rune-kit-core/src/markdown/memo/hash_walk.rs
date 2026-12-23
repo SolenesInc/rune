@@ -102,7 +102,7 @@ impl Renderer<'_> {
             if !self.highlighter.is_builtin() { return false; }
         }
         if flags & HAS_IMAGE != 0 && (self.images.is_some() || self.on_image.is_some()) { return false; }
-        if flags & HAS_QUOTE != 0 && self.quote_frame.is_some() { return false; }
+        if flags & HAS_QUOTE != 0 && (self.quote_frame.is_some() || self.fork.details.is_some()) { return false; }
         if flags & HAS_DIFF != 0 && self.diff_frame.is_some() { return false; }
         if flags & HAS_OPEN_TABLE != 0 && self.streaming { return false; }
         true
@@ -266,7 +266,7 @@ impl Renderer<'_> {
                     (Block::Quote(inner), map_opt) => {
                         if !self.can_memo_flags(HAS_QUOTE) { return false; }
                         let inner_maps = quote_child_maps(map_opt);
-                        (8u8, inner.len()).hash(h);
+                        (8u8, inner.kind, inner.len()).hash(h);
                         for (i, c) in inner.iter().enumerate().rev() { stack.push(Step::Block(c, inner_maps.get(i))); }
                     }
                     (Block::List { start, items }, map_opt) => {

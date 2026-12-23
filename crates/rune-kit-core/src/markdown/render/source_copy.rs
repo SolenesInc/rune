@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use rune_markdown::{Event, Options, Tag, TagEnd};
+use rune_markdown::{Event, Tag, TagEnd};
 
 enum SrcNode {
     List(Vec<SrcItem>),
@@ -43,8 +43,7 @@ fn push_node(stack: &mut [Frame], node: SrcNode) {
 /// Parses a single top-level block's Markdown source into its list/quote container tree with
 /// exact item byte ranges (using the same `Options` and `list_interrupts` as `parser.rs`).
 fn parse_block_tree(src: &str) -> Vec<SrcNode> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let events = super::super::interrupt::list_interrupts(src, super::super::parser::parser_ext(src, opts).into_offset_iter());
+    let events = super::super::interrupt::list_interrupts(src, super::super::parser::parser_ext(src, super::super::parser::OPTIONS).into_offset_iter());
     let mut stack = vec![Frame::Root(Vec::new())];
     let mut in_leaf: usize = 0;
     for (ev, range) in events {

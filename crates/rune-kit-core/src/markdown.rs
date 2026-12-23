@@ -60,7 +60,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use rune_markdown::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use rune::{
     Align, Color, Cursor, El, Family, Link, LinkPaint, Span, TextHighlight, TextStyle, Tx, col, el, icon, rich, row,
     text,
@@ -75,6 +75,7 @@ mod cache;
 mod dialect;
 mod emoji;
 mod find;
+mod fork;
 mod frames;
 mod highlight;
 mod image;
@@ -86,6 +87,7 @@ mod margin;
 mod memo;
 mod parser;
 mod plain;
+mod quote;
 mod render;
 mod renderers;
 mod shortcuts;
@@ -102,6 +104,7 @@ pub use find::{Case, Rendered, find, find_with, find_with_transform};
 pub use frames::{CodeFrame, DiagramFrame, DiffFrame, QuoteFrame, TableFrame, TableHeaderCell};
 pub use image::{ImageFrame, MissingImage};
 pub use inline_text::{InlineBlockKind, InlineBoxItem, InlineBoxPlacement, InlineDecorations, InlineTextCtx};
+pub use quote::{Alert, Quote, QuoteKind};
 pub use renderers::{
     FenceContext, FenceRenderer, FenceRendererFn, InlineMathContext, InlineMathRenderer, InlineMathRendererFn,
     MarkdownRenderers, RendererClient, SharedFenceRenderer, SharedInlineMathRenderer, has_diagram_renderer,
@@ -201,7 +204,8 @@ pub enum Block {
         start: Option<u64>,
         items: Vec<Vec<Block>>,
     },
-    Quote(Vec<Block>),
+    /// A block quote, a GFM alert or a `<details>` block, as its [`QuoteKind`] says.
+    Quote(Quote),
     Rule,
     /// A GFM table.
     Table(Table),
@@ -285,6 +289,7 @@ pub struct Markdown {
     justify: bool,
     reveal_lines: Option<f32>,
     heading_level_offset: u8,
+    fork: fork::ForkWires,
 }
 
 #[cfg(test)]
@@ -345,7 +350,8 @@ impl Markdown {
             && self.emoji.is_none()
             && self.images.is_none()
             && self.on_image.is_none()
-            && self.trailing_last_line.is_none();
+            && self.trailing_last_line.is_none()
+            && self.fork.can_cache();
         let cache_meta = if base_can_cache {
             let (fx, hit) = lookup_src_hints(src_ref);
             let (hints, digest) = match hit {

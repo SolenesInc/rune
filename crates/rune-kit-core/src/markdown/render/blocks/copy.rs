@@ -211,7 +211,9 @@ fn strip_pad_wrapper(path: &str) -> &str {
 
 #[inline]
 fn parse_quote_step(rel_path: &str) -> Option<(usize, &str)> {
-    let rest = strip_pad_wrapper(rel_path).strip_prefix("#1/")?;
+    let path = strip_pad_wrapper(rel_path);
+    // A `<details>` block's first block is in its summary, not its body.
+    let rest = path.strip_prefix("#1/").or_else(|| path.strip_prefix("summary/"))?;
     let (seg, tail) = rest.split_once('/').unwrap_or((rest, ""));
     Some((seg.strip_prefix('b')?.parse::<usize>().ok()?, tail))
 }
