@@ -16,6 +16,7 @@ use crate::el::StickyEdge;
 
 #[doc(hidden)] pub mod index;
 #[doc(hidden)] pub mod keeps;
+mod fork_keep_on_screen;
 mod target;
 #[doc(hidden)] pub mod virtual_stack;
 #[doc(hidden)] pub use index::StickyIndex;

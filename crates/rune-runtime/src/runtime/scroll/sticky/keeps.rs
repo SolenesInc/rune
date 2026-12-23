@@ -27,6 +27,9 @@ use super::*;
     /// An app's explicit `Tx::keep_on_screen`, rather than `El::scroll_anchor`'s automatic
     /// capture or a fold's own anchor (`Request::FoldAnchor`).
     pub explicit: bool,
+    /// Where the viewport's top showed in the window at capture, for a `Tx::keep_on_screen`,
+    /// which holds its element there when the viewport itself moves (`fork_keep_on_screen`).
+    pub on_screen: Option<f32>,
 }
 
 impl Keep {
@@ -186,6 +189,7 @@ impl RuntimeCore {
             hold,
             fallbacks,
             explicit: false,
+            on_screen: None,
         }
     }
 
@@ -218,6 +222,7 @@ impl RuntimeCore {
             let Some(s) = self.viewport_of(i) else { continue };
             let mut keep = self.build_keep(i, s, Vec::new());
             keep.explicit = true;
+            keep.on_screen = Some(self.screen_top(s));
             self.scroll.requests.step(requests::Event::Arrive(requests::Request::Capture(keep)));
         }
     }
@@ -249,6 +254,7 @@ impl RuntimeCore {
             }
             let mut keep = self.build_keep_shifted(i, s, old_s, Vec::new());
             keep.explicit = true;
+            keep.on_screen = Some(self.screen_top(old_s));
             self.scroll.requests.step(requests::Event::Arrive(requests::Request::Capture(keep)));
         }
     }
@@ -381,7 +387,7 @@ impl RuntimeCore {
             let Some(i) = self.live_index(&k.path) else { continue };
             let Some(s) = self.viewport_of(i).filter(|&s| self.tree.node(s).path == k.viewport) else { continue };
             if self.paint.drawn_scale_at(s) <= 1e-4 { continue; }
-            let delta = keep_y_at(&self.paint, self.env.scale, i, s) - k.was;
+            let delta = keep_y_at(&self.paint, self.env.scale, i, s) - k.held_at(self.screen_top(s), self.paint.drawn_scale_at(s));
             let giving = k.hold.as_ref().is_some_and(|h| h.just_finished_give || self.fold_header_giving(&h.path));
             let hold_clamped = delta < 0.0
                 && k.hold.as_ref().is_some_and(|h| {

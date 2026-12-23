@@ -113,6 +113,10 @@ name = "markdown"
 required-features = ["markdown"]
 
 [[test]]
+name = "fork"
+required-features = ["markdown", "mermaid"]
+
+[[test]]
 name = "rest_memory"
 required-features = ["markdown"]
 

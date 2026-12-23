@@ -1,0 +1,2 @@
+//! The fork's tests of `rune-kit` (FORK.md), through its public API.
+mod fork_blur_in_an_inactive_window;

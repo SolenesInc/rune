@@ -651,6 +651,7 @@ impl RuntimeCore {
             tx.cold_mut().scroll_to.extend(pending_reveals);
         }
         let snaps = tx.commit.snaps();
+        if let Some(path) = self.kbd.focus_reveal.take() { self.reveal_focused(app, &path, snaps); }
         if !tx.cold().is_some_and(|cold| cold.scrolls()) {
             self.finish_caret_scroll(app, follow, None);
             return;

@@ -237,9 +237,7 @@ impl RuntimeCore {
                 )
                 .map(|(i, [x0, _, x1, _], _)| (i, x0, (x1 - x0).max(0.0)))
                 .and_then(|(i, target_x, target_w)| {
-                    let v = std::iter::successors(self.tree.node(i).parent(), |&p| {
-                        self.tree.node(p).parent()
-                    })
+                    let v = self.in_flow_ancestors(i)
                     .take_while(|&p| in_scope(&self.tree.node(p).path, scope))
                     .find(|&p| {
                         self.tree.node(p).scroll.is_some() && self.tree.node(p).scroll_axes.x()

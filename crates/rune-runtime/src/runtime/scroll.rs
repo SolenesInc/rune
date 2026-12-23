@@ -8,6 +8,7 @@ use super::*;
 #[doc(hidden)] pub mod drawn;
 #[doc(hidden)] pub mod edge;
 #[doc(hidden)] pub mod fling;
+mod fork_focus_reveal;
 #[doc(hidden)] pub mod mode;
 #[doc(hidden)] pub mod nudge;
 #[doc(hidden)] pub mod offset;
