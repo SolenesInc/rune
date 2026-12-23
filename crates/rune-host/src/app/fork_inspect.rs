@@ -1,6 +1,6 @@
 //! `AppHandle::inspect`: a tool reads and drives a live window's `Runtime` on the UI thread.
 
-use super::{AppHandle, Shared};
+use super::AppHandle;
 use crate::runtime::Runtime;
 
 #[doc(hidden)] pub type Inspection<S> = Box<dyn FnOnce(&mut Runtime<S>) + Send>;
