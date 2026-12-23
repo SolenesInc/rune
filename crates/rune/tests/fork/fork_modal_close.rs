@@ -40,6 +40,52 @@ fn fork_closing_a_modal_keeps_a_blur_its_press_asked_for_and_otherwise_returns_t
 }
 
 #[test]
+fn fork_a_dialog_whose_buttons_were_all_disabled_focuses_one_once_it_can() {
+    #[derive(Default)]
+    struct Dialog { saving: bool }
+    fn view(s: &Dialog, _: &mut Cx<Dialog>) -> El {
+        col().key("root").size(300.0, 300.0)
+            .child(col().key("sheet").role("dialog").absolute(100.0, 100.0).size(150.0, 100.0)
+                .modal(true, |_: &mut Dialog| ())
+                .child(button("deny").disabled(s.saving).on_press(|s: &mut Dialog| s.saving = true)))
+    }
+    let mut rt = Runtime::new(Dialog::default(), view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(focused(&rt), "deny");
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(rt.state.saving);
+    rt.update(|s, _| s.saving = false);
+    rt.frame(0.0);
+    assert_eq!(focused(&rt), "deny");
+}
+
+#[test]
+fn fork_a_blur_that_closes_a_modal_holds_when_the_same_frame_commits_twice() {
+    use rune::{text_input, TextEdit, TextStyle};
+    #[derive(Default)]
+    struct Palette { open: bool, told: bool, field: TextEdit }
+    fn view(s: &Palette, _: &mut Cx<Palette>) -> El {
+        col().key("root").size(300.0, 300.0)
+            .child(button("opener").on_press(|s: &mut Palette, tx: &mut Tx| { s.open = true; tx.focus("field", true); }))
+            .children(s.open.then(|| col().key("palette").absolute(100.0, 100.0).size(150.0, 100.0)
+                .modal(true, |s: &mut Palette| s.open = false)
+                .child(text_input(&s.field, TextStyle::new(14.0, 400.0)).key("field").size(120.0, 30.0)
+                    .on_focus_change(|s: &mut Palette, held, _: &mut Tx| s.told = !held)
+                    .on_edit(|s: &mut Palette| &mut s.field)
+                    .on_submit(|s: &mut Palette, tx: &mut Tx| { s.open = false; tx.blur(); }))))
+    }
+    let mut rt = Runtime::new(Palette::default(), view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Text(" ".into()));
+    assert_eq!(focused(&rt), "field");
+    press(&mut rt, Key::Enter);
+    rt.frame(0.0);
+    assert!(!rt.state.open);
+    assert_eq!(rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key), None);
+}
+
+#[test]
 fn fork_a_modal_that_replaces_another_returns_focus_to_the_first_opener() {
     use rune::{text_input, TextEdit, TextStyle};
     #[derive(Default)]
@@ -76,4 +122,22 @@ fn fork_a_modal_that_replaces_another_returns_focus_to_the_first_opener() {
         press(&mut rt, Key::Tab);
         assert_eq!(focused(&rt), "next", "Tab continues from the opener (blur: {blur})");
     }
+}
+
+#[test]
+fn fork_a_press_beside_a_modals_autofocused_control_leaves_the_keyboard_there() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        col().key("root").size(300.0, 300.0)
+            .child(col().key("sheet").role("dialog").absolute(100.0, 100.0).size(150.0, 100.0)
+                .modal(true, |_: &mut ()| ())
+                .child(button("close"))
+                .child(button("field").autofocus()))
+    }
+    let mut rt = Runtime::new((), view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(focused(&rt), "field");
+    rt.pointer_down(220.0, 180.0);
+    rt.pointer_up(220.0, 180.0);
+    rt.frame(0.0);
+    assert_eq!(focused(&rt), "field");
 }

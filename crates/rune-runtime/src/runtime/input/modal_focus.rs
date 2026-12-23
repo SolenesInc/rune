@@ -383,6 +383,10 @@ impl RuntimeCore {
             if was_new { continue; }
             let Some(node) = self.tree.get_node(i) else { continue };
             let path = node.path.clone();
+            if !scoped && self.fork_modal_waits_for_a_control(i) {
+                cb_dirty |= self.modal_step(app, ModalEvent::FocusOutside { path });
+                continue;
+            }
             if !scoped {
                 let defer_step = self.kbd.pending_focus_step.is_some() && self.focused_or_virtual_host_index().is_none();
                 if !defer_step && !self.focused_or_virtual_host_index().is_some_and(|j| self.allowed(j)) {
@@ -520,15 +524,14 @@ impl RuntimeCore {
 
     /// What already-open modal `modal_path` focuses when focus inside it is lost: under
     /// `Cx::web_focus`, the modal container itself (keeping sequential Tab navigation anchored
-    /// without jumping to a text field or activating an adjacent control); otherwise its first
-    /// Tab stop inside the modal, else itself.
+    /// without jumping to a text field or activating an adjacent control); otherwise what it focused
+    /// as it opened, so a click beside its `El::autofocus` field leaves the keyboard there.
     fn modal_lost_focus(&self, modal_path: &str) -> Option<String> {
         let i = self.node_index(modal_path).or_else(|| self.active_modal())?;
         if self.commit.defaults.web_focus {
             return Some(self.tree.node(i).path.to_string());
         }
-        let first = self.tab_order_in_modal(i).into_iter().find(|&j| j != i);
-        Some(first.map_or_else(|| self.tree.node(i).path.to_string(), |j| self.tree.node(j).path.to_string()))
+        self.modal_initial_focus(modal_path)
     }
 }
 
