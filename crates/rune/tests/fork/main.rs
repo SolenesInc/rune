@@ -3,6 +3,7 @@ mod fork_agent_input;
 mod fork_child_exit;
 mod fork_controls_keep_focus;
 mod fork_dead_key;
+mod fork_disabled_help;
 mod fork_find_links;
 mod fork_focus_reveal;
 mod fork_inspect;
