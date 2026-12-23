@@ -40,6 +40,7 @@ mod chrome_spec;
 #[doc(hidden)] pub mod handle;
 #[doc(hidden)] pub mod headless;
 #[doc(hidden)] pub mod hooks;
+#[doc(hidden)] pub mod fork_inspect;
 mod keymap;
 mod observability;
 #[doc(hidden)] pub mod options;

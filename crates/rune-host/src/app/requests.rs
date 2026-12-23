@@ -792,10 +792,14 @@ impl<S: 'static> AppHandle<S> {
 #[doc(hidden)] pub trait DrainRuntime<S: 'static> {
     fn update_if_ordered_drain(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> (bool, Option<NonZeroU64>);
     fn core_mut_drain(&mut self) -> &mut crate::runtime::RuntimeCore;
+    /// Runs an `AppHandle::inspect`, returning whether the window needs a frame. A runtime that
+    /// is no window's drops it unrun.
+    fn inspect_drain(&mut self, _: super::fork_inspect::Inspection<S>) -> bool { false }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: 'static> DrainRuntime<S> for crate::runtime::Runtime<S> {
+    fn inspect_drain(&mut self, f: super::fork_inspect::Inspection<S>) -> bool { super::fork_inspect::inspect(self, f) }
     #[inline]
     fn update_if_ordered_drain(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> (bool, Option<NonZeroU64>) {
         self.update_if_ordered(f)
@@ -808,6 +812,9 @@ impl<S: 'static> DrainRuntime<S> for crate::runtime::Runtime<S> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: 'static> DrainRuntime<S> for crate::app::shared_runtime::HostRuntime<S> {
+    fn inspect_drain(&mut self, f: super::fork_inspect::Inspection<S>) -> bool {
+        self.with_runtime_mut(|rt| super::fork_inspect::inspect(rt, f))
+    }
     #[inline]
     fn update_if_ordered_drain(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> (bool, Option<NonZeroU64>) {
         self.update_if_ordered(f)

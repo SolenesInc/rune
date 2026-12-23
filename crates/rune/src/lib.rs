@@ -782,6 +782,9 @@ pub use print::{PrintError, PrintJob, PrintOutcome, PrintResult, print_supported
 #[cfg(not(target_arch = "wasm32"))]
 pub use quit::exit_deadline;
 #[cfg(feature = "full-runtime")]
+#[cfg(not(target_arch = "wasm32"))]
+pub use quit::nested_loop;
+#[cfg(feature = "full-runtime")]
 pub use quit::{
     QuitCleanup, QuitCleanupStatus, QuitReason, fast_exit, fast_exit_hide_after_last, orderly_exit,
     quit_reason, quitting, session_ending, spawn_relaunch,

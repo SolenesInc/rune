@@ -6,6 +6,7 @@ pub(crate) mod a11y;
 pub(crate) mod app;
 pub(crate) mod cursor;
 pub(crate) mod event_loop;
+pub(crate) mod fork_nested_loop;
 pub(crate) mod fullscreen;
 pub(crate) mod gestures;
 pub(crate) mod hooks;

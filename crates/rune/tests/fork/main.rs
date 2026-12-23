@@ -5,6 +5,7 @@ mod fork_controls_keep_focus;
 mod fork_dead_key;
 mod fork_find_links;
 mod fork_focus_reveal;
+mod fork_inspect;
 mod fork_keep_on_screen;
 mod fork_modal_autofocus;
 mod fork_modal_close;

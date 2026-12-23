@@ -20,6 +20,8 @@ impl<S: 'static> Default for SharedWindowQueue<S> {
     #[doc(hidden)] pub menus: crate::app::shell_hooks::MenusHub<S>,
     #[doc(hidden)] pub shortcuts: crate::app::shell_hooks::ShortcutsHub<S>,
     updates: Mutex<Vec<Update<S>>>,
+    /// `AppHandle::inspect`, run after the updates (`app/fork_inspect.rs`).
+    inspections: Mutex<Vec<crate::app::fork_inspect::Inspection<S>>>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     shared_windows: Mutex<SharedWindowQueue<S>>,
     #[cfg_attr(not(any(target_arch = "wasm32", test, feature = "test-hooks")), allow(dead_code))]
@@ -35,6 +37,7 @@ impl<S: 'static> Default for Shared<S> {
             menus: crate::app::shell_hooks::MenusHub::default(),
             shortcuts: crate::app::shell_hooks::ShortcutsHub::default(),
             updates: Mutex::default(),
+            inspections: Mutex::default(),
             shared_windows: Mutex::default(),
             web_islands: Mutex::default(),
             #[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
@@ -169,6 +172,8 @@ impl<S: 'static> Shared<S> {
                 drain_window_step(&mut minimize, after, changed, ordered);
             }
         }
+        let inspections = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.inspections));
+        for f in inspections { after(rt.inspect_dyn(f)); }
         self.core.finish_drain_window(rt.core_mut_dyn(), minimize)
     }
 
@@ -202,12 +207,13 @@ impl<S: 'static> Shared<S> {
     #[doc(hidden)] pub fn close_host(&self) {
         self.core.close_host();
         let dropped_updates = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.updates));
+        let dropped_inspections = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.inspections));
         let dropped_islands = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.web_islands));
         #[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
         self.purge_all_island_updates();
         #[cfg(not(target_arch = "wasm32"))]
         self.close_shared_windows();
-        drop((dropped_updates, dropped_islands));
+        drop((dropped_updates, dropped_inspections, dropped_islands));
     }
 
     /// Queues `f` for the next `take`, as `AppHandle::update_if` does, without waking the loop.
@@ -226,6 +232,13 @@ impl<S: 'static> Shared<S> {
     /// Queues `f` and wakes the event loop.
     #[doc(hidden)] pub fn push_update(&self, f: Update<S>) {
         self.queue_update(f);
+        self.core.wake();
+    }
+
+    /// Queues an `AppHandle::inspect` and wakes the event loop.
+    #[doc(hidden)] pub fn push_inspection(&self, f: crate::app::fork_inspect::Inspection<S>) {
+        if self.core.is_closed() { return; }
+        crate::sync::lock_unpoisoned(&self.inspections).push(f);
         self.core.wake();
     }
 
@@ -391,7 +404,9 @@ impl<S: 'static> Shared<S> {
     /// to be drained.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub fn has_updates(&self) -> bool {
-        !self.updates.lock().unwrap().is_empty() || core_has_pending_payloads(&self.core)
+        !self.updates.lock().unwrap().is_empty()
+            || !crate::sync::lock_unpoisoned(&self.inspections).is_empty()
+            || core_has_pending_payloads(&self.core)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -506,6 +521,7 @@ trait DynDrainRuntime<S: 'static> {
         op: OrderedDrainOp<'_, S>,
     ) -> (bool, Option<std::num::NonZeroU64>);
     fn core_mut_dyn(&mut self) -> &mut crate::runtime::RuntimeCore;
+    fn inspect_dyn(&mut self, f: crate::app::fork_inspect::Inspection<S>) -> bool;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -524,6 +540,10 @@ impl<S: 'static, R: DrainRuntime<S>> DynDrainRuntime<S> for R {
     #[inline]
     fn core_mut_dyn(&mut self) -> &mut crate::runtime::RuntimeCore {
         self.core_mut_drain()
+    }
+
+    fn inspect_dyn(&mut self, f: crate::app::fork_inspect::Inspection<S>) -> bool {
+        self.inspect_drain(f)
     }
 }
 
