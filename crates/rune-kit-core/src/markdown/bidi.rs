@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(first_dir("| API | الوصف | الحالة |\n| --- | --- | --- |"), Some(Direction::Rtl));
         assert_eq!(first_dir("```rust\nfn main() {}\n```"), None);
         assert_eq!(block_dir(&Block::Para(Inline::default())), None);
-        assert_eq!(block_dir(&Block::Quote(Vec::new())), None);
+        assert_eq!(block_dir(&Block::Quote(Vec::new().into())), None);
         assert_eq!(block_dir(&Block::List { start: None, items: vec![Vec::new()] }), None);
     }
 

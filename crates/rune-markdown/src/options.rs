@@ -39,6 +39,10 @@ impl Options {
     /// excluded from [`Self::all`] so extension-only callers preserve `pulldown-cmark` 0.13 parity.
     pub const TABLES_INTERRUPT_PARAGRAPH: Self = Self(1 << 14);
 
+    /// Enables GFM blockquote callouts (`[!NOTE]`, etc.) without [`Self::ENABLE_GFM`]'s bare-URL
+    /// autolinks. Intentionally excluded from [`Self::all`], which has [`Self::ENABLE_GFM`].
+    pub const ENABLE_ALERTS: Self = Self(1 << 15);
+
     const ALL_BITS: u32 = Self::ENABLE_TABLES.0
         | Self::ENABLE_FOOTNOTES.0
         | Self::ENABLE_STRIKETHROUGH.0
@@ -51,7 +55,7 @@ impl Options {
 
     /// All recognized option bits, including opt-in behavior flags excluded from [`Self::all`].
     const KNOWN_BITS: u32 =
-        Self::ALL_BITS | Self::NO_TABLE_CELL_PADDING.0 | Self::TABLES_INTERRUPT_PARAGRAPH.0;
+        Self::ALL_BITS | Self::NO_TABLE_CELL_PADDING.0 | Self::TABLES_INTERRUPT_PARAGRAPH.0 | Self::ENABLE_ALERTS.0;
 
     /// Returns an empty set of options (strict CommonMark).
     #[must_use]

@@ -93,6 +93,7 @@ impl Markdown {
             justify: false,
             reveal_lines: None,
             heading_level_offset: 0,
+            fork: fork::ForkWires::default(),
         }
     }
 
@@ -473,6 +474,7 @@ impl Markdown {
             justify,
             reveal_lines,
             heading_level_offset,
+            fork,
         } = self;
         Markdown {
             src: MarkdownSource::default(),
@@ -539,6 +541,7 @@ impl Markdown {
             justify: *justify,
             reveal_lines: *reveal_lines,
             heading_level_offset: *heading_level_offset,
+            fork: fork.clone(),
         }
     }
 }

@@ -315,6 +315,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         diagram,
         #[cfg(feature = "mermaid")]
         diagram_flowchart,
+        fork,
         cached_digest: _,
     } = s;
     let QuoteLook { width: quote_width, pad: quote_pad, text: quote_text } = quote;
@@ -420,6 +421,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         ],
         state,
     );
+    fork.hash(state);
     hash_f32_pairs(&[*paragraph_margin, *image_margin, *table_margin, *code_margin], state);
     hash_f32_pairs(heading_margin, state);
     hash_f32_pairs(block_margin, state);

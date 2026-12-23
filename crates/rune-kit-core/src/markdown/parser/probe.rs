@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 
 use rune_core::rest_hooks::{register_thread_rest_hook, register_thread_trim_hook};
 
-use super::super::{Block, Dialect, Event, Options, Tag, TagEnd, interrupt, stream};
-use super::{MAX_TABLE_COLUMNS, ParsedDoc, Scope, Tail, parse_doc_tail, parser_ext};
+use super::super::{Block, Dialect, Event, Tag, TagEnd, interrupt, stream};
+use super::{MAX_TABLE_COLUMNS, OPTIONS, ParsedDoc, Scope, Tail, parse_doc_tail, parser_ext};
 
 /// Nesting ceiling below `MAX_ELEMENT_DEPTH` (511) and `MAX_UNGUARDED_LAYOUT_DEPTH` (770) where
 /// [`probe_doc_tail`] cannot hit quote/list flattening; deeper inputs fall back to [`parse_doc_tail`].
@@ -174,9 +174,9 @@ fn fallback_probe_doc_tail(src: &str, dialect: Dialect) -> (Tail, bool, usize, O
 /// [`parse_doc_tail`] without building `Block`s, `String`s, or `SpanMap`s; returns `Some(doc)`
 /// only when a fallback full parse ran (math or deep nesting) so callers reuse it without reparsing.
 pub(in crate::markdown) fn probe_doc_tail(src: &str, dialect: Dialect) -> (Tail, bool, usize, Option<ParsedDoc>) {
-    if super::super::renderers::may_have_inline_math(src) { return fallback_probe_doc_tail(src, dialect); }
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let parser = parser_ext(src, opts);
+    // The probe follows neither footnotes nor `<details>` blocks.
+    if super::super::renderers::may_have_inline_math(src) || src.contains("[^") || src.contains("<d") || src.contains("<D") { return fallback_probe_doc_tail(src, dialect); }
+    let parser = parser_ext(src, OPTIONS);
     let has_ref_def = parser.reference_definitions().iter().next().is_some();
     let probed = with_probe_scratch(|scratch| {
         let mut p = Probe {
