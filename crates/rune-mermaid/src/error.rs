@@ -194,11 +194,14 @@ pub(crate) struct Skipped {
 #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
 impl Skipped {
     pub(crate) fn record(&mut self, line: usize, stmt: &str) {
+        let trimmed = stmt.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        crate::skipped::note(trimmed);
         if self.first.is_none() {
-            let trimmed = stmt.trim();
-            if !trimmed.is_empty() {
-                self.first = Some((line, truncate_stmt(trimmed, 80)));
-            }
+            self.first = Some((line, truncate_stmt(trimmed, 80)));
         }
     }
 

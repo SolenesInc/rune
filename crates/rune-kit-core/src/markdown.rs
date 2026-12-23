@@ -100,11 +100,12 @@ mod transform;
 
 pub use bidi::{block_dir, inline_dir, prose_dir, table_dir};
 pub use dialect::Dialect;
-pub use find::{Case, Rendered, find, find_with, find_with_transform};
+pub use find::{Case, Rendered, TextStep, find, find_with, find_with_transform};
 pub use frames::{CodeFrame, DiagramFrame, DiffFrame, QuoteFrame, TableFrame, TableHeaderCell};
 pub use image::{ImageFrame, MissingImage};
 pub use inline_text::{InlineBlockKind, InlineBoxItem, InlineBoxPlacement, InlineDecorations, InlineTextCtx};
 pub use quote::{Alert, Quote, QuoteKind};
+pub use render::code_hyphens;
 pub use renderers::{
     FenceContext, FenceRenderer, FenceRendererFn, InlineMathContext, InlineMathRenderer, InlineMathRendererFn,
     MarkdownRenderers, RendererClient, SharedFenceRenderer, SharedInlineMathRenderer, has_diagram_renderer,

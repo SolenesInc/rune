@@ -142,6 +142,8 @@ mod parser;
 mod sequence;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod sheet;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod skipped;
 mod steady_mem;
 mod style;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -185,6 +187,8 @@ pub use canvas::drawing::try_prepare_drawing;
 pub use canvas::model::Hover;
 pub use error::MermaidError;
 pub use fence::{FenceDrawing, FenceId, forget_fence, try_render_streaming_fence};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use skipped::skipped;
 pub use style::{DiagramStyle, FlowchartGeometry};
 pub use web_state::set_web_mermaid_url;
 pub use web_state::set_web_waker;

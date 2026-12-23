@@ -206,7 +206,9 @@ fn parse_diff_line(child_path: &str) -> Option<usize> {
 
 #[inline]
 fn strip_pad_wrapper(path: &str) -> &str {
-    path.strip_prefix("#0/").unwrap_or(path)
+    let path = path.strip_prefix("#0/").unwrap_or(path);
+    // Under a prose measure a list or quote sits in a row that has the block's key.
+    path.strip_prefix(super::SPAN_KEY).and_then(|rest| rest.strip_prefix('/')).unwrap_or(path)
 }
 
 #[inline]

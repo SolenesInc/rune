@@ -6,12 +6,14 @@ use std::ops::Range;
 
 use crate::search::{FoldScratch, FoldSearcher};
 
-use super::{Block, BlockMap, Dialect, InputTransform, Markdown, Source, SpanMap, doc_cached_for_render};
+use super::{Block, BlockMap, Dialect, Inline, InputTransform, Markdown, Source, SpanMap, doc_cached_for_render};
 
+mod place;
 mod ranges;
 #[cfg(feature = "mermaid")]
 mod supported;
 
+pub use place::TextStep;
 #[cfg(feature = "mermaid")]
 use supported::mermaid_supported;
 #[cfg(all(test, feature = "mermaid"))]
@@ -170,19 +172,33 @@ fn push_folded(out: &mut String, c: char) {
 }
 
 /// Calls `f` with each searchable text of `blocks` and its map back to `src`, in document order.
+/// What draws a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown<'a> {
+    Inline(&'a Inline),
+    /// An image's alternative text.
+    Alt,
+    Code,
+    Diff,
+    Mermaid,
+}
+
+/// Calls `f` with each text, its map, what draws it and where it sits; `at` is where `blocks` do.
 fn each_text<'a>(
     blocks: &'a [Block],
     sources: &'a [Source],
     next_source: &mut usize,
     maps: &'a [BlockMap],
-    f: &mut impl FnMut(&'a str, &'a SpanMap, bool),
+    at: &mut Vec<TextStep>,
+    f: &mut impl FnMut(&'a str, &'a SpanMap, Shown<'a>, &[TextStep]),
 ) {
     let empty = &BlockMap::None;
-    for (b, map) in blocks.iter().zip(maps.iter().chain(std::iter::repeat(empty))) {
+    for (i, (b, map)) in blocks.iter().zip(maps.iter().chain(std::iter::repeat(empty))).enumerate() {
+        at.push(TextStep::Block(i));
         match (b, map) {
-            (Block::Para(inl) | Block::Heading(_, inl), BlockMap::Inline(m)) => f(&inl.text, m, false),
-            (Block::Para(inl), BlockMap::DeepTail { map, .. }) => f(&inl.text, map, false),
-            (Block::Image { alt, .. }, BlockMap::Inline(m)) => f(alt, m, false),
+            (Block::Para(inl) | Block::Heading(_, inl), BlockMap::Inline(m)) => f(&inl.text, m, Shown::Inline(inl), at),
+            (Block::Para(inl), BlockMap::DeepTail { map, .. }) => f(&inl.text, map, Shown::Inline(inl), at),
+            (Block::Image { alt, .. }, BlockMap::Inline(m)) => f(alt, m, Shown::Alt, at),
             (Block::Code(code), BlockMap::Code(m)) => {
                 let n = *next_source;
                 *next_source += 1;
@@ -191,39 +207,51 @@ fn each_text<'a>(
                     && crate::math::is_math_fence(src.lang.as_deref())
                     && crate::math::is_rendered(code)
                 {
+                    at.pop();
                     continue;
                 }
                 let _ = (sources, n);
-                f(code, m, false);
+                f(code, m, Shown::Code, at);
             }
-            (Block::Diff(code), BlockMap::Diff { map: m, .. } | BlockMap::Code(m)) => f(code, m, false),
+            (Block::Diff(code), BlockMap::Diff { map: m, .. } | BlockMap::Code(m)) => f(code, m, Shown::Diff, at),
             (Block::Mermaid(code), BlockMap::Code(m)) => {
                 *next_source += 1;
                 #[cfg(feature = "mermaid")]
-                if mermaid_supported(code) { continue; }
-                f(code, m, true);
+                if mermaid_supported(code) {
+                    at.pop();
+                    continue;
+                }
+                f(code, m, Shown::Mermaid, at);
             }
             (Block::Table(t), BlockMap::Table(tm)) => {
-                for (cell, map) in t.head.iter().zip(&tm.head) {
-                    f(&cell.text, map, false);
-                }
-                for (row, rmaps) in t.rows.iter().zip(&tm.rows) {
-                    for (cell, map) in row.iter().zip(rmaps) {
-                        f(&cell.text, map, false);
+                let mut row = |step, cells: &'a [Inline], maps: &'a [SpanMap]| {
+                    at.push(step);
+                    for (j, (cell, map)) in cells.iter().zip(maps).enumerate() {
+                        at.push(TextStep::Cell(j));
+                        f(&cell.text, map, Shown::Inline(cell), at);
+                        at.pop();
                     }
+                    at.pop();
+                };
+                row(TextStep::Head, &t.head, &tm.head);
+                for (r, (cells, maps)) in t.rows.iter().zip(&tm.rows).enumerate() {
+                    row(TextStep::Row(r), cells, maps);
                 }
             }
             (Block::List { items, .. }, BlockMap::List(item_maps)) => {
-                for (item, imap) in items.iter().zip(item_maps) {
-                    each_text(item, sources, next_source, imap, f);
+                for (k, (item, imap)) in items.iter().zip(item_maps).enumerate() {
+                    at.push(TextStep::Item(k));
+                    each_text(item, sources, next_source, imap, at, f);
+                    at.pop();
                 }
             }
-            (Block::Quote(inner), BlockMap::Quote(inner_maps)) => each_text(inner, sources, next_source, inner_maps, f),
+            (Block::Quote(inner), BlockMap::Quote(inner_maps)) => each_text(inner, sources, next_source, inner_maps, at, f),
             (Block::Code(_) | Block::Mermaid(_), _) => {
                 *next_source += 1;
             }
             _ => {}
         }
+        at.pop();
     }
 }
 
@@ -232,7 +260,7 @@ fn find_in_blocks(src: &str, blocks: &[Block], sources: &[Source], maps: &[Block
     // One lowercasing buffer and one fold scratch set, reused across every block in a search.
     let mut lower = String::new();
     let mut scratch = FoldScratch::default();
-    each_text(blocks, sources, &mut next_source, maps, &mut |text, map, _| {
+    each_text(blocks, sources, &mut next_source, maps, &mut Vec::new(), &mut |text, map, _, _| {
         find_in_text(src, text, map, needle, &mut lower, &mut scratch, out);
     });
 }
@@ -310,6 +338,7 @@ fn find_in_text(
 struct RenderedBlock {
     text: String,
     segments: Vec<Seg>,
+    placed: place::Placed,
     #[cfg(feature = "mermaid")]
     is_mermaid: bool,
 }
@@ -317,6 +346,7 @@ struct RenderedBlock {
 #[derive(Clone, Debug, Default)]
 pub struct Rendered {
     blocks: Vec<RenderedBlock>,
+    document: place::Document,
     #[cfg(feature = "mermaid")]
     mermaid_gen: u64,
 }
@@ -339,25 +369,30 @@ impl Rendered {
     }
 
     fn new_impl(src: &str, dialect: Dialect, transform: Option<&InputTransform>) -> Self {
+        let ((blocks, sources, _, _, maps), _) = doc_cached_for_render(src, dialect, transform, false);
+        Self::read(src, &blocks, &sources, &maps, None)
+    }
+
+    /// The texts of `blocks`, which know their places when the `code` font they draw in is given.
+    fn read(src: &str, blocks: &[Block], sources: &[Source], maps: &[BlockMap], code: Option<rune::TextStyle>) -> Self {
         #[cfg(feature = "mermaid")]
         let mermaid_gen = crate::mermaid::web_ready_generation();
-        let ((blocks, sources, _, _, maps), _) = doc_cached_for_render(src, dialect, transform, false);
         let mut out = Vec::new();
         let mut next_source = 0usize;
-        each_text(&blocks, &sources, &mut next_source, &maps, &mut |text, map, is_mermaid| {
-            #[cfg(not(feature = "mermaid"))]
-            let _ = is_mermaid;
+        each_text(blocks, sources, &mut next_source, maps, &mut Vec::new(), &mut |text, map, shown, at| {
             if let Some((vis, segments)) = visible(src, text, map) {
                 out.push(RenderedBlock {
                     text: vis.into_owned(),
                     segments,
+                    placed: code.map_or_else(Default::default, |font| place::Placed::new(at, text, map, shown, font)),
                     #[cfg(feature = "mermaid")]
-                    is_mermaid,
+                    is_mermaid: shown == Shown::Mermaid,
                 });
             }
         });
         Rendered {
             blocks: out,
+            document: Default::default(),
             #[cfg(feature = "mermaid")]
             mermaid_gen,
         }

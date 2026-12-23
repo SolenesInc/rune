@@ -2,7 +2,7 @@
 //! paragraphs.
 
 use super::super::*;
-use super::{PadStyle, Renderer, hash_of};
+use super::{PadStyle, Renderer, hash_of, hyphens};
 
 /// Inline math's size against the text around it, on top of KaTeX's own 1.21 em: 1.1 em, so
 /// its digits and letters stand as tall as the sans text's beside them.
@@ -800,7 +800,7 @@ impl Renderer<'_> {
         e = match effective {
             ParaJustify::TotalFit => e.justify_total_fit().no_wrap_ranges(atoms(&resolved)),
             ParaJustify::Greedy => e.justify().wrap_greedy().no_wrap_ranges(atoms(&resolved)),
-            ParaJustify::Ragged => e.wrap_greedy(),
+            ParaJustify::Ragged => hyphens::whole_names(e.wrap_greedy(), inl),
         };
         if self.wrap_anywhere {
             e = e.wrap_anywhere();
