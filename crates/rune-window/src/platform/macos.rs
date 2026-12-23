@@ -584,6 +584,21 @@ pub fn set_reopen_handler(handler: Option<Box<dyn Fn(bool) -> bool>>) -> bool {
     }
 }
 
+/// While `ignored`, `applicationWillTerminate:` ends nothing: another framework's event loop
+/// running nested in this one, such as Chromium's, posts it as that loop quits, before the loop
+/// has returned. Returns what it was. Per thread: the main thread's is the one AppKit reads.
+#[cfg(all(target_os = "macos", feature = "macos"))]
+pub fn set_will_terminate_ignored(ignored: bool) -> bool {
+    crate::macos::fork_nested_loop::set_will_terminate_ignored(ignored)
+}
+
+/// Ends the event loop at once, as `applicationWillTerminate:` does: the handler gets
+/// `Event::LoopExiting`, with no further turn of the run loop. For an app whose nested framework
+/// shut down as it quits, so nothing that framework left on the run loop runs. Call it on the
+/// main thread, inside `run_app` but outside its handler.
+#[cfg(all(target_os = "macos", feature = "macos"))]
+pub fn exit_as_terminating() { crate::macos::fork_nested_loop::exit_as_terminating(); }
+
 /// Registers the termination reply handler invoked by
 /// `RuneApplicationDelegate::applicationShouldTerminate:`. Returns `false` if a foreign
 /// application delegate already owns termination handling.

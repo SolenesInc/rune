@@ -22,6 +22,8 @@
 use std::sync::{Arc, Mutex};
 
 #[doc(hidden)] pub mod cleanup;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)] pub mod fork_nested;
 #[cfg(target_os = "macos")]
 #[doc(hidden)] pub mod mac;
 /// macOS Apple Event four-character codes (`CoreServices/AE/AppleEvents.h` and `AERegistry.h`).
@@ -39,6 +41,8 @@ mod win32;
 #[doc(hidden)] pub mod win32_session;
 
 pub use cleanup::QuitCleanup;
+#[cfg(not(target_arch = "wasm32"))]
+pub use fork_nested::nested_loop;
 pub use cleanup::QuitCleanupStatus;
 pub use process::{fast_exit, fast_exit_hide_after_last, orderly_exit};
 #[cfg(not(target_arch = "wasm32"))]

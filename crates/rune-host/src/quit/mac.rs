@@ -82,7 +82,7 @@ const TERMINATE_LATER: usize = 2;
 
 /// Captures the quit reason synchronously from
 /// `NSAppleEventManager.sharedAppleEventManager().currentAppleEvent`.
-fn current_quit_reason() -> QuitReason {
+pub(super) fn current_quit_reason() -> QuitReason {
     // SAFETY: called on the main thread inside `applicationShouldTerminate:`;
     // `sharedAppleEventManager` and `currentAppleEvent` are standard Foundation selectors.
     autoreleasepool(|| unsafe {
