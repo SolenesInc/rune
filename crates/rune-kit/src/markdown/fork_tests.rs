@@ -888,3 +888,45 @@ fn fork_prose_lines_cap_lines_from_the_start_of_the_prose_measure() {
     assert_eq!([heading, paragraph], [(0.0, 500.0); 2], "a narrow column is filled");
     assert_eq!([item.1, quote.1, code], [500.0; 3]);
 }
+
+#[derive(Default)]
+struct Pilled { heard: Vec<String>, picture: Option<rune::Pixels> }
+
+fn pill_fill() -> rune::Color {
+    rune::oklch(0.5, 0.2, 140.0)
+}
+
+fn pilled_view(s: &Pilled, _: &mut Cx<Pilled>) -> El {
+    let picture = s.picture.clone();
+    col().w_full().child(
+        Markdown::new("Compare **[Picture 1](picture:p1) closely** with [this](https://example.com).")
+            .selectable(true)
+            .on_link(|s: &mut Pilled, url| s.heard.push(url.to_owned()))
+            .link_pill(move |url| url.starts_with("picture:").then(|| (rune::PillStyle::new().bg(pill_fill()), picture.clone())))
+            .build(&Kit::neutral(true))
+            .key("md"),
+    )
+}
+
+#[test]
+fn a_link_drawn_as_a_pill_has_a_chip_and_its_image_and_keeps_its_press_and_words() {
+    let state = Pilled { picture: Some(rune::Pixels::from_rgba(8, 8, vec![255; 8 * 8 * 4])), ..Pilled::default() };
+    let mut rt = Runtime::new(state, pilled_view, (480.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let fill = pill_fill().premul_srgb(1.0);
+    let chips: Vec<[f32; 4]> = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_RECT && i.fill == fill).map(|i| i.rect).collect();
+    assert_eq!(chips.len(), 1, "the picture's link has a chip and the web link none");
+    let chip = chips[0];
+    let image = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("the thumbnail draws").rect;
+    assert!(image[0] >= chip[0] && image[0] + image[2] < chip[0] + chip[2] / 2.0, "the image leads the label inside the chip: {image:?} in {chip:?}");
+    let middle = (chip[0] + chip[2] / 2.0, chip[1] + chip[3] / 2.0);
+    rt.pointer_move(middle.0, middle.1);
+    rt.pointer_down(middle.0, middle.1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(middle.0, middle.1);
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.heard, ["picture:p1"]);
+    rt.update(|_, tx| tx.select_all_text("md"));
+    rt.frame(1.0);
+    assert_eq!(rt.selected_text().as_deref(), Some("Compare Picture 1 closely with this."));
+}
