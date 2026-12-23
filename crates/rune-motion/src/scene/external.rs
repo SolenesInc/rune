@@ -442,7 +442,11 @@ impl Scene {
                 self.parked_resting_count -= 1;
                 self.link_resting_child(r as u32, parent_handle);
                 self.resting.slots_reordered = true;
-                if self.resting.is_presented(&self.resting.nodes[r])
+                if matches!(decode_slot(parent_handle), Some(SlotRef::Resting(pr))
+                    if !self.resting.is_presented(&self.resting.nodes[pr]))
+                {
+                    self.unpresent_resting_subtree(r as u32);
+                } else if self.resting.is_presented(&self.resting.nodes[r])
                     && !self.resting.nodes[r].has_pending_frame()
                 {
                     let frame = self.resting.nodes[r].frame;
@@ -451,6 +455,32 @@ impl Scene {
                 true
             }
         }
+    }
+
+    /// Lands the queued frames of `root` and what is below it, and makes them as new as a parent
+    /// that no pass has presented yet: a pass skips such a parent with its whole subtree.
+    fn unpresent_resting_subtree(&mut self, root: u32) {
+        let mut stack = vec![root];
+        while let Some(r) = stack.pop() {
+            let queued = self.resting.nodes[r as usize].has_pending_frame()
+                .then(|| self.resting.pending_frames.remove(&r)).flatten();
+            let epoch = self.resting.current_epoch;
+            let rn = &mut self.resting.nodes[r as usize];
+            if let Some(frame) = queued {
+                rn.frame = frame;
+                rn.set_edge_frame(!rect_edges_roundtrip_exact(frame));
+            }
+            rn.set_pending_frame(false);
+            rn.set_ancestor_presented(true);
+            rn.unpresented_epoch = epoch;
+            let mut child = rn.first_child;
+            while child != NONE {
+                stack.push(child);
+                child = self.resting.nodes[child as usize].next_sibling;
+            }
+        }
+        self.resting.has_unpresented = true;
+        self.bump_frame_land_gen();
     }
 
     #[inline]
