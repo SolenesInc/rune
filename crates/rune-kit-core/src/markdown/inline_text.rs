@@ -585,9 +585,11 @@ impl Renderer<'_> {
     /// Whether settled blocks, list items, table rows, and streaming chunks may stay memoised
     /// under the active [`Markdown::on_inline_text`] configuration.
     pub(in crate::markdown) fn can_memo_inline_text(&self) -> bool {
-        self.inline_text
-            .as_ref()
-            .is_none_or(|w| w.memo_key(self.inline_text_key).is_some())
+        !self.presses_highlights()
+            && self
+                .inline_text
+                .as_ref()
+                .is_none_or(|w| w.memo_key(self.inline_text_key).is_some())
     }
 
     /// Hashes [`Markdown::on_inline_text`] identity and explicit key into a memo digest.

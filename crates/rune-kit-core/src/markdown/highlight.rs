@@ -1,6 +1,9 @@
 //! Highlighted source ranges: match and current-match paint.
 
+use super::render::Renderer;
 use super::*;
+
+pub(super) mod press;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::markdown) struct HighlightCustom {
@@ -11,12 +14,14 @@ pub(in crate::markdown) struct HighlightCustom {
     pub(in crate::markdown) radius: Option<f32>,
     pub(in crate::markdown) vpad: Option<f32>,
     pub(in crate::markdown) key: Option<String>,
+    /// See [`Highlight::strike`].
+    pub(in crate::markdown) strike: bool,
 }
 
 impl HighlightCustom {
     #[inline]
     fn is_empty(&self) -> bool {
-        let Self { bg, fg, ring, pad, radius, vpad, key } = self;
+        let Self { bg, fg, ring, pad, radius, vpad, key, strike } = self;
         bg.is_none()
             && fg.is_none()
             && ring.is_none()
@@ -24,6 +29,7 @@ impl HighlightCustom {
             && radius.is_none()
             && vpad.is_none()
             && key.is_none()
+            && !strike
     }
 }
 
@@ -138,9 +144,10 @@ impl std::hash::Hash for Highlight {
                 None::<u32>,
                 None::<u32>,
                 None::<&str>,
+                false,
             )
                 .hash(state),
-            Some(HighlightCustom { bg, fg, ring, pad, radius, vpad, key }) => (
+            Some(HighlightCustom { bg, fg, ring, pad, radius, vpad, key, strike }) => (
                 *bg,
                 *fg,
                 ring.map(|(c, w)| (c, if w == 0.0 { 0 } else { w.to_bits() })),
@@ -148,6 +155,7 @@ impl std::hash::Hash for Highlight {
                 bits(*radius),
                 bits(*vpad),
                 key.as_deref(),
+                *strike,
             )
                 .hash(state),
         }
