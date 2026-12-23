@@ -3205,3 +3205,7 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
+
+[[patch.unused]]
+name = "luau0-src"
+version = "0.23.0+luau745"

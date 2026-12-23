@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs one step of the fork tests workflow on the machine it runs on, so what the workflow runs is
+# written once, here:
+#   scripts/ci.sh suite                  upstream's tests of the crates the fork changes, through
+#                                        scripts/test.sh, which skips the tests FORK.md lists as
+#                                        upstream's failing tests
+#   scripts/ci.sh suite --upstream-red   only those listed tests (scripts/test.sh --upstream-red)
+#   scripts/ci.sh fork                   the fork's tests (scripts/fork-tests.sh), with the fork's
+#                                        GUI suites run on macOS
+# The workflow runs the two steps under these names, and attn's scripts/rune-bump runs the same two
+# in a macOS VM when GitHub gives the macOS job no runner. rune's own unit tests are left out:
+# building them peaks at 25.8 GB, and GitHub's Linux runner has 16.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() { echo "usage: scripts/ci.sh suite [--upstream-red] | fork" >&2; exit 2; }
+
+suite() {
+  local status=0
+  scripts/test.sh "$@" -p rune -p rune-kit -p rune-mermaid --test '*' \
+    --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1 || status=1
+  scripts/test.sh "$@" -p rune-el -p rune-host -p rune-kit-core -p rune-markdown -p rune-mermaid -p rune-runtime \
+    -p rune-text -p rune-text-raster -p rune-window --lib --features rune-kit-core/markdown,rune-kit-core/mermaid --no-fail-fast -- --test-threads=1 || status=1
+  return $status
+}
+
+case "$*" in
+  suite | "suite --upstream-red")
+    shift
+    suite "$@" ;;
+  fork)
+    [ "$(uname -s)" != Darwin ] || export RUNE_GUI_TESTS=1
+    exec scripts/fork-tests.sh --test-threads=1 ;;
+  *) usage ;;
+esac
