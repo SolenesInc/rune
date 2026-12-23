@@ -1,5 +1,5 @@
 //! A child that asked for no motion under a parent's `child_exit`.
-use rune::{Cx, El, Env, Runtime, Transition, col, el};
+use rune::{Cx, El, Env, Runtime, Transition, el};
 
 #[test]
 fn fork_a_child_that_asked_for_no_motion_leaves_at_once_under_its_parents_child_exit() {

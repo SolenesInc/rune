@@ -26,7 +26,7 @@ impl RuntimeCore {
                 let lines: Vec<[f32; 4]> = boxes.iter().filter(|(j, _)| *j == k).filter_map(|(_, r)| {
                     let [x0, y0, x1, y1] = [r[0].max(clip[0]), r[1].max(clip[1]), r[2].min(clip[2]), r[3].min(clip[3])];
                     let reached = || self.top_target((x0 + x1) * 0.5, (y0 + y1) * 0.5) == Some(i);
-                    (x1 > x0 && y1 > y0 && reached()).then(|| [x0, y0, x1 - x0, y1 - y0])
+                    (x1 > x0 && y1 > y0 && reached()).then_some([x0, y0, x1 - x0, y1 - y0])
                 }).collect();
                 if lines.is_empty() { continue; }
                 let clip = [clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]];
