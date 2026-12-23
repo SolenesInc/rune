@@ -244,7 +244,11 @@ impl TreeState {
         mask_tail_alive_bits(&mut self.alive, saved_len);
         if !self.parked_bits.is_empty() {
             self.parked_bits.truncate(saved_len.div_ceil(64));
-            mask_tail_alive_bits(&mut self.parked_bits, saved_len);
+            // Shorter than `alive` when slots were added after the last parking: its last word is
+            // then no tail, and masking it would drop parked slots.
+            if self.parked_bits.len() == self.alive.len() {
+                mask_tail_alive_bits(&mut self.parked_bits, saved_len);
+            }
         }
         // Recompute `parked_count` from `parked_bits` (rather than restoring a saved scalar)
         // because out-of-band evictions such as `evict_memo_prefix` inside `on_focus_change`
