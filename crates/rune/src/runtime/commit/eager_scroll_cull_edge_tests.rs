@@ -470,6 +470,14 @@ fn incremental_cull_cache_reuses_row_spans_across_mutation_focus_swap_and_scroll
         "Tx::focus must land on offscreen focusable memo-row-300, got {c_focus:?}"
     );
     assert_eq!(c_focus, r_focus);
+    // Fork: the focus scrolled row 300 into view, so the list goes back to its top.
+    for rt in [&mut culled, &mut reference] {
+        rt.update(|_, tx| {
+            tx.instant();
+            tx.scroll_to_y("vp", 0.0);
+        });
+        rt.frame(DT);
+    }
 
     // 3. Move static pin from row 300 to row 310 via memoized row rebuild.
     culled.update(|s, _| s.focusable_row = 310);

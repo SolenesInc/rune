@@ -16,8 +16,10 @@ impl RuntimeCore {
 
     /// Shows the focused node at `path`: scrolled into its own viewport as any reveal, then the
     /// control that draws its ring, with the ring's reach, into each viewport from there out. One
-    /// taller than a viewport and partly in view there leaves that viewport alone.
+    /// taller than a viewport and partly in view there leaves that viewport alone, and a finger
+    /// that is scrolling keeps every viewport where it holds it.
     pub(super) fn reveal_focused(&mut self, app: &mut dyn AppDriver, path: &str, snaps: bool) {
+        if self.pointer.touch_scroll().is_some() { return; }
         let Some(i) = self.tree.find_path(path, |_| true) else { return };
         if self.tree.node(i).input.as_ref().is_some_and(|input| input.reveal_caret_on_focus) { return; }
         let own_viewport = self.reveal_viewport(i);
