@@ -510,7 +510,7 @@ impl RuntimeCore {
             .map(|(i, [_, y0, _, y1], is_whole_node)| (i, y0, (y1 - y0).max(0.0), is_whole_node));
         let mut estimated = false;
         let geometry = target_node.and_then(|(i, target_top, target_h, is_whole_node)| {
-            let s = self.viewport_of(i).filter(|&s| in_scope(&self.tree.node(s).path, scope))?;
+            let s = self.reveal_viewport(i).filter(|&s| in_scope(&self.tree.node(s).path, scope))?;
             let parent = self.tree.node(s);
             let parent_top = self.node_target(s)[1];
             let (laid_top, laid_h) = (target_top - parent_top, target_h);

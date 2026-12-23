@@ -274,6 +274,7 @@ impl RuntimeCore {
     /// a modal that opened, and focus that left the top modal.
     #[doc(hidden)] pub fn sync_modals(&mut self, app: &mut dyn AppDriver) -> bool {
         let returned = self.kbd.take_focus_returned();
+        let blurred = std::mem::take(&mut self.kbd.focus_blurred);
         let mut cb_dirty = false;
         // When one or more top modals unmount and a new modal mounts in the same commit,
         // `modal_scope` already belongs to the replacement modal, so running `Return` against
@@ -333,7 +334,7 @@ impl RuntimeCore {
         // Exiting visuals are already inert, so a closing modal counts as gone.
         while let Some(kept) = self.kbd.modal_top().filter(|p| self.node(p).is_none()).map(|top| {
             let inside = |f: &str| f.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-            self.kbd.focus.path().is_some_and(|f| !inside(f) && self.node_index(f).is_some_and(|i| self.can_focus(i)))
+            blurred || self.kbd.focus.path().is_some_and(|f| !inside(f) && self.node_index(f).is_some_and(|i| self.can_focus(i)))
         }) {
             cb_dirty |= self.modal_step(app, ModalEvent::TopRemoved { kept });
         }
@@ -485,13 +486,15 @@ impl RuntimeCore {
         cb_dirty
     }
 
-    /// What modal `modal_path` focuses: its `El::autofocus` control, else under `Cx::web_focus`
+    /// What modal `modal_path` focuses: itself when it is marked `El::autofocus`, else its
+    /// `El::autofocus` control, else under `Cx::web_focus`
     /// its first text field and otherwise its first Tab stop inside the modal, else the modal
     /// itself, as a web dialog focuses its content (Kobalte's `onOpenAutoFocus` in OpenCode's
     /// `Dialog`).
     fn modal_initial_focus(&self, modal_path: &str) -> Option<String> {
         use std::ops::ControlFlow;
         let i = self.node_index(modal_path).or_else(|| self.active_modal())?;
+        if self.tree.node(i).focus.autofocus { return Some(self.tree.node(i).path.to_string()); }
         let autofocus = self.for_each_modal_own_present(i, |j| {
             if j != i && self.tree.node(j).focus.autofocus && self.can_focus(j) {
                 ControlFlow::Break(j)

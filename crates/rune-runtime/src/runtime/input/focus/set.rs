@@ -480,6 +480,8 @@ impl RuntimeCore {
         let mut changed = false;
         if moved {
             let (phys_changed, phys_shared) = self.physical_focus_lost_shared(app);
+            // The window's own `FocusLost` went to the element left just now, not to the next one.
+            self.kbd.focus_lost_sent = false;
             changed = phys_changed;
             if phys_shared {
                 app.notify_state_changed();

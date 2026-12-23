@@ -838,6 +838,10 @@ name = "zoom_sweep"
 required-features = ["full-runtime"]
 
 [[test]]
+name = "fork"
+required-features = ["devtools", "desktop-shell", "text-selection", "virtual-list"]
+
+[[test]]
 name = "integration"
 required-features = ["devtools", "desktop-shell", "text-selection", "virtual-list"]
 

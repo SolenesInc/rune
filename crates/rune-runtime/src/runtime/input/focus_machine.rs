@@ -599,6 +599,10 @@ impl ArmedSpace {
     /// This commit's focus is a `Tx::return_focus` hand-back, which a modal opening in it
     /// doesn't take as where focus was.
     focus_returned: bool,
+    /// This commit's `Tx::blur` left nothing focused, which a modal closing in it keeps (fork).
+    #[doc(hidden)] pub focus_blurred: bool,
+    /// The element focus moved to, which the frame then shows (`scroll/fork_focus_reveal.rs`).
+    #[doc(hidden)] pub focus_reveal: Option<String>,
     /// Whether `App::preserve_host_focus` / `WebIsland::preserve_host_focus` is active for this
     /// surface (resolved false in `web_document` mode and on native targets by default).
     #[doc(hidden)] pub preserve_host_focus: bool,
@@ -655,6 +659,8 @@ impl KeyboardState {
             pending_virtual_focus: None,
             pending_focus_step: None,
             focus_returned: false,
+            focus_blurred: false,
+            focus_reveal: None,
             preserve_host_focus: false,
             last_tab_exit: None,
             last_key_consumed: false,
