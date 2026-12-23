@@ -111,6 +111,12 @@ fn prepare_code_spans<'a>(
     (std::borrow::Cow::Owned(shown), spans, highlights, uncopied)
 }
 
+/// The drawn bytes of the spaces that pad `code`'s tabs in `style`.
+pub(in crate::markdown) fn tab_pads(code: &str, style: TextStyle) -> Vec<std::ops::Range<usize>> {
+    let (.., pads) = prepare_code_spans(code, rune::text::CertifiedSpans::new(), Vec::new(), style);
+    pads.into_iter().map(|(a, b)| a..b).collect()
+}
+
 /// Code as rich text with `spans` and `highlights` (byte ranges of `code`). Text layout widens
 /// tabs in a monospace `style` to four-column stops itself; in any other family it draws a tab
 /// as one space, so each tab is padded with uncopied spaces to the next stop: lines line up and a

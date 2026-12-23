@@ -6,6 +6,7 @@ use super::*;
 mod blocks;
 mod chunks;
 mod code;
+mod hyphens;
 mod inline;
 mod source_copy;
 
@@ -13,12 +14,14 @@ pub(crate) use blocks::WINDOW_BLOCKS_MIN;
 pub(in crate::markdown) use blocks::math as window_math;
 #[cfg(test)]
 pub(in crate::markdown) use blocks::{estimate_top_block_height, style_estimates_digest};
+pub(in crate::markdown) use blocks::{Place, SPAN_KEY};
 pub(super) use chunks::{ChunkIndex, GROUP_BLOCKS, LEAF_SIZE};
 #[cfg(test)]
 pub(super) use chunks::{memo_lookups, reset_memo_lookups};
-pub(super) use code::{VerifiedCodeStream, VerifiedStream, code_overflows};
+pub(super) use code::{VerifiedCodeStream, VerifiedStream, code_overflows, tab_pads};
 #[cfg(test)]
 pub(super) use code::{diff_line_builds, reset_diff_line_builds};
+pub use hyphens::code_hyphens;
 pub(super) use inline::{clear_streamed_greedy_doc, doc_tail_para_closed, greedy_doc_id, has_streamed_greedy_doc};
 #[cfg(test)]
 pub(super) use inline::{ParaJustify, atoms as atoms_of, capture_para_justifies, tail_para_closed};
@@ -170,6 +173,8 @@ pub(super) struct Flow {
     pub(super) quoted: bool,
     /// How much narrower than the text column they are: list indents and quote rules.
     pub(super) inset: f32,
+    /// Where the prose measure ends, from the column's start, in a block that keeps one.
+    pub(super) measure_end: Option<f32>,
     /// The columns a nested list's copied markers are indented by (`"  - "` under `"- "`).
     pub(super) cols: usize,
     /// The marker a copy puts before the paragraph that opens a list item, its indent, and the

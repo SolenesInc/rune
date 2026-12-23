@@ -31,6 +31,8 @@ pub use rune_mermaid::{
     try_render_streaming_fence, try_render_svg, try_render_svg_bare, try_render_with_hover,
     web_ready_generation,
 };
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use rune_mermaid::skipped;
 
 /// Prepare the drawn label runs for a viewer that searches and highlights a diagram.
 pub fn prepare(src: &str, style: &MarkdownStyle, max_width: f32) -> Option<DrawingModel> {

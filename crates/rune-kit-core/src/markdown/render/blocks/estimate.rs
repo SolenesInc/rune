@@ -70,11 +70,11 @@ pub(super) fn top_level_margin_top(
 pub(super) fn top_level_avail_width(b: &Block, style: &MarkdownStyle) -> f32 {
     let base = style
         .text_width
-        .or(style.prose_width)
+        .or(style.prose_cap())
         .filter(|w| w.is_finite() && *w > 0.0)
         .unwrap_or(DEFAULT_ESTIMATE_WIDTH);
     let cap_prose = is_prose_block(b) || (style.prose_center && !matches!(b, Block::Table(_)));
-    let w = match style.prose_width.filter(|pw| cap_prose && pw.is_finite() && *pw > 0.0) {
+    let w = match style.prose_cap().filter(|pw| cap_prose && pw.is_finite() && *pw > 0.0) {
         Some(pw) => base.min(pw),
         None => base,
     };
@@ -454,7 +454,7 @@ pub(in crate::markdown) fn style_estimates_digest(cfg: &Markdown, style: &Markdo
         cfg.missing_image,
         cfg.images.is_some(),
         style.text_width.map(f32_bits),
-        style.prose_width.map(f32_bits),
+        style.prose_cap().map(f32_bits),
         style.prose_center,
     )
         .hash(&mut h);

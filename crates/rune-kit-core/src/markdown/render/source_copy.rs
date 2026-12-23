@@ -278,6 +278,10 @@ pub(in crate::markdown) fn source_copy(
         } else {
             names.get(first)?.as_str()
         };
+        // Under a prose measure a list or quote sits in a row that has the block's key.
+        let spanning = format!("{base_prefix}/{}", super::SPAN_KEY);
+        let in_row = sel.texts().iter().filter(|t| t.is_selected()).all(|t| under_prefix(t.path(), &spanning).is_some());
+        let base_prefix = if in_row { spanning.as_str() } else { base_prefix };
         // Fast path: only parse block source when selected texts sit under a list item (`i<n>`).
         let in_list = sel.texts().iter().filter(|t| t.is_selected()).any(|t| {
             under_prefix(t.path(), base_prefix)

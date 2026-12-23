@@ -1,6 +1,6 @@
 //! Explicit stack for rendering nested blocks, block quotes and lists.
 
-use super::{cap_prose_width, is_prose_block, list_container, list_item_gap, list_real_count};
+use super::{Place, list_container, list_item_gap, list_real_count};
 use crate::markdown::render::chunks::{BlockCursor, LEAF_SIZE, note_memo_lookup};
 use crate::markdown::render::{Flow, Lead, Renderer, collapsed, fmt_prefixed_usize};
 use crate::markdown::{Block, BlockMap, MarkdownStyle, QuoteFrame, TaskState, bidi, memo, plain};
@@ -66,8 +66,7 @@ impl BlockKey {
 fn finish_block_el(
     child_el: El,
     dir: Option<rune::Direction>,
-    prose_width: Option<f32>,
-    prose_center: bool,
+    place: Place,
     key: &str,
     top: f32,
 ) -> El {
@@ -77,7 +76,7 @@ fn finish_block_el(
         child_el
     };
     let drawn = bidi::directed(drawn, dir);
-    cap_prose_width(drawn, prose_width, prose_center).key(key).mt(top)
+    place.put(drawn, dir).key(key).mt(top)
 }
 
 pub(super) enum RenderFrame<'a> {
@@ -98,7 +97,7 @@ pub(super) enum RenderFrame<'a> {
         after_heading: bool,
         last_dir: Option<rune::Direction>,
         col: El,
-        pending: Option<(BlockKey, f32, bool, bool, Option<rune::Direction>)>,
+        pending: Option<(BlockKey, f32, bool, Place, Option<rune::Direction>)>,
     },
     Quote {
         quote_block: &'a Block,
@@ -345,15 +344,14 @@ impl Renderer<'_> {
             match top_frame {
                 RenderFrame::Blocks { blocks, pre, maps, names, base_idx, top_level, trailing_end, trailing_row: _, in_item, open_tail, allow_memo, idx, prev_mb, after_heading, last_dir, col: cur_col, pending } => {
                     if let Some(child_el) = ret.take() {
-                        let (key_slot, top, prose, cap_prose, own) = pending.take().unwrap();
+                        let (key_slot, top, prose, place, own) = pending.take().unwrap();
                         let dir = prose.then(|| own.or(*last_dir)).flatten();
                         if own.is_some() { *last_dir = own; }
                         let mut key_buf = [0u8; 24];
                         let drawn = finish_block_el(
                             child_el,
                             dir,
-                            self.s.prose_width.filter(|_| cap_prose),
-                            self.s.prose_center,
+                            place,
                             key_slot.as_str(&mut key_buf),
                             top,
                         );
@@ -410,10 +408,7 @@ impl Renderer<'_> {
                         let pb = pre_slice.and_then(|ps| ps.get(i)).map(Rc::as_ref);
                         let own = pb.map_or_else(|| dirs.of(b), |p| p.dir);
                         let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule);
-                        // With centred prose, every top-level block but a table is capped and
-                        // centred; a table sizes and centres itself (see `style::prose_center`).
-                        let cap_prose = *top_level
-                            && (is_prose_block(b) || (self.s.prose_center && !matches!(b, Block::Table(_))));
+                        let place = self.enter_block(b, *top_level);
                         let dir = prose.then(|| own.or(*last_dir)).flatten();
                         let child_open_tail = *open_tail && i + 1 == blocks_slice.len();
                         let is_deep_tail = matches!((b, map), (Block::Para(_), BlockMap::DeepTail { .. }));
@@ -430,7 +425,7 @@ impl Renderer<'_> {
                             let (src_at, src_n) = (self.next_source.get(), pb.map_or_else(|| memo::source_count(b), |p| p.src_n() as usize));
                             let (diff_at, diff_n) = (self.next_diff.get(), pb.map_or_else(|| memo::diff_count(b), |p| p.diff_n() as usize));
                             let (task_at, task_n) = (self.next_task.get(), pb.map_or_else(|| memo::task_count(b), |p| p.task_n() as usize));
-                            if let Some(digest) = self.settled_block_digest(b, pb, map, key, top, dir, cap_prose, (src_at, src_n), (task_at, task_n)) {
+                            if let Some(digest) = self.settled_block_digest(b, pb, map, key, top, dir, place, (src_at, src_n), (task_at, task_n)) {
                                 note_memo_lookup();
                                 let cached_el = rune::memo::cached(digest, || {
                                     memo::note_block_build();
@@ -446,8 +441,7 @@ impl Renderer<'_> {
                                     finish_block_el(
                                         child_el,
                                         dir,
-                                        self.s.prose_width.filter(|_| cap_prose),
-                                        self.s.prose_center,
+                                        place,
                                         key,
                                         top,
                                     )
@@ -463,7 +457,7 @@ impl Renderer<'_> {
                         let am = *allow_memo;
                         match b {
                             Block::Quote(inner) => {
-                                *pending = Some((key_slot, top, prose, cap_prose, own));
+                                *pending = Some((key_slot, top, prose, place, own));
                                 let inner_maps = match map { BlockMap::Quote(m) => m.as_slice(), _ => &[][..] };
                                 let saved = self.flow.get();
                                 let first_task = self.next_task.get();
@@ -474,7 +468,7 @@ impl Renderer<'_> {
                                 break;
                             }
                             Block::List { start, items } => {
-                                *pending = Some((key_slot, top, prose, cap_prose, own));
+                                *pending = Some((key_slot, top, prose, place, own));
                                 let item_maps = match map { BlockMap::List(m) => m.as_slice(), _ => &[][..] };
                                 let saved = self.flow.get();
                                 stack.push(RenderFrame::list(self.s, own, *start, items, pb.map(memo::PreBlock::items), item_maps, saved, child_open_tail, am));
@@ -494,8 +488,7 @@ impl Renderer<'_> {
                                 let drawn = finish_block_el(
                                     child_el,
                                     dir,
-                                    self.s.prose_width.filter(|_| cap_prose),
-                                    self.s.prose_center,
+                                    place,
                                     key,
                                     top,
                                 );

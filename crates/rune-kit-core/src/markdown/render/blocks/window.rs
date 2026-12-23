@@ -21,7 +21,7 @@ use super::estimate::{
     estimate_top_block_height, estimates_version_digest, style_estimates_digest, top_level_margin_top,
 };
 use super::stack::RenderFrame;
-use super::{cap_prose_width, is_prose_block};
+use super::Place;
 use crate::budget::Budget;
 use crate::markdown::render::{ChunkIndex, Renderer, VerifiedStream, hash_of, rendered_keys};
 use crate::markdown::table::WINDOW_TABLE_MIN_ROWS;
@@ -514,11 +514,11 @@ fn sync_mirrored_blocks(
 }
 
 fn finish_windowed_block_el(
-    child_el: El, dir: Option<rune::Direction>, prose_width: Option<f32>, prose_center: bool, top: f32,
+    child_el: El, dir: Option<rune::Direction>, place: Place, top: f32,
 ) -> El {
     let drawn = if child_el.key_ref().is_some() { col().w_full().child(child_el) } else { child_el };
     let drawn = bidi::directed(drawn, dir);
-    let inner = cap_prose_width(drawn, prose_width, prose_center);
+    let inner = place.put(drawn, dir);
     // Apply collapsed inter-block margin as outer `.pt(top)` padding rather than `.mt(top)` so
     // `Node::local.h` includes the spacing and virtual row measurement stays drift-free.
     if top > 0.0 { col().w_full().pt(top).child(inner) } else { inner }
@@ -604,17 +604,16 @@ impl WindowedBlocks {
         self.math.run(|| memo::with_renderer(&r, || {
             let (b, map, pb) = (&blk.block, &blk.map, blk.pre.as_deref());
             let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule);
-            let cap_prose = is_prose_block(b) || (r.s.prose_center && !matches!(b, Block::Table(_)));
+            let place = r.enter_block(b, true);
             let dir = prose.then(|| blk.inherited_dir.or(r.tentative)).flatten();
             let is_last = i + 1 == self.blocks.len;
             let child_open_tail = is_last && (r.streaming || r.reveal_lines.is_some() || r.settled_greedy_tail);
             let is_deep_tail = matches!((b, map), (Block::Para(_), BlockMap::DeepTail { .. }));
             let can_memo_here = !child_open_tail && !(r.streaming && is_deep_tail);
-            let prose_width = r.s.prose_width.filter(|_| cap_prose);
 
             if can_memo_here
                 && let Some(digest) = r.settled_block_digest(
-                    b, pb, map, &blk.key, top, dir, cap_prose,
+                    b, pb, map, &blk.key, top, dir, place,
                     (blk.src_at, blk.src_n), (blk.task_at, blk.task_n),
                 )
             {
@@ -627,7 +626,7 @@ impl WindowedBlocks {
                     r.block_tables.set(0);
                     let mut sub_qpc = plain::QuotePlainCache::default();
                     let child_el = r.unmemoised_block(b, pb, map, &dirs, &mut sub_qpc, true);
-                    finish_windowed_block_el(child_el, dir, prose_width, r.s.prose_center, top)
+                    finish_windowed_block_el(child_el, dir, place, top)
                 });
             }
 
@@ -663,7 +662,7 @@ impl WindowedBlocks {
                     el
                 }
             };
-            finish_windowed_block_el(child_el, dir, prose_width, r.s.prose_center, top)
+            finish_windowed_block_el(child_el, dir, place, top)
         }))
     }
 
@@ -674,11 +673,10 @@ impl WindowedBlocks {
         let r = self.renderer_for(blk, i);
         memo::with_renderer(&r, || {
             let (b, map, pb) = (&blk.block, &blk.map, blk.pre.as_deref());
-            let cap_prose = is_prose_block(b) || r.s.prose_center;
+            let place = r.enter_block(b, true);
             let dir = blk.inherited_dir.or(r.tentative);
-            let prose_width = r.s.prose_width.filter(|_| cap_prose);
             let child_el = r.leaf_block(b, pb, map, true, false, &blk.key).trailing_on_last_line(gap, trailing_child);
-            finish_windowed_block_el(child_el, dir, prose_width, r.s.prose_center, top)
+            finish_windowed_block_el(child_el, dir, place, top)
         })
     }
 

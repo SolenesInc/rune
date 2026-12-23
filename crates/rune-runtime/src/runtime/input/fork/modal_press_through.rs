@@ -39,7 +39,7 @@ impl RuntimeCore {
 
     /// What a primary press on `target`, outside modal `i`, does with the modal and the press:
     /// whether it asks the modal to close, and whether the press goes on.
-    pub(super) fn outside_press(&self, i: usize, target: Option<usize>) -> OutsidePress {
+    pub(in crate::runtime::input) fn outside_press(&self, i: usize, target: Option<usize>) -> OutsidePress {
         match target.filter(|_| self.presses_through(i)) {
             Some(t) => OutsidePress { dismiss: !self.on_modal_invoker(i, t), through: true },
             None => OutsidePress { dismiss: true, through: false },
@@ -57,9 +57,9 @@ impl RuntimeCore {
 }
 
 /// `RuntimeCore::outside_press`.
-pub(super) struct OutsidePress {
+pub(in crate::runtime::input) struct OutsidePress {
     /// The press asks the modal to close.
-    pub(super) dismiss: bool,
+    pub(in crate::runtime::input) dismiss: bool,
     /// The press goes on to the element under it.
-    pub(super) through: bool,
+    pub(in crate::runtime::input) through: bool,
 }

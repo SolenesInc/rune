@@ -20,8 +20,8 @@ fn hash_span(sp: &Span, h: &mut impl Hasher) {
 }
 
 fn hash_flow(f: Flow, h: &mut impl Hasher) {
-    let Flow { lists, ink, inset, cols, lead, quoted } = f;
-    (lists, ink, inset.to_bits(), cols, quoted).hash(h);
+    let Flow { lists, ink, inset, measure_end, cols, lead, quoted } = f;
+    (lists, ink, inset.to_bits(), measure_end.map(f32::to_bits), cols, quoted).hash(h);
     match lead {
         None => 0u8.hash(h),
         Some((cols, lead, before)) => {
@@ -305,10 +305,10 @@ impl Renderer<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::markdown) fn settled_block_digest(
         &self, b: &Block, pre: Option<&PreBlock>, map: &BlockMap, key: &str, top: f32,
-        dir: Option<rune::Direction>, cap_prose: bool, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
+        dir: Option<rune::Direction>, place: super::super::render::Place, (src_at, src_n): (usize, usize), (task_at, task_n): (usize, usize),
     ) -> Option<(u64, u64)> {
         self.settled_common_digest(
-            |h| (1u8, self.base_hash(), key, top.to_bits(), dir, cap_prose).hash(h),
+            |h| (1u8, self.base_hash(), key, top.to_bits(), dir, place.bits()).hash(h),
             |h| match pre.filter(|p| self.can_use_pre(p.flags, p.links())) {
                 Some(p) => self.hash_pre_content(p.digest, p.flags, p.has_table(), p.links(), h),
                 None => self.hash_block_direct(b, Some(map), h),

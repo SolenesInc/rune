@@ -4,6 +4,7 @@
 mod copy;
 mod estimate;
 mod list_chunks;
+mod measure;
 mod stack;
 mod window;
 
@@ -13,6 +14,7 @@ use super::{Renderer, collapsed_bottom, collapsed_top, rendered_keys};
 use stack::RenderFrame;
 #[cfg(test)]
 pub(in crate::markdown) use estimate::{estimate_top_block_height, style_estimates_digest};
+pub(in crate::markdown) use measure::{Place, SPAN_KEY};
 pub(crate) use window::WINDOW_BLOCKS_MIN;
 pub(in crate::markdown) use window::math;
 
@@ -101,8 +103,8 @@ impl Renderer<'_> {
     pub(super) fn append_unattached_trailing(&self, done: El, done_blocks: &[Block]) -> El {
         let Some((_, trailing_child)) = self.trailing_last_line.borrow_mut().take() else { return done };
         let mt = if done_blocks.is_empty() { 0.0 } else { 4.0 };
-        let cap = done_blocks.last().is_some_and(|b| is_prose_block(b) || (self.s.prose_center && !matches!(b, Block::Table(_))));
-        done.child(cap_prose_width(row().w_full().justify_end().child(trailing_child), self.s.prose_width.filter(|_| cap), self.s.prose_center).mt(mt))
+        let place = self.trailing_place(done_blocks.last());
+        done.child(place.put(row().w_full().justify_end().child(trailing_child), None).mt(mt))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -216,6 +218,7 @@ impl Renderer<'_> {
             (Some(w), Some(pw)) => Some(w.min(pw)),
             (w, pw) => w.or(pw),
         };
+        let eff_w = self.measured_width(b, eff_w);
         if let (Block::Para(inl), BlockMap::DeepTail { lines, map: tail_map }) = (b, map) {
             return self.deep_tail(inl, *lines as usize, tail_map);
         }
@@ -432,14 +435,6 @@ fn list_container(start: Option<u64>) -> El {
 
 pub(super) fn is_prose_block(b: &Block) -> bool {
     matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_))
-}
-
-pub(super) fn cap_prose_width(el: El, width: Option<f32>, center: bool) -> El {
-    match width {
-        Some(w) if center => el.max_w(w).self_center(),
-        Some(w) => el.max_w(w),
-        None => el,
-    }
 }
 
 pub(super) fn list_item_gap(s: &MarkdownStyle, items: &[Vec<Block>], k: usize) -> f32 {
