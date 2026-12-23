@@ -8,9 +8,8 @@ A change belongs here only when an app cannot do the job through Rune's public A
 window handle. Remove it, with its tests, once upstream makes it unneeded.
 
 The fork's tests are its ledger. Each change comes with the tests that fail without it, and every
-test the fork adds has `fork_` in its path: it sits in a file named `fork_*.rs`, or, inside one of
-upstream's test modules, its function is named `fork_*`. `scripts/fork-tests.sh` runs them all, and
-`scripts/fork-tests.sh --list` lists them.
+test the fork adds has `fork_` in its path and sits in a file named `fork_*.rs` under a crate's
+`tests/`. `scripts/fork-tests.sh` runs them all, and `scripts/fork-tests.sh --list` lists them.
 
 The code sits in files of its own, named `fork` or `fork_*` where the name would not say it, so a
 merge of upstream meets as few of the fork's lines as Rust allows.

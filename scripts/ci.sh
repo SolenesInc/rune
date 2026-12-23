@@ -15,12 +15,20 @@ cd "$(dirname "$0")/.."
 
 usage() { echo "usage: scripts/ci.sh suite [--upstream-red] | fork" >&2; exit 2; }
 
+# rune's test targets, less those that build its unit tests (their file includes ../src).
+rune_targets=()
+for name in $(grep -A1 '^\[\[test\]\]' crates/rune/Cargo.toml | sed -n 's/^name = "\(.*\)"$/\1/p'); do
+  grep -qs '\.\./src' "crates/rune/tests/$name.rs" || rune_targets+=(--test "$name")
+done
+
 suite() {
   local status=0
-  scripts/test.sh "$@" -p rune -p rune-kit -p rune-mermaid --test '*' \
-    --features rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1 || status=1
-  scripts/test.sh "$@" -p rune-el -p rune-host -p rune-kit-core -p rune-markdown -p rune-mermaid -p rune-runtime \
-    -p rune-text -p rune-text-raster -p rune-window --lib --features rune-kit-core/markdown,rune-kit-core/mermaid --no-fail-fast -- --test-threads=1 || status=1
+  scripts/test.sh "$@" -p rune "${rune_targets[@]}" --no-fail-fast -- --test-threads=1 || status=1
+  scripts/test.sh "$@" -p rune-kit -p rune-mermaid --test '*' \
+    --features rune-kit/code-editor,rune-kit/markdown,rune-kit/mermaid --no-fail-fast -- --test-threads=1 || status=1
+  scripts/test.sh "$@" -p rune-core -p rune-edit -p rune-el -p rune-host -p rune-kit-core -p rune-layout -p rune-markdown \
+    -p rune-mermaid -p rune-runtime -p rune-runtime-paint -p rune-text -p rune-text-raster -p rune-window --lib \
+    --features rune-host/test-hooks,rune-kit-core/markdown,rune-kit-core/mermaid --no-fail-fast -- --test-threads=1 || status=1
   return $status
 }
 
