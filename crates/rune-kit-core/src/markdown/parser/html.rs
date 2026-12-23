@@ -1,5 +1,6 @@
 //! `<details>` blocks with their `<summary>`, read from the raw HTML blocks a document may
-//! use. Any other tag, and the text of its block, stays out of the document.
+//! use, and the inline `<br>`, a table cell's only line break. Any other tag, and the text of an
+//! HTML block, stays out of the document.
 
 use super::super::*;
 use super::builder::{Builder, Container, MAX_ELEMENT_DEPTH};
@@ -26,6 +27,11 @@ fn tags(html: &str) -> impl Iterator<Item = (usize, String, bool, &str, &str)> {
         let len = tag.bytes().take_while(u8::is_ascii_alphanumeric).count();
         Some((lt, tag[..len].to_ascii_lowercase(), closing, &tag[len..], after))
     })
+}
+
+/// Whether inline HTML is a `<br>`.
+pub(super) fn is_break(html: &str) -> bool {
+    tags(html).next().is_some_and(|(_, name, closing, ..)| name == "br" && !closing)
 }
 
 /// Whether a tag's attributes' text has an `open` attribute.
@@ -69,6 +75,14 @@ fn collapsed(html: &str, pieces: &[&str], src: &SpanMap) -> (String, SpanMap) {
 }
 
 impl Builder {
+    /// Breaks the line at a `<br>` at source bytes `range`.
+    pub(super) fn push_break(&mut self, range: Range<usize>) {
+        let inl = self.inline();
+        let start = inl.1.text.len();
+        inl.1.text.push('\n');
+        inl.3.push(range, start..inl.1.text.len());
+    }
+
     /// Reads `html`, a piece of the HTML block being read, from source bytes `range`.
     pub(super) fn push_html(&mut self, html: &str, range: Range<usize>) {
         let block = self.html.get_or_insert_with(|| HtmlBlock { at: range.start, ..HtmlBlock::default() });
