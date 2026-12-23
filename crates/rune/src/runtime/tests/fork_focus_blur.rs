@@ -41,3 +41,36 @@ fn a_focused_field_a_rebuild_removes_runs_its_on_focus_lost_once() {
     assert_eq!(rt.state.blurs, 1);
 }
 
+
+#[derive(Default)]
+struct Swap {
+    swapped: bool,
+    pointer_on: Vec<Option<String>>,
+}
+
+fn swapped_for_more(s: &Swap, _: &mut Cx<Swap>) -> El {
+    let first = if s.swapped {
+        col().key("many").size(100.0, 20.0).children((0..40).map(|i| el().key(format!("row-{i}")).size(1.0, 0.5)))
+    } else {
+        el().key("keys").size(100.0, 20.0).focusable(true)
+            .on_focus_lost(|s: &mut Swap, tx| s.pointer_on.push(tx.hovered().map(str::to_owned)))
+    };
+    col().size(300.0, 200.0).child(first).child(el().key("under").size(100.0, 40.0).on_press(|_: &mut Swap| {}))
+}
+
+#[test]
+fn a_removed_element_hears_what_the_pointer_was_on_when_more_elements_replace_it() {
+    let mut rt = Runtime::new(Swap::default(), swapped_for_more, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(50.0, 40.0);
+    rt.update(|_, tx| tx.focus("keys", false));
+    rt.frame(0.0);
+
+    rt.update(|s, tx| {
+        tx.instant();
+        s.swapped = true;
+    });
+    rt.frame(0.0);
+
+    assert_eq!(rt.state.pointer_on, [Some("under".to_owned())]);
+}

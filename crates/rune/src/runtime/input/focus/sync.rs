@@ -179,7 +179,9 @@ impl RuntimeCore {
             self.finish_focus_tx(app, &mut cb_tx);
         }
         if let Some(f) = removed_focus_lost && !self.kbd.focus_lost_sent {
+            let was_built = std::mem::replace(&mut self.tree.built, false);
             let mut one = self.transaction(app);
+            self.tree.built = was_built;
             f(app.states(), &mut one);
             self.finish_focus_tx(app, &mut one);
             changed = true;
