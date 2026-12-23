@@ -6,6 +6,7 @@ use crate::edit::Key;
 #[doc(hidden)] pub mod access_keys;
 #[doc(hidden)] pub mod keys;
 #[doc(hidden)] pub mod back_gesture;
+#[doc(hidden)] pub mod fork_controls_keep_focus;
 #[doc(hidden)] pub mod link_focus;
 #[doc(hidden)] pub mod magic_tap;
 #[doc(hidden)] pub mod query;

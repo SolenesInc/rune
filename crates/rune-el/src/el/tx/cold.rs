@@ -231,6 +231,8 @@ tx_cold_fields! {
             superseded_copy_images: Vec<CopyImageCallback>,
             /// `Tx::send_key`, in order.
             keys: Vec<crate::KeyEvent>,
+            /// `Tx::point_in`, `Tx::press_in` and `Tx::drag_in`, in order.
+            agent_input: Vec<super::fork_agent_input::AgentInput>,
             /// `Tx::dispatch_action`, in order.
             dispatch_actions: Vec<String>,
             playground: Vec<crate::playground::Request>,

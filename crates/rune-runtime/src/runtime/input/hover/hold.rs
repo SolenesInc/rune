@@ -382,7 +382,7 @@ impl RuntimeCore {
                 return None;
             }
             let i = self.tree.slot_of_id(id)?;
-            (!self.subtree_exiting(i) && self.allowed(i) && !self.tree.node(i).focus.hover_below)
+            (!self.subtree_exiting(i) && self.pointer_allowed(i) && !self.tree.node(i).focus.hover_below)
                 .then_some(i)
         })
     }
@@ -400,7 +400,7 @@ impl RuntimeCore {
         let Some(vi) = self.tree.slot_of_id(id) else {
             return false;
         };
-        if self.subtree_exiting(vi) || !self.allowed(vi) {
+        if self.subtree_exiting(vi) || !self.pointer_allowed(vi) {
             return false;
         }
         let Some(start) = self.hover_scroll_chain_start(x, y) else {
@@ -508,7 +508,7 @@ impl RuntimeCore {
                 let n = self.tree.node(i);
                 n.vis.cold.get().is_some_and(|c| c.hover_alone)
                     && !self.subtree_exiting(i)
-                    && self.allowed(i)
+                    && self.pointer_allowed(i)
                     && self.pointer_hovers(i, top)
                     && self.capture_allows_within(i, captured, prev_alone == Some(n.id))
             })
@@ -559,7 +559,7 @@ impl RuntimeCore {
             let kbd = !vc.hover_pointer_only
                 && self.keyboard_within(i)
                 && captured.is_none_or(|cap| holds(&n.path, cap));
-            if !self.subtree_exiting(i) && self.allowed(i) && (ptr || kbd) {
+            if !self.subtree_exiting(i) && self.pointer_allowed(i) && (ptr || kbd) {
                 out.push(key.clone());
             }
         }
@@ -567,7 +567,7 @@ impl RuntimeCore {
 
     #[inline]
     #[doc(hidden)] pub fn hover_scale_enabled(&self, i: usize) -> bool {
-        self.allowed(i) && !(self.tree.has_disabled && self.node_disabled(i))
+        self.pointer_allowed(i) && !(self.tree.has_disabled && self.node_disabled(i))
     }
 
     #[doc(hidden)] pub fn hover_scale_flip(

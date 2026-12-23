@@ -77,6 +77,8 @@ use queue::{handler_name_for, stall_path};
     MiddlePress(String, Option<PointerEvent>, u32),
     /// `El::on_press_with`: pointer-only modifier-chord press (path, down-time modifiers, touch tap, press point, press count).
     ModifiedPress(String, crate::Mods, bool, Option<PointerEvent>, u32),
+    /// `El::on_press_within`.
+    PressWithin(types::NodePath),
     /// `El::on_any_press`: passive window-wide mouse button-down observer.
     AnyPress(types::NodePath, crate::PointerButton, PointerEvent),
     /// A text's link, the button that clicked it, whether it was a touch tap, its pointer point, and consecutive press count.

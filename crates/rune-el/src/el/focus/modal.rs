@@ -12,6 +12,7 @@ impl El {
             outside: click_outside,
             wheel_outside: false,
             secondary_repost: None,
+            press_through: false,
             scope: None,
             dismiss,
         });
@@ -159,7 +160,7 @@ impl El {
         self.set_key_layer_up_inner(crate::el::handlers::zst_cache::cached_key_layer_up::<S, _>(f))
     }
     #[inline]
-    fn modal_mut(&mut self) -> Option<&mut ModalSpec> {
+    pub(super) fn modal_mut(&mut self) -> Option<&mut ModalSpec> {
         if !self.handlers.get().is_some_and(|h| h.rare_get().is_some_and(|r| r.modal.is_some())) {
             return None;
         }

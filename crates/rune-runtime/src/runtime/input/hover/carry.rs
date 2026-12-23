@@ -170,7 +170,7 @@ impl RuntimeCore {
                 let (target, anim) = match f.kind {
                     FlipKind::Hover => {
                         if f.on
-                            && (!self.allowed(i)
+                            && (!self.pointer_allowed(i)
                                 || !(n.vis.tracks_hover_paint() || n.vis_flags.hover_group()))
                         {
                             continue;
@@ -186,7 +186,7 @@ impl RuntimeCore {
                         let gm = n.vis.cold.get().and_then(|c| c.group_motion.as_deref()).copied();
                         let lit_ok = self.group_above(i).is_some()
                             || group_focused(self.kbd.focus.keyboard(), self.kbd.focus.path(), n);
-                        if f.on && (!self.allowed(i) || gm.is_none() || !lit_ok) {
+                        if f.on && (!self.pointer_allowed(i) || gm.is_none() || !lit_ok) {
                             continue;
                         }
                         let anim = match gm {
@@ -257,7 +257,7 @@ impl RuntimeCore {
 
     fn carried_press_down(&self, i: usize) -> bool {
         if self.subtree_exiting(i)
-            || !self.allowed(i)
+            || !self.pointer_allowed(i)
             || (self.tree.has_disabled && self.node_disabled(i))
         {
             return false;
@@ -266,7 +266,7 @@ impl RuntimeCore {
             && let Some(g) = self.press_group_above(i)
         {
             if self.subtree_exiting(g)
-                || !self.allowed(g)
+                || !self.pointer_allowed(g)
                 || (self.tree.has_disabled && self.node_disabled(g))
             {
                 return false;
@@ -398,7 +398,7 @@ impl RuntimeCore {
         let id = self.tree.node(i).id;
         if self.scene.store().has(id, P_GROUP_LIT)
             || self.subtree_exiting(i)
-            || !self.allowed(i)
+            || !self.pointer_allowed(i)
         {
             return;
         }

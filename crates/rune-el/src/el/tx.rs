@@ -19,6 +19,8 @@ mod cold;
 mod commit;
 mod elements;
 mod focus;
+#[doc(hidden)] pub mod fork_agent_input;
+#[doc(hidden)] pub mod fork_find_links;
 #[doc(hidden)] pub mod hover;
 mod keymap;
 mod keys;

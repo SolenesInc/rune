@@ -306,7 +306,7 @@ impl RuntimeCore {
         let Some(mut index) = self.top_hit(x, y) else { return false };
         loop {
             let n = self.tree.node(index);
-            if self.subtree_exiting(index) || !self.allowed(index) { return false; }
+            if self.subtree_exiting(index) || !self.pointer_allowed(index) { return false; }
             if n.handlers.control_click_presses { return true; }
             if n.handlers.modal.is_some() { return false; }
             let Some(p) = n.parent() else { return false };
@@ -341,7 +341,7 @@ impl RuntimeCore {
             if check_exit && self.subtree_exiting(i) {
                 return None;
             }
-            if check_modal && !self.kbd.modal_member(i) {
+            if check_modal && !self.pointer_member(i) {
                 return None;
             }
             Some(i)
@@ -365,7 +365,7 @@ impl RuntimeCore {
             if check_exit && self.subtree_exiting(i) {
                 return None;
             }
-            if check_modal && !self.kbd.modal_member(i) {
+            if check_modal && !self.pointer_member(i) {
                 return None;
             }
             accept(i).then_some(i)
@@ -402,7 +402,7 @@ impl RuntimeCore {
     /// Whether node `i` is a live, allowed primary input target at `(x, y)`.
     #[inline]
     fn is_primary_target_at(&self, i: usize, x: f32, y: f32) -> bool {
-        if self.subtree_exiting(i) || !self.allowed(i) { return false; }
+        if self.subtree_exiting(i) || !self.pointer_allowed(i) { return false; }
         if self.is_link_only_primary_text(i) {
             return !self.node_disabled(i) && self.link_at(i, x, y).is_some();
         }
@@ -428,7 +428,7 @@ impl RuntimeCore {
             }
             let i = e.node_idx as usize;
             if check_exit && self.subtree_exiting(i) { return None; }
-            if check_modal && !self.kbd.modal_member(i) { return None; }
+            if check_modal && !self.pointer_member(i) { return None; }
             if (e.flags & HIT_PRIMARY_TARGET) == 0 {
                 if (e.flags & HIT_LINK_ONLY_PRIMARY) != 0 {
                     self.link_at(i, x, y)?;
@@ -479,7 +479,7 @@ impl RuntimeCore {
                 }
                 let i = e.node_idx as usize;
                 if (check_exit && self.subtree_exiting(i))
-                    || (check_modal && !self.kbd.modal_member(i))
+                    || (check_modal && !self.pointer_member(i))
                 {
                     return ControlFlow::Continue(());
                 }
@@ -564,7 +564,7 @@ impl RuntimeCore {
                 let Some(base) = min_hit else { continue };
                 if i == base || (order.is_empty() && i <= base) { continue; }
             }
-            if self.subtree_exiting(i) || !self.allowed(i) {
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) {
                 continue;
             }
             if is_disabled {
@@ -624,10 +624,10 @@ impl RuntimeCore {
     fn resolve_selectable_target(&self, i: usize, x: f32, y: f32) -> usize {
         let n = self.tree.node(i);
         if !self.is_selectable(i) || n.has_primary_handler() || self.link_at(i, x, y).is_some() { return i; }
-        let handles = |n: &Node| n.has_primary_handler() || n.focus.enabled;
+        let handles = |n: &Node| n.has_primary_handler() || n.focus.enabled || n.handlers.on_press_within.is_some();
         let mut p = n.parent();
         while let Some(a) = p {
-            if self.subtree_exiting(a) || !self.allowed(a) || self.tree.node(a).handlers.modal.is_some() { break; }
+            if self.subtree_exiting(a) || !self.pointer_allowed(a) || self.tree.node(a).handlers.modal.is_some() { break; }
             if handles(self.tree.node(a)) {
                 // A `claims_drag_axis` container leaves selectable text to select under a mouse
                 // and only claims a finger past touch slop.
@@ -679,7 +679,7 @@ impl RuntimeCore {
         }
         let mut cur = self.top_hit(x, y);
         while let Some(i) = cur {
-            if self.subtree_exiting(i) || !self.allowed(i) || self.node_disabled(i) {
+            if self.subtree_exiting(i) || !self.pointer_allowed(i) || self.node_disabled(i) {
                 return None;
             }
             let n = self.tree.node(i);

@@ -231,7 +231,7 @@ impl RuntimeCore {
             let Some(vi) = self.live_index(vpath) else {
                 continue;
             };
-            if !self.allowed(vi) || self.node_disabled(vi) {
+            if !self.pointer_allowed(vi) || self.node_disabled(vi) {
                 continue;
             }
             if let Some(row_idx) = matching_virtual_row_index(v, rest)
@@ -257,13 +257,13 @@ impl RuntimeCore {
             .map(|h| (h.path.clone(), h.button, h.drag_handler.is_some()))
         else { return };
         if !has_drag {
-            if self.node_index(&path).is_some_and(|i| !self.allowed(i) || self.node_press_disabled(i)) {
+            if self.node_index(&path).is_some_and(|i| !self.pointer_allowed(i) || self.node_press_disabled(i)) {
                 self.drop_press();
             }
             return;
         }
         if let Some(i) = self.node_index(&path)
-            && self.allowed(i)
+            && self.pointer_allowed(i)
             && !self.node_disabled(i)
             && self.drags_with(i, button)
         {
@@ -293,7 +293,7 @@ impl RuntimeCore {
         let Some(held) = self.pointer.press.held_mut() else { return false };
         held.drag_out = None;
         let (press, activation) = (held.at, held.activation);
-        let Some(i) = self.live_index(&path).filter(|&i| self.allowed(i) && !self.node_disabled(i)) else { return false };
+        let Some(i) = self.live_index(&path).filter(|&i| self.pointer_allowed(i) && !self.node_disabled(i)) else { return false };
         let Some(f) = self.tree.node(i).handlers.drag_out.clone() else { return false };
         let Some(item) = f(app.states_ref()).filter(|item| !item.is_empty()) else { return false };
         let n = self.tree.node(i);

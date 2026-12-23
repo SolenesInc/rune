@@ -1,5 +1,6 @@
 //! What `El` holds for focus and keys: `FocusSpec`, kept behind `Cold` because most elements set none of it.
 
+mod fork_modal_press_through;
 mod group;
 mod modal;
 mod ring;
@@ -214,6 +215,8 @@ impl crate::cold::Empty for FocusSpec {
     pub outside: bool,
     pub wheel_outside: bool,
     pub secondary_repost: Option<bool>,
+    /// `El::modal_press_through`.
+    pub press_through: bool,
     pub scope: Option<String>,
 }
 

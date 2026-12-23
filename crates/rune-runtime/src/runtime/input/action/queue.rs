@@ -112,6 +112,7 @@ impl RuntimeCore {
             | Action::GrowthSettled(p)
             | Action::AnimComplete { path: Some(p), .. }
             | Action::AnyPress(p, ..)
+            | Action::PressWithin(p)
             | Action::SelectionChange(p, _) => self.path_local_only(p.as_str()),
             Action::Dismiss(p)
             | Action::Press(p, ..)
@@ -235,6 +236,7 @@ impl Action {
             | Action::MiddlePress(..)
             | Action::ModifiedPress(..)
             | Action::AnyPress(..)
+            | Action::PressWithin(..)
             | Action::Link(..)
             | Action::LinkSecondary(..)
             | Action::LinkHover(..)
@@ -546,6 +548,7 @@ impl IntoIterator for ActionQueue {
         Action::MiddlePress(..) => "on_middle_press",
         Action::ModifiedPress(..) => "on_press_with",
         Action::AnyPress(..) => "on_any_press",
+        Action::PressWithin(..) => "on_press_within",
         Action::Link(..) => "on_link",
         Action::LinkSecondary(..) => "on_link_secondary",
         Action::LinkHover(..) => "on_link_hover",
@@ -613,6 +616,7 @@ impl IntoIterator for ActionQueue {
         | Action::LongPressDrag(path, _)
         | Action::EdgeDrag(path, _)
         | Action::AnyPress(path, ..)
+        | Action::PressWithin(path)
         | Action::SelectionChange(path, _) => Some(path.as_str()),
         Action::Press(path, ..)
         | Action::DoublePress(path, ..)
@@ -704,6 +708,7 @@ impl IntoIterator for ActionQueue {
         | Action::ModifiedPress(..)
         | Action::AnimComplete { .. }
         | Action::AnyPress(..)
+        | Action::PressWithin(..)
         | Action::Link(..)
         | Action::LinkSecondary(..)
         | Action::LinkHover(..)

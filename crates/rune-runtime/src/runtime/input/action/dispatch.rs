@@ -29,7 +29,7 @@ impl RuntimeCore {
             Action::WindowFocus(false) | Action::FocusControl(_) | Action::HoverFocus(_)
                 | Action::Dismiss(_) | Action::ScrimWheelDismiss(_) | Action::PressingChange(..)
                 | Action::Press(..) | Action::DoublePress(..) | Action::MiddlePress(..)
-                | Action::ModifiedPress(..) | Action::AnyPress(..) | Action::Link(..)
+                | Action::ModifiedPress(..) | Action::AnyPress(..) | Action::PressWithin(..) | Action::Link(..)
                 | Action::LinkSecondary(_, _, _, true, _) | Action::SecondaryPress(..)
                 | Action::SecondaryRepost { .. } | Action::Drag(..) | Action::DragRepeat(..)
                 | Action::EdgeDrag(..) | Action::LongPress(..) | Action::LongPressDrag(..)
@@ -105,7 +105,7 @@ impl RuntimeCore {
             Action::PointerLockMotion(path, delta) => {
                 let Some(i) = self
                     .live_index(&path)
-                    .filter(|&i| self.allowed(i) && !self.node_disabled(i))
+                    .filter(|&i| self.pointer_allowed(i) && !self.node_disabled(i))
                 else {
                     return false;
                 };
@@ -197,7 +197,7 @@ impl RuntimeCore {
                     };
                     let Some(i) = self
                         .node_index(&path)
-                        .filter(|&i| self.allowed(i) && !self.node_disabled(i))
+                        .filter(|&i| self.pointer_allowed(i) && !self.node_disabled(i))
                     else {
                         self.pointer.discard_pressing_id(id);
                         return false;
@@ -299,7 +299,7 @@ impl RuntimeCore {
             Action::ModifiedPress(path, mods, touch, point, clicks) => {
                 let Some(i) = self
                     .live_index(&path)
-                    .filter(|&i| self.allowed(i) && !self.node_disabled(i))
+                    .filter(|&i| self.pointer_allowed(i) && !self.node_disabled(i))
                 else {
                     return false;
                 };
@@ -318,8 +318,9 @@ impl RuntimeCore {
                 f(app.states(), one);
                 true
             }
+            Action::PressWithin(path) => node_tx!(path, on_press_within),
             Action::AnyPress(path, button, point) => {
-                let Some(i) = self.live_index(&path).filter(|&i| self.allowed(i)) else {
+                let Some(i) = self.live_index(&path).filter(|&i| self.pointer_allowed(i)) else {
                     return false;
                 };
                 let Some(f) = self.tree.node(i).handlers.on_any_press.clone() else {

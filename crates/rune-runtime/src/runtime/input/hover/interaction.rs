@@ -159,13 +159,13 @@ impl RuntimeCore {
     }
 
     fn press_down_node(&self, i: usize, captured: Option<&str>) -> bool {
-        if !self.allowed(i) || (self.tree.has_disabled && self.node_disabled(i)) {
+        if !self.pointer_allowed(i) || (self.tree.has_disabled && self.node_disabled(i)) {
             return false;
         }
         let target = if self.tree.node(i).is_group_press()
             && let Some(g) = self.press_group_above(i)
         {
-            if !self.allowed(g) || (self.tree.has_disabled && self.node_disabled(g)) {
+            if !self.pointer_allowed(g) || (self.tree.has_disabled && self.node_disabled(g)) {
                 return false;
             }
             g
@@ -431,7 +431,7 @@ impl RuntimeCore {
         }));
         self.pointer.hover_hold.active_alone = if held {
             self.pointer.hover_hold.active_alone.filter(|&id| {
-                self.tree.slot_of_id(id).is_some_and(|i| self.tree.node(i).vis.cold.get().is_some_and(|c| c.hover_alone) && !self.subtree_exiting(i) && self.allowed(i) && (next_alone == Some(id) || !self.hand_carries(i)))
+                self.tree.slot_of_id(id).is_some_and(|i| self.tree.node(i).vis.cold.get().is_some_and(|c| c.hover_alone) && !self.subtree_exiting(i) && self.pointer_allowed(i) && (next_alone == Some(id) || !self.hand_carries(i)))
             })
         } else if !self.pointer.hovers() { None } else { next_alone };
         self.pointer.hover_hold.active_tracks = active_tracks;

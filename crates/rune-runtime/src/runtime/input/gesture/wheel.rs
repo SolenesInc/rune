@@ -363,7 +363,7 @@ impl RuntimeCore {
         let node = self
             .tree
             .slot_of_id(id)
-            .filter(|&i| !self.subtree_exiting(i) && self.allowed(i));
+            .filter(|&i| !self.subtree_exiting(i) && self.pointer_allowed(i));
         Some(WheelStart::At(node))
     }
 

@@ -307,7 +307,7 @@ pub use runtime::{
     DisplayFeatureOcclusion, DisplayFeatureOrientation, DisplayFeatureState, EdrHeadroom,
     ElementInfo, Env, HelpLook, HighlightAnchor, HighlightLayout, HighlightLayoutBatch,
     HighlightLayoutQuery, ImageMenu, KeyboardCurve, KeyboardShift, LayoutNode, Pick, Picked, Provided, RawPointerInput,
-    ResolvedTextStyle, SelectedText, SelectionChange, StaticHtmlError, StaticHtmlOptions,
+    ResolvedTextStyle, SelectedText, ShownLink, SelectionChange, StaticHtmlError, StaticHtmlOptions,
     StaticHtmlSnapshot, TextHit, TextLine, TextMark, TextSelection, TouchHandleAnchor, TouchPhase,
     TouchSelectionHandle, TouchSelectionKind, TouchSelectionSnapshot, VirtualDocumentCopyRange,
     VirtualDocumentEndpoint, VirtualEndpointGeometry, VirtualEndpointState, VirtualRangeGeometry,

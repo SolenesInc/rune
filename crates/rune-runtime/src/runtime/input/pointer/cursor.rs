@@ -70,7 +70,7 @@ impl RuntimeCore {
                 .handlers
                 .get()
                 .is_some_and(|h| h.on_pointer_move.is_some())
-                && self.allowed(i)
+                && self.pointer_allowed(i)
             {
                 ancs.push((node.id.0, i));
             }
@@ -665,7 +665,7 @@ impl RuntimeCore {
             && self.paint.inh_scratch.len() == self.tree.slot_cap()
         {
             for i in self.tree.walk_present() {
-                if !self.is_disabled_control(i) || self.subtree_exiting(i) || !self.allowed(i) {
+                if !self.is_disabled_control(i) || self.subtree_exiting(i) || !self.pointer_allowed(i) {
                     continue;
                 }
                 let Some(h) = self.paint.inh_scratch.get(i) else {

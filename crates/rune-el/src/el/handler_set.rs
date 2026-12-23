@@ -246,6 +246,10 @@ impl DerefMut for HandlersMid {
     pub modified_presses: Option<Box<Vec<ModifiedPress>>>,
     /// `El::on_any_press`: passive window-wide mouse button-down observer.
     pub on_any_press: Option<AnyPressFn>,
+    /// `El::on_press_within`.
+    pub on_press_within: Option<PressFn>,
+    /// `El::keeps_press_from_within`.
+    pub keeps_press_from_within: bool,
     /// `El::modal_secondary_repost` on a non-modal dismiss scrim.
     pub secondary_repost: bool,
     /// `El::pointer_lock`: declarative relative mouse-look capture.
@@ -592,6 +596,8 @@ impl Handlers {
                                 .is_some_and(LongPressSpec::has_handler)
                             || r.system_context_menu.is_some()
                             || r.modal.is_some()
+                            || r.on_press_within.is_some()
+                            || r.keeps_press_from_within
                             || r.control_click_presses
                             || r.gestures.as_ref().is_some_and(|g| g.takes_gestures())
                     })
@@ -732,6 +738,8 @@ impl Empty for HandlersRare {
         menu_shortcut_fallback: None,
         modified_presses: None,
         on_any_press: None,
+        on_press_within: None,
+        keeps_press_from_within: false,
         secondary_repost: false,
         pointer_lock: None,
         gestures: None,

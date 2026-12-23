@@ -525,7 +525,7 @@ impl RuntimeCore {
         let covered = over.is_some_and(|(k, top)| {
             k >= seq && self.tree.slot_of_id(top).is_some_and(|t| !self.tree.contains_descendant(h, t))
         });
-        Some((h, link, self.allowed(h) && !covered))
+        Some((h, link, self.pointer_allowed(h) && !covered))
     }
 
     #[inline]
@@ -672,7 +672,7 @@ impl RuntimeCore {
             for &(id, r, seq, link) in self.hit.help_hits() {
                 let Some(i) = self.tree.slot_of_id(id) else { continue };
                 let Some(text) = self.help_text(i, link) else { continue };
-                if self.subtree_exiting(i) || !self.allowed(i) { continue; }
+                if self.subtree_exiting(i) || !self.pointer_allowed(i) { continue; }
                 let words = crate::el::help_words(text);
                 self.unoccluded(i, r, seq, &mut parts, &mut scratch);
                 if let Some((&last, rest)) = parts.split_last() {

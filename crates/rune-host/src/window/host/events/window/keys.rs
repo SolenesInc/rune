@@ -368,7 +368,26 @@ impl Host {
         let app = &mut *self.app;
         let is_commit = matches!(ime, winit::event::Ime::Commit(_));
         let has_on_ime = app.has_on_ime();
-        let outcome = host_events::ime(app.rt_mut(), has_on_ime, &l.window, &mut self.ime, ime);
+        // An Option dead key: handlers hear the press before its accent composes.
+        #[cfg(target_os = "macos")]
+        let dead_key = match &ime {
+            winit::event::Ime::Preedit(accent, cursor) if !accent.is_empty() => {
+                crate::platform::ime::fork_dead_key::dead_key_press().map(|press| {
+                    (press, crate::Ime::Preedit(accent.clone(), *cursor, Vec::new()))
+                })
+            }
+            _ => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let dead_key: Option<((crate::PhysicalKeyCode, crate::Mods, Option<char>), crate::Ime)> = None;
+        let outcome = match dead_key {
+            Some(((key, mods, base), preedit)) => {
+                self.ime.note_ime(&preedit);
+                app.with_driver(&mut |rt, driver| rt.dead_key(driver, key, mods, base, preedit.clone()));
+                host_events::ImeOutcome { redraw: true, sync_area: false }
+            }
+            None => host_events::ime(app.rt_mut(), has_on_ime, &l.window, &mut self.ime, ime),
+        };
         if !note_ime_pacing(&mut l.timer_frame, &mut l.loop_frame, outcome) {
             if outcome.sync_area && !self.ime_waits && l.window.has_focus() {
                 host_events::sync_ime(&l.window, app.rt_mut(), &mut self.ime, true);

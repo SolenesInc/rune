@@ -7,6 +7,7 @@ use super::*;
 #[cfg(any(target_os = "ios", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub use telemetry::PointerTarget;
 #[doc(hidden)] pub mod drag;
+#[doc(hidden)] pub mod fork_press_within;
 #[doc(hidden)] pub mod map;
 #[doc(hidden)] pub mod observe;
 #[doc(hidden)] pub mod press;
