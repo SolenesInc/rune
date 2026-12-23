@@ -531,6 +531,7 @@ impl RuntimeCore {
             self.land_carried_interaction();
             false
         };
+        self.land_settled_hover();
         post_commit_stage.end();
         #[cfg(any(test, feature = "test-helpers"))]
         if let Some(publish) = MID_FRAME.with(|hook| hook.borrow_mut().take()) {

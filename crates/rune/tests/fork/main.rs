@@ -14,4 +14,5 @@ mod fork_modal_press_through;
 mod fork_press_within;
 mod fork_rollback_keeps_parked;
 mod fork_scroll_into_view;
+mod fork_settle_hover;
 mod fork_wrap_zoom;
