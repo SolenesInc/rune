@@ -42,7 +42,7 @@ pub(super) fn strip_trailing_line_break(mut range: Range<usize>, bytes: &[u8]) -
     range
 }
 
-fn collect_layout_line_metrics(
+pub(super) fn line_metrics_of(
     layout: &crate::BrokenParagraph,
     bytes: &[u8],
 ) -> Vec<MeasuredLineMetrics> {
@@ -111,7 +111,7 @@ pub fn measure_line_metrics_with(
             }
         }
         let l = t.layout_rich_with(text, &[], style, 1.0, max_width, options);
-        collect_layout_line_metrics(&l, bytes)
+        line_metrics_of(&l, bytes)
     })
 }
 
@@ -136,7 +136,7 @@ pub fn measure_line_metrics_styled(
     let bytes = text.as_bytes();
     with_text(|t| {
         let l = t.layout_rich_with(text, spans, style, 1.0, max_width, options);
-        collect_layout_line_metrics(&l, bytes)
+        line_metrics_of(&l, bytes)
     })
 }
 

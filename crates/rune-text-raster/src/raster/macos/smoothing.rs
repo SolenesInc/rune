@@ -354,7 +354,6 @@ impl Smoothing {
     }
 
     /// The glyph's coverage and placement (`top` is rows above the baseline).
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fn mask(&mut self, job: &Job<'_>) -> Option<(Vec<u8>, Placement)> {
         let out = self.rasterize_into_scratch(job).map(|at| (self.scratch.mask_buf.clone(), at));
         self.scratch.finish_call();

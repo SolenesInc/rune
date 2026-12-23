@@ -30,10 +30,12 @@ use super::{TextMeasurer, TextSystem};
 use super::{RichLayoutOptions, Span};
 
 pub(crate) mod cache;
+mod fork_layout;
 pub(crate) mod ink;
 mod middle;
 mod stream;
 mod widths;
+pub use fork_layout::{MeasuredLayout, layout, layout_no_wrap, layout_styled};
 pub use ink::{TextInk, ink};
 pub use middle::{MiddleFit, MiddleTruncate, MiddleTruncateOptions, fit_middle, fit_middle_with};
 pub use stream::{measure_line_heights_with, stream_line_metrics_with};

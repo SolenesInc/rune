@@ -1,0 +1,1 @@
+- Fork: `text::layout`, `text::layout_styled` and `text::layout_no_wrap` return a `MeasuredLayout`, so an app that draws its own editor lines can place carets, hit-test, move by visual line and paint selections on the layout the text draws with. `text::smoothed_glyph` rasterizes one glyph with macOS font smoothing for a renderer with its own atlas.
