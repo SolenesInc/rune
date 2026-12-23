@@ -286,6 +286,9 @@ impl Renderer {
         }
         let s = &self.s;
         let url = find_link_url(&inl.links, a, b);
+        if url.is_some_and(|u| self.pill_of(u).is_some()) {
+            return Span::new(a, b);
+        }
         if let Some((own, _)) = self.link_look.as_ref().and_then(|look| url.and_then(|u| look(u))) {
             Span { start: a as u32, end: b as u32, ..own }
         } else {
@@ -297,6 +300,7 @@ impl Renderer {
     /// span of `e` (the text element holding it) reporting its destination.
     pub(super) fn wire_link(&self, mut e: El, inl: &Inline) -> El {
         let inl = &*self.with_code_links(inl);
+        e = self.link_pills(e, inl);
         if let Some(ring) = self.link_ring.as_ref().filter(|_| !inl.links.is_empty()) {
             for (a, b, url) in &inl.links {
                 if let Some((color, width)) = ring(url) {
@@ -318,6 +322,7 @@ impl Renderer {
         let code_ranges = self.code_link_ranges(inl);
         let hover_at = |a: usize, b: usize, url: &str| match self.code_link_color_in(a, b, &code_ranges, &inl.links) {
             Some(c) => LinkPaint::new().underline(c.alpha(0.4)),
+            None if self.pill_of(url).is_some() => LinkPaint::new(),
             None => hover(url),
         };
         let link = |a: usize, b: usize, url: &str| {

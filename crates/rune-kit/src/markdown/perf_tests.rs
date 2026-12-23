@@ -135,7 +135,7 @@ fn five_thousand_links_in_one_paragraph_merge_spans_linearly_and_keep_precedence
         quote_frame: None,
         front_matter_frame: None,
         details: None,
-        link_favicon: None,
+        link_favicon: None, link_pill: None,
         emoji: None,
         images: None,
         on_image: None,
