@@ -238,6 +238,8 @@ pub use layout::span::replaced_pill_index;
 #[doc(hidden)]
 pub use layout::tabular::TabularGlyphs;
 #[doc(hidden)]
+pub use layout::underline::LineReach;
+#[doc(hidden)]
 pub use layout::underline::line_end;
 #[doc(hidden)]
 pub use layout::underline::underline_edges;

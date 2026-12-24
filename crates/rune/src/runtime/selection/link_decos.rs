@@ -46,7 +46,7 @@ impl LinkFx {
         if total_bg == 0 && total_ul == 0 {
             return;
         }
-        let mut line_ends: HashMap<usize, f32> = HashMap::default();
+        let mut reaches: HashMap<usize, crate::text::LineReach> = HashMap::default();
         let mut line_metrics = (total_bg > 1).then(LineMetricsCache::default);
         let mut bg_index: Option<BgIndex> = None;
         let mut ul_index = (total_ul > 1).then(|| UnderlineIndex::build(out));
@@ -80,12 +80,12 @@ impl LinkFx {
                 }
                 if let (Some(c), Some(l)) = (p.underline, layout.get(line)) {
                     let y = (origin[1] + l.metrics().baseline + 2.0 * s).round();
-                    let end = *line_ends.entry(line).or_insert_with(|| {
+                    let reach = *reaches.entry(line).or_insert_with(|| {
                         #[cfg(test)]
                         count_link_line_end_visits(&l);
-                        crate::text::line_end(&l)
+                        crate::text::LineReach::of(layout, &l)
                     });
-                    let (x0, x1) = crate::text::underline_edges_with_end(end, origin[0], bb.x0 as f32, bb.x1 as f32);
+                    let Some((x0, x1)) = reach.edges(origin[0], bb.x0 as f32, bb.x1 as f32) else { continue };
                     let w = x1 - x0;
                     let found = match ul_index.as_ref() {
                         Some(index) => index.find(out, x0, y, w),

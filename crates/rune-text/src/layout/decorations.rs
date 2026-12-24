@@ -94,7 +94,7 @@ impl TextSystem {
         let mut last_bg = None;
         for line in layout.lines() {
             let m = line.metrics();
-            let mut line_end = None;
+            let mut reach = None;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
                 let ink = gr.style().brush.0 & !crate::raster::synthetic_bold::SYNTHETIC_BOLD;
@@ -147,8 +147,8 @@ impl TextSystem {
                 }
                 if let Some(uc) = s.underline.filter(|c| c.a > 0.0) {
                     let y = (origin[1] + m.baseline + 2.0 * scale).round();
-                    let end = *line_end.get_or_insert_with(|| super::underline::line_end(&line));
-                    let (l, r) = super::underline::underline_edges_with_end(end, origin[0], gr.offset(), gr.offset() + w);
+                    let reach = *reach.get_or_insert_with(|| super::underline::LineReach::of(layout, &line));
+                    let Some((l, r)) = reach.edges(origin[0], gr.offset(), gr.offset() + w) else { continue };
                     let h = scale.max(1.0);
                     if s.underline_dashed {
                         for (x, w) in dashes(l, r, h) {

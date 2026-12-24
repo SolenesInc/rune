@@ -5,6 +5,11 @@ use parley::PositionedLayoutItem;
 use crate::Ink;
 
 #[cfg(test)]
+mod fork_wrapped_tests;
+mod wrapped;
+pub use wrapped::LineReach;
+
+#[cfg(test)]
 thread_local! {
     static LINE_END_ITEM_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
