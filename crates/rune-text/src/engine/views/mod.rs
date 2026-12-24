@@ -43,7 +43,7 @@ pub struct LineMetrics {
 /// Zero-alloc `Copy` view of one broken line.
 #[derive(Clone, Copy)]
 pub struct LineView<'a> {
-    broken: &'a BrokenParagraph,
+    pub(crate) broken: &'a BrokenParagraph,
     line_index: usize,
 }
 

@@ -29,7 +29,7 @@ type LinkBoxRow = (u32, u32, LinkPaint, f32, bool, Vec<(crate::text::BoundingBox
 
 struct UnderlineLineEntry {
     line: usize,
-    end: f32,
+    end: crate::text::LineReach,
     shifted: Vec<(f32, f32, f32)>,
 }
 
@@ -37,7 +37,7 @@ struct UnderlineLineEntry {
 /// `INLINE_UL_LINES` distinct lines inline on the stack before spilling once to a single `HashMap`.
 enum UnderlineLineCache {
     Inline { buf: [Option<UnderlineLineEntry>; INLINE_UL_LINES], len: usize },
-    Heap(HashMap<usize, (f32, Vec<(f32, f32, f32)>)>),
+    Heap(HashMap<usize, (crate::text::LineReach, Vec<(f32, f32, f32)>)>),
 }
 
 impl UnderlineLineCache {
@@ -51,7 +51,7 @@ impl UnderlineLineCache {
         l: &crate::text::LineView<'_>,
         line_base: f32,
         bx: (f32, f32),
-    ) -> (f32, f32) {
+    ) -> (f32, crate::text::LineReach) {
         match self {
             Self::Inline { buf, len } => {
                 for entry in buf[..*len].iter().flatten() {
@@ -78,7 +78,7 @@ impl UnderlineLineCache {
 
     #[cold]
     #[inline(never)]
-    fn spill_insert(&mut self, line: usize, end: f32, shifted: Vec<(f32, f32, f32)>) {
+    fn spill_insert(&mut self, line: usize, end: crate::text::LineReach, shifted: Vec<(f32, f32, f32)>) {
         let mut map = HashMap::default();
         if let Self::Inline { buf, len } = self {
             map.reserve(INLINE_UL_LINES * 2);
@@ -91,11 +91,11 @@ impl UnderlineLineCache {
     }
 }
 
-fn compute_underline_line(l: &crate::text::LineView<'_>, line_base: f32) -> (f32, Vec<(f32, f32, f32)>) {
+fn compute_underline_line(l: &crate::text::LineView<'_>, line_base: f32) -> (crate::text::LineReach, Vec<(f32, f32, f32)>) {
     let shifted = collect_shifted_baselines(l, line_base);
     #[cfg(any(test, feature = "test-helpers"))]
     count_link_line_end_visits(l);
-    (crate::text::line_end(l), shifted)
+    (crate::text::LineReach::of(l), shifted)
 }
 
 /// The link paints to draw this frame, by byte range, with the resting span's `bg_pad`.
@@ -239,7 +239,7 @@ impl LinkFx {
                         .get_or_insert_with(UnderlineLineCache::new)
                         .line_underline_geom(line, l, line_base, (bx0, bx1));
                     let y = (origin[1] + run_base + 2.0 * s).round();
-                    let (x0, x1) = crate::text::underline_edges_with_end(end, origin[0], bb.x0, bb.x1);
+                    let Some((x0, x1)) = end.edges(origin[0], bb.x0, bb.x1) else { continue };
                     let w = x1 - x0;
                     let found = match ul_index.as_ref() {
                         Some(index) => index.find(out, x0, y, w),

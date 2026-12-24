@@ -252,7 +252,7 @@ impl TextSystem {
         for li in lines.start..lines.end.min(layout.len()) {
             let Some(line) = layout.get(li) else { continue };
             let mut last_bg: Option<(usize, f32, f32)> = None;
-            let mut line_end = None;
+            let mut reach = None;
             for item in line.items() {
                 let PositionedItem::GlyphRun(gr) = item else { continue };
                 let gr_r = gr.text_range();
@@ -303,8 +303,8 @@ impl TextSystem {
                     }
                     if let Some(uc) = s.underline.filter(|c| c.a > 0.0) {
                         let y = (origin[1] + run_base + 2.0 * scale).round();
-                        let lend = *line_end.get_or_insert_with(|| super::underline::line_end(&line));
-                        let (l, r) = super::underline::underline_edges_with_end(lend, origin[0], sub_off, sub_off + w);
+                        let reach = *reach.get_or_insert_with(|| super::fork_line_reach::LineReach::of(&line));
+                        let Some((l, r)) = reach.edges(origin[0], sub_off, sub_off + w) else { return };
                         let deco = Deco { rect: [l, y, r - l, scale.max(1.0)], color: uc, radius: 0.0 };
                         match &mut out { DecoSink::Plain(v) => v.push(deco), DecoSink::Painted(v) => v.push(PaintedDeco::new_line_on_line(deco, byte, start, end, li as u32)) }
                     }

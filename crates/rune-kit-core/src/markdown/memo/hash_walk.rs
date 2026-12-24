@@ -145,6 +145,7 @@ impl Renderer<'_> {
             false
         };
         if !pill_matched {
+            self.hash_link_mark(url, h);
             if let Some(look) = &self.link_look {
                 match look(url) {
                     None => 0u8.hash(h),
@@ -482,6 +483,7 @@ impl Renderer<'_> {
                 }
             }
         }
+        self.hash_link_mark_width(url, h);
         if let Some(look) = &self.link_look {
             look(url).map(|(sp, _)| (sp.weight.map(f32::to_bits), sp.size.map(f32::to_bits), sp.mono, sp.italic)).hash(h);
         }
@@ -509,6 +511,7 @@ impl Renderer<'_> {
         }
         if !links.is_empty()
             && (self.link_look.is_some()
+                || self.fork.link_mark.is_some()
                 || (self.link_pill.is_some() && self.link_keys.link_pill.is_none()))
         {
             return None;

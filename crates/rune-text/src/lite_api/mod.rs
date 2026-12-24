@@ -146,7 +146,7 @@ pub use cursor::{
     visual_step,
 };
 pub use deco::{
-    Deco, DecoPattern, PaintedDeco, PaintedDecoKind, PillIcon, SPAN_RADIUS, band_glyphs_exceed,
+    Deco, DecoPattern, LineReach, PaintedDeco, PaintedDecoKind, PillIcon, SPAN_RADIUS, band_glyphs_exceed,
     bare_icons, bare_icons_in_lines, certified_run_x_limits, custom_fragment_byte_range, line_end,
     line_fragment_byte_range, ltr_units, mono_center_shift_px, pill_chip_boxes, pill_chips,
     pill_chips_with_images, pill_chips_with_images_in_lines, snap_custom_range,

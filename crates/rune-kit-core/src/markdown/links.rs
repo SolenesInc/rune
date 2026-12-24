@@ -574,6 +574,7 @@ impl Renderer<'_> {
     /// (preventing chunk-level memoisation of link-bearing chunks).
     pub(super) fn has_unkeyed_link_url_callbacks(&self) -> bool {
         self.link_look.is_some()
+            || self.fork.link_mark.is_some()
             || self.link_ring.is_some()
             || (self.link_help.is_some() && self.link_keys.link_help.is_none())
             || (self.s.link_icon.is_some()

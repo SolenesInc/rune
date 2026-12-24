@@ -76,6 +76,7 @@ mod dialect;
 mod emoji;
 mod find;
 mod fork;
+mod fork_link_mark;
 mod frames;
 mod highlight;
 mod image;

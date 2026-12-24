@@ -113,17 +113,20 @@ impl Renderer<'_> {
         inl: &Inline,
         link_pills: &[(usize, usize, rune::PillStyle, Option<rune::Pixels>)],
     ) -> El {
-        let Some([size, gap]) = self.s.link_icon else { return e };
-        if inl.links.is_empty() {
+        if inl.links.is_empty() || (self.s.link_icon.is_none() && self.fork.link_mark.is_none()) {
             return e;
         }
         let code_spans = CodeSpans::from_inline(inl);
         for (a, b, url) in &inl.links {
-            if code_spans.contains(*a, *b) || links::is_link_pill(link_pills, *a, *b) {
+            if links::is_link_pill(link_pills, *a, *b) || inl.text.get(*a..*b).is_none_or(|t| t.trim().is_empty()) {
                 continue;
             }
-            let Some(host) = link_host(url) else { continue };
-            if inl.text.get(*a..*b).is_none_or(|t| t.trim().is_empty()) {
+            if let Some(mark) = self.mark_of(url) {
+                e = e.inline_icon(*a, mark);
+                continue;
+            }
+            let (Some([size, gap]), Some(host)) = (self.s.link_icon, link_host(url)) else { continue };
+            if code_spans.contains(*a, *b) {
                 continue;
             }
             let is_github = host.eq_ignore_ascii_case("github.com");

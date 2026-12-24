@@ -265,6 +265,21 @@ pub fn line_end(line: &LineView<'_>) -> f32 {
     line.offset() + line.advance()
 }
 
+/// The lite engine's [`line_end`], in the shape the full engine gives it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LineReach(f32);
+
+impl LineReach {
+    pub fn of(line: &LineView<'_>) -> Self {
+        Self(line_end(line))
+    }
+
+    pub fn edges(&self, origin_x: f32, a: f32, b: f32) -> Option<(f32, f32)> {
+        Some(underline_edges_with_end(self.0, origin_x, a, b))
+    }
+}
+
 #[doc(hidden)]
 pub fn underline_edges_with_end(end: f32, origin_x: f32, a: f32, b: f32) -> (f32, f32) {
     let lo = a.min(end);

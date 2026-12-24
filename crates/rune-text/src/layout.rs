@@ -42,4 +42,5 @@ pub(crate) mod symbol_spacing;
 pub(crate) mod tabular;
 #[cfg(test)]
 mod trak_span_spacing_tests;
+pub(crate) mod fork_line_reach;
 pub(crate) mod underline;

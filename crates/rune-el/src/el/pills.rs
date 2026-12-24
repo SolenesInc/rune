@@ -7,6 +7,8 @@ use crate::Color;
 use crate::el::{El, PillStyle, SharedSpans};
 use crate::text::{BareIcon, PillChip, Replace, Span};
 
+mod fork_icon_room;
+
 impl El {
     /// Draws bytes `range` of a [`text`](crate::text()) or [`rich`](crate::rich) element as a
     /// pill: a rounded chip in `style`'s colour (default: the rich style's link colour at 20%,
@@ -149,9 +151,8 @@ impl El {
             return self;
         }
         let (start, end) = (at as u32, (at + word) as u32);
-        let Some(at) = disjoint_insert_at(&t.cold.pills, start, end, |p| (p.start, p.end)) else {
-            return self;
-        };
+        let Some(end) = fork_icon_room::word_end(&mut t.cold.pills, start, end) else { return self };
+        let at = t.cold.pills.partition_point(|p| p.start < start);
         let InlineIcon { icon, anim_rate, playback, image, size, gap, radius, color, label, help } = icon;
         if icon.is_some() {
             crate::el::used::mark_icon();

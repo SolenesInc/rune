@@ -342,6 +342,7 @@ impl Renderer<'_> {
             && self.can_use_pre(pb.flags, pb.links())
             && (pb.links().is_empty()
                 || (self.link_look.is_none()
+                    && self.fork.link_mark.is_none()
                     && (self.link_pill.is_none() || self.link_keys.link_pill.is_some())))
         {
             let head_rkey = self.table_row_width_key(
