@@ -394,6 +394,17 @@ impl Player {
     pub fn is_seeking(&self) -> bool {
         backend::is_seeking(&self.shared)
     }
+    /// Whether the clip plays but its picture (or sound) stands still until more of the source has
+    /// arrived, as on a slow link: at the start, or after playback has caught up with what came.
+    /// [`state`](Self::state) is [`PlayerState::Playing`] meanwhile. A change re-runs the views that
+    /// draw the clip and calls the [waker](Self::set_waker). A jump that waits is
+    /// [`is_seeking`](Self::is_seeking).
+    ///
+    /// Reported on macOS; elsewhere, and in headless runs, always `false`.
+    pub fn is_waiting(&self) -> bool {
+        let c = lock(&self.shared.ctl);
+        c.playing() && c.waiting
+    }
     /// Playback position in seconds. Video: as of the last drawn frame (or the last `seek`).
     /// Audio: read from the player when called on the main thread while it plays.
     pub fn time(&self) -> f64 {

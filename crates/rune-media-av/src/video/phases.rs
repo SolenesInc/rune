@@ -249,6 +249,17 @@ pub(super) fn step(c: &mut Control, event: Event) -> Effects<Effect> {
                 c.presented = Some(c.clamp_time(at));
             }
         }
+        Event::SeekWaits { now } => {
+            if let Stage::Ready { settle: Settle::Seeking { since, .. }, .. } = &mut c.stage {
+                *since = now;
+            }
+        }
+        Event::Waiting(waiting) => {
+            if c.waiting != waiting {
+                c.waiting = waiting;
+                c.generation += 1;
+            }
+        }
         Event::Follow { current, stopped, frame_time, now } => return follow(c, current, stopped, frame_time, now),
         #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown", feature = "web-audio")))]
         Event::WebFollow { current, ended, now } => {

@@ -48,6 +48,14 @@ pub(super) trait Port {
     fn current(&self) -> f64;
     /// Whether the player has stopped at the end of its item. Asked only of one told to run.
     fn stopped(&mut self) -> bool;
+    /// Whether the last [`seek_to`](Self::seek_to) still waits for the bytes of its place.
+    fn seek_waits(&self) -> bool {
+        false
+    }
+    /// Whether the player, told to run, waits for bytes. Asked only while the clip plays.
+    fn waiting(&self) -> bool {
+        false
+    }
 }
 
 /// How a turn ended.
@@ -161,6 +169,8 @@ pub(super) fn turn(c: &mut Control, port: &mut impl Port, now: Instant) -> Turn 
         return Turn::Idle;
     }
     reconcile(c, port, now);
+    let waiting = c.playing() && port.waiting();
+    step(c, Event::Waiting(waiting));
     match (c.kind, c.stage.ready()) {
         (Kind::Video, true) => {
             // While snapping to the already-shown frame before stepping, do not pull or present
@@ -184,6 +194,9 @@ pub(super) fn turn(c: &mut Control, port: &mut impl Port, now: Instant) -> Turn 
         (Kind::Video, false) => {}
         (Kind::Audio, false) => return Turn::Loading,
         (Kind::Audio, true) => follow(c, port, None, now),
+    }
+    if c.is_seeking() && port.seek_waits() {
+        step(c, Event::SeekWaits { now });
     }
     step(c, Event::Finish { now });
     Turn::Finished

@@ -426,4 +426,12 @@ impl Port for Av<'_> {
     fn stopped(&mut self) -> bool {
         self.playback_stopped()
     }
+
+    fn seek_waits(&self) -> bool {
+        self.seek_on_the_way() || self.starved()
+    }
+
+    fn waiting(&self) -> bool {
+        self.item() == Item::Loading || self.waits_to_play()
+    }
 }

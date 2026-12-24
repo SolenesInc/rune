@@ -1,4 +1,4 @@
-use super::super::asset;
+use super::super::{Player, asset};
 use super::super::playback::{self, PlaybackCheck, PlaybackFloor, StallAction, StallSample};
 use super::{Av, start_native_playback};
 use crate::video::Kind;
@@ -8,9 +8,28 @@ use rune_core::time::Instant;
 use std::sync::atomic::Ordering;
 
 impl Av<'_> {
+    /// A clip that isn't local seeks for as long as its bytes take to come.
+    pub(super) fn seek_on_the_way(&self) -> bool {
+        self.native.player.as_ref().is_some_and(Player::seek_on_the_way)
+    }
+
+    /// `AVPlayer` calls a seek done as soon as it stands at the new place, before the bytes there
+    /// have come. Past the last picture there is nothing to wait for.
+    pub(super) fn starved(&self) -> bool {
+        let item = &self.objects().item;
+        item.is_playback_buffer_empty() && !playback::near_clip_end(self.current(), asset::seconds(item.duration()))
+    }
+
+    pub(super) fn waits_to_play(&self) -> bool {
+        self.objects().player.time_control_status() == AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate
+    }
+
     /// Expires a `pending_seek` that has outlived `SEEK_SETTLE_TIMEOUT` and launches any deferred
     /// playback rate so a dropped completion handler cannot leave the player paused forever.
     pub(super) fn expire_seek_if_due(&mut self, now: Instant) {
+        if self.seek_on_the_way() {
+            return;
+        }
         let Some(expired) = playback::expire_pending_seek(&mut self.player().pending_seek, now) else {
             return;
         };

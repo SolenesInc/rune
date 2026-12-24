@@ -123,5 +123,10 @@ name = "two_players_macos"
 harness = false
 required-features = ["macos-media"]
 
+[[test]]
+name = "fork_slow_link_macos"
+harness = false
+required-features = ["macos-media"]
+
 [lints]
 workspace = true

@@ -196,6 +196,10 @@ impl Player {
             stalls: playback::StallTracker::default(),
         }
     }
+
+    fn seek_on_the_way(&self) -> bool {
+        self.pending_seek.is_some() && !self.is_local
+    }
 }
 
 impl Drop for Player {
@@ -526,6 +530,9 @@ fn finish(
         Turn::Finished => {
             let seek_from_play = native.player.as_ref().is_some_and(|p| p.last_seek_from_play);
             let (active, should_park) = (c.active(), park::evictable_with(&c, seek_from_play, native.pip.phase(), now));
+            // A paused video on its way to a seek's place draws nothing new: `seek_done` wakes the windows.
+            let on_the_way = native.player.as_ref().is_some_and(Player::seek_on_the_way);
+            let active = active && (c.playing() || shared.kind == Kind::Audio || !on_the_way);
             drop(c);
             drop(native);
             if should_park { park::park(shared) } else { park::unpark(shared) }

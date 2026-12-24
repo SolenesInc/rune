@@ -101,6 +101,14 @@ impl AVPlayerItem {
         unsafe { msg_send![self.as_objc_ptr(), duration] }
     }
 
+    /// Returns whether playback has consumed all the buffered media
+    /// (`-[AVPlayerItem isPlaybackBufferEmpty]`).
+    #[inline]
+    pub fn is_playback_buffer_empty(&self) -> bool {
+        // SAFETY: `self` is a valid `AVPlayerItem`.
+        from_objc_bool(unsafe { msg_send![self.as_objc_ptr(), isPlaybackBufferEmpty] })
+    }
+
     /// Returns the item's current time (`-[AVPlayerItem currentTime]`; requires `core-media`).
     #[cfg(feature = "core-media")]
     #[inline]
