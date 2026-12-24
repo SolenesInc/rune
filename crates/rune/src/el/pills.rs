@@ -131,9 +131,10 @@ impl El {
         }
         let word = t.content[at..].find(char::is_whitespace).unwrap_or(t.content.len() - at);
         let (start, end) = (at as u32, (at + word) as u32);
-        if word == 0 || t.cold.pills.iter().any(|p| p.start < end && start < p.end) {
+        if word == 0 {
             return self;
         }
+        let Some(end) = icon_room::word_end(&mut t.cold.pills, start, end) else { return self };
         let at = t.cold.pills.partition_point(|p| p.start < start);
         let InlineIcon { icon, anim_rate, playback, image, size, gap, radius, color, label, help } = icon;
         let bare = Some(Box::new(BareIcon { size, gap, radius, image, replace: None, label, help }));
@@ -542,6 +543,9 @@ pub(crate) fn with_pill_colors(spans: &[Span], pills: &[PillChip]) -> Vec<Span> 
     crate::text::flatten_spans(&all)
 }
 
+#[cfg(test)]
+mod fork_icon_tests;
+mod icon_room;
 #[cfg(test)]
 mod inline_image_tests;
 #[cfg(test)]
