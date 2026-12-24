@@ -400,6 +400,8 @@ pub struct Markdown {
     details: Option<DetailsWire>,
     link_favicon: Option<link_icon::FaviconWire>,
     link_pill: Option<link_pill::LinkPill>,
+    link_mark: Option<links::mark::LinkMark>,
+    link_plain: Option<links::plain::LinkPlain>,
     emoji: Option<emoji::EmojiWire>,
     images: Option<image::ImageWire>,
     on_image: Option<image::ImagePress>,
@@ -421,7 +423,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, reveal: -1.0, streaming: false, on_link: None, on_highlight: None, presses: None, on_link_secondary: None, on_link_hover: None, link_menu: true, link_look: None, link_help: None, link_ring: None, code_link: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, wrap_code: false, wrap_anywhere: false, hard_breaks: false, smart: false, tentative: None, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, link_pill: None, emoji: None, images: None, on_image: None, missing_image: MissingImage::Glyph, missing_image_frame: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None, trailing_last_line: None }
+            diagram_frame: None, code_frame: None, diff_frame: None, code_wrap: None, quote_frame: None, front_matter_frame: None, details: None, link_favicon: None, link_pill: None, link_mark: None, link_plain: None, emoji: None, images: None, on_image: None, missing_image: MissingImage::Glyph, missing_image_frame: None, #[cfg(feature = "mermaid")] diagram_source_frame: None, text_links: None, trailing_last_line: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -827,6 +829,8 @@ impl Markdown {
             && self.details.is_none()
             && self.link_favicon.is_none()
             && self.link_pill.is_none()
+            && self.link_mark.is_none()
+            && self.link_plain.is_none()
             && self.emoji.is_none()
             && self.images.is_none()
             && self.on_image.is_none()
@@ -908,7 +912,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), next_diff: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, link_pill: self.link_pill, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, missing_image_frame: self.missing_image_frame, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, trailing_last_line: RefCell::new(self.trailing_last_line), flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame, diff_frame: self.diff_frame, quote_frame: self.quote_frame, front_matter_frame: self.front_matter_frame, details: self.details, link_favicon: self.link_favicon, link_pill: self.link_pill, link_mark: self.link_mark, link_plain: self.link_plain, emoji: self.emoji, images: self.images, on_image: self.on_image, missing_image: self.missing_image, missing_image_frame: self.missing_image_frame, #[cfg(feature = "mermaid")] diagram_source_frame: self.diagram_source_frame, trailing_last_line: RefCell::new(self.trailing_last_line), flow: Cell::default() };
         // The document reads the way its first words do; until any arrive, the way it was asked.
         let root = memo::with_renderer(&r, || {
             bidi::directed(r.blocks_with_dirs(&blocks, Some(&meta), &maps, &keys, true, &dirs), root_dir).selection_group(self.selectable)
@@ -920,6 +924,8 @@ impl Markdown {
     }
 }
 
+#[cfg(test)]
+mod fork_link_mark_tests;
 #[cfg(test)]
 mod fork_tests;
 #[cfg(test)]

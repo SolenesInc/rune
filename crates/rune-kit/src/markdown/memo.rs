@@ -327,7 +327,7 @@ fn compute_base(r: &Renderer) -> (u64, u64) {
     let Renderer {
         s, highlights, reveal, streaming, tasks_read_only, selectable, scroll_wide, wrap_anywhere, hard_breaks, missing_image, on_link, on_link_secondary, on_link_hover, link_menu,
         on_highlight: _,
-        link_look: _, link_help: _, link_ring: _, link_favicon: _, link_pill: _, emoji: _, code_link: _,
+        link_look: _, link_help: _, link_ring: _, link_favicon: _, link_pill: _, link_mark: _, link_plain: _, emoji: _, code_link: _,
         highlighter: _, sources: _, next_source: _, next_diff: _, tasks: _, next_task: _, on_task: _,
         #[cfg(feature = "mermaid")]
         diagram_frame: _,
@@ -454,6 +454,7 @@ impl Renderer {
     }
 
     fn hash_link_url(&self, url: &str, h: &mut PairHasher) {
+        self.hash_link_kind(url, h);
         if let Some(look) = &self.link_look {
             match look(url) {
                 None => 0u8.hash(h),
@@ -481,7 +482,7 @@ impl Renderer {
 
     pub(super) fn hash_inline_direct(&self, inl: &Inline, h: &mut PairHasher) -> bool {
         if inl.spans.iter().any(|s| matches!(s.2, Style::Math)) { return false; }
-        let resolved = self.with_code_links(inl);
+        let resolved = self.shown_links(inl);
         if !self.can_memo_links(!resolved.links.is_empty()) { return false; }
         (1u8, &*resolved).hash(h);
         self.hash_emoji(inl, h);
@@ -695,6 +696,7 @@ impl Renderer {
         match pre.filter(|p| cells.len() <= n && self.emoji.is_none() && (self.code_link.is_none() || p.flags & HAS_INLINE_CODE == 0)) {
             Some(p) => {
                 p.digest.hash(&mut h);
+                for url in &p.links { self.hash_link_kind(url, &mut h); }
                 if let Some(look) = &self.link_look {
                     for url in &p.links {
                         look(url).map(|(sp, _)| (sp.weight.map(f32::to_bits), sp.size.map(f32::to_bits), sp.mono, sp.italic)).hash(&mut h);
@@ -703,8 +705,9 @@ impl Renderer {
             }
             None => {
                 for inl in cells.iter().take(n) {
-                    let resolved = self.with_code_links(inl);
+                    let resolved = self.shown_links(inl);
                     resolved.hash(&mut h);
+                    for (_, _, url) in &resolved.links { self.hash_link_kind(url, &mut h); }
                     self.hash_emoji(inl, &mut h);
                     if let Some(look) = &self.link_look {
                         for (_, _, url) in &resolved.links {

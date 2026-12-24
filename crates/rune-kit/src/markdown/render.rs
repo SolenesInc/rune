@@ -67,6 +67,10 @@ pub(super) struct Renderer {
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
     /// `Markdown::link_pill`.
     pub(super) link_pill: Option<link_pill::LinkPill>,
+    /// `Markdown::link_mark`.
+    pub(super) link_mark: Option<links::mark::LinkMark>,
+    /// `Markdown::link_plain`.
+    pub(super) link_plain: Option<links::plain::LinkPlain>,
     /// `Markdown::emoji`.
     pub(super) emoji: Option<emoji::EmojiWire>,
     /// `Markdown::images`, `Markdown::image_frame` and `Markdown::missing_image`.

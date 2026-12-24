@@ -61,7 +61,7 @@ impl Renderer {
         let Some([size, gap]) = self.s.link_icon else { return e };
         for (a, b, url) in &inl.links {
             let Some(host) = link_host(url) else { continue };
-            if inl.text.get(*a..*b).is_none_or(|t| t.trim().is_empty()) {
+            if inl.text.get(*a..*b).is_none_or(|t| t.trim().is_empty()) || self.is_plain(url) || self.mark_of(url).is_some() {
                 continue;
             }
             let icon = match self.link_favicon.as_ref().filter(|_| host != "github.com").and_then(|f| f(url)) {

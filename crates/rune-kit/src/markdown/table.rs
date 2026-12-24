@@ -703,7 +703,7 @@ impl Renderer {
                 let spans = self.spans(inl, font);
                 // Unrounded, as a browser's table layout sums them; a hair over, so a cell at
                 // its column's natural width never wraps its last word.
-                let (min, max) = self.emoji_content_widths(inl, font, rune::text::content_widths(&inl.text, &spans, font));
+                let (min, max) = self.mark_content_widths(inl, &spans, font, self.emoji_content_widths(inl, font, rune::text::content_widths(&inl.text, &spans, font)));
                 // Closed code spans keep their non-hanging `CLOSE` padding in `inl.text`, so
                 // `content_widths` already counts it; only a streaming open code span whose
                 // closing pad was dropped by `stream::drop_closing_pad` still needs it added.

@@ -2,6 +2,9 @@
 use super::*;
 use rune::PointerPress;
 
+pub(super) mod mark;
+pub(super) mod plain;
+
 pub(super) type LinkWire = (Rc<dyn Fn(El) -> El>, Option<std::any::TypeId>);
 pub(super) type LinkLook = Rc<dyn Fn(&str) -> Option<(Span, LinkPaint)>>;
 pub(super) type LinkRing = Rc<dyn Fn(&str) -> Option<(Color, f32)>>;
@@ -226,7 +229,7 @@ impl Renderer {
                         .checked_sub(1)
                         .is_some_and(|i| b <= inl.links[i].1)
             })
-            .filter_map(|&(a, b, _)| f(inl.text[a..b].trim()).map(|url| (a, b, url)))
+            .filter_map(|&(a, b, _)| f(inl.text[a..b].trim()).filter(|url| !self.is_plain(url)).map(|url| (a, b, url)))
             .collect();
         if found.is_empty() {
             return std::borrow::Cow::Borrowed(inl);
@@ -286,7 +289,7 @@ impl Renderer {
         }
         let s = &self.s;
         let url = find_link_url(&inl.links, a, b);
-        if url.is_some_and(|u| self.pill_of(u).is_some()) {
+        if url.is_some_and(|u| self.is_plain(u) || self.pill_of(u).is_some()) {
             return Span::new(a, b);
         }
         if let Some((own, _)) = self.link_look.as_ref().and_then(|look| url.and_then(|u| look(u))) {
@@ -299,8 +302,8 @@ impl Renderer {
     /// The single place a link press is connected: each of `inl.links` becomes a pressable
     /// span of `e` (the text element holding it) reporting its destination.
     pub(super) fn wire_link(&self, mut e: El, inl: &Inline) -> El {
-        let inl = &*self.with_code_links(inl);
-        e = self.link_pills(e, inl);
+        let inl = &*self.shown_links(inl);
+        e = self.link_marks(self.link_pills(e, inl), inl);
         if let Some(ring) = self.link_ring.as_ref().filter(|_| !inl.links.is_empty()) {
             for (a, b, url) in &inl.links {
                 if let Some((color, width)) = ring(url) {

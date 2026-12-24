@@ -237,7 +237,7 @@ impl Renderer {
         e = e.text_highlights(self.text_highlights(&marks)).strikes(self.strikes_for(&inl.text, map).into_iter().map(|r| (r.start, r.end, None)));
         let e = self.wire_link(self.link_icons(e, inl), inl);
         let links: Vec<Range<usize>> = if self.on_link.is_some() || self.on_link_secondary.is_some() || self.on_link_hover.is_some() {
-            self.with_code_links(inl).links.iter().map(|(a, b, _)| *a..*b).collect()
+            self.shown_links(inl).links.iter().map(|(a, b, _)| *a..*b).collect()
         } else {
             Vec::new()
         };
