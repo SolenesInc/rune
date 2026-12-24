@@ -34,7 +34,7 @@ fn view(s: &App, _: &mut Cx<App>) -> El {
         .on_link(|s: &mut App, url| s.heard.push(format!("press {url}")))
         .on_link_secondary(|s: &mut App, url, _, _| s.heard.push(format!("menu {url}")))
         .on_link_hover(|s: &mut App, url, _, _| s.heard.extend(url.map(|u| format!("hover {u}"))))
-        .code_link(CODE_LINK, |code| code.starts_with("gone:").then(|| code.to_owned()))
+        .code_link(CODE_LINK, |code| (code.starts_with("gone:") || code.starts_with("agent:")).then(|| code.to_owned()))
         .link_help(|url| Some(url.to_owned()))
         .link_style(|_| Some((Span::new(0, 0).underline(LINE), LinkPaint::new().underline(HOVER_LINE))))
         .link_mark(move |url| {
@@ -130,6 +130,18 @@ fn a_link_with_an_icon_still_opens_and_copies_as_its_words_and_one_without_words
     rt.update(|_, tx| tx.select_all_text("md"));
     rt.frame(1.0);
     assert_eq!(rt.selected_text().as_deref(), Some("Ask Heron now."));
+}
+
+#[test]
+fn code_that_names_a_thing_takes_the_look_of_its_link_at_rest_and_under_the_pointer() {
+    let mut rt = shown(App::new("Ask `agent:heron` or run `cargo test`."), 480.0);
+    let (marks, resting) = (marks(&rt), underlines(&rt, LINE));
+    assert_eq!((marks.len(), resting.len(), links(&rt).len()), (1, 1, 1));
+    assert!((resting[0][0] - (marks[0][0] + 13.0)).abs() <= 1.0, "{marks:?} {resting:?}");
+    assert!(rt.instances.iter().any(|i| i.fill == CODE_LINK.premul_srgb(1.0)), "a look with no ink leaves the code link's");
+    rt.pointer_move(resting[0][0] + 10.0, resting[0][1] - 5.0);
+    rt.frame(1.0);
+    assert_eq!((underlines(&rt, LINE).len(), underlines(&rt, HOVER_LINE).len()), (0, 1));
 }
 
 #[test]

@@ -201,8 +201,9 @@ impl Markdown {
     /// that exists (markdown.tsx markInlineCode, markdown.css
     /// code[data-inline-code-kind="path"]):  maps the code's text to a link destination, or
     /// None to leave it code. Such code keeps its font but draws in color without its chip,
-    /// and is a link, underlined in color at 40% under the pointer. Code already in a link
-    /// stays the link's.
+    /// and is a link, underlined in color at 40% under the pointer. A look that
+    /// [`Self::link_style`] gives its destination goes over that, at rest and under the pointer.
+    /// Code already in a link stays the link's.
     pub fn code_link(mut self, color: Color, f: impl Fn(&str) -> Option<String> + 'static) -> Self {
         self.code_link = Some((Rc::new(f), color));
         self
@@ -274,7 +275,14 @@ impl Renderer {
         links: &[(usize, usize, String)],
     ) -> Option<Color> {
         let (_, color) = self.code_link.as_ref()?;
-        (code_ranges.binary_search(&(a, b)).is_ok() && find_link_url(links, a, b).is_some()).then_some(*color)
+        code_ranges.binary_search(&(a, b)).ok()?;
+        let look = self.look_of(find_link_url(links, a, b)?);
+        Some(look.and_then(|(resting, _)| resting.color).unwrap_or(*color))
+    }
+
+    /// What [`Markdown::link_style`] says about `url`.
+    fn look_of(&self, url: &str) -> Option<(Span, LinkPaint)> {
+        self.link_look.as_ref().and_then(|look| look(url))
     }
 
     pub(super) fn link_span_in(
@@ -284,15 +292,16 @@ impl Renderer {
         inl: &Inline,
         code_ranges: &[(usize, usize)],
     ) -> Span {
-        if let Some(color) = self.code_link_color_in(a, b, code_ranges, &inl.links) {
-            return Span { color: Some(color), ..Span::new(a, b) };
-        }
         let s = &self.s;
         let url = find_link_url(&inl.links, a, b);
+        if let Some(color) = self.code_link_color_in(a, b, code_ranges, &inl.links) {
+            let own = url.and_then(|u| self.look_of(u)).map_or(Span::new(a, b), |l| l.0);
+            return Span { start: a as u32, end: b as u32, color: Some(color), ..own };
+        }
         if url.is_some_and(|u| self.is_plain(u) || self.pill_of(u).is_some()) {
             return Span::new(a, b);
         }
-        if let Some((own, _)) = self.link_look.as_ref().and_then(|look| url.and_then(|u| look(u))) {
+        if let Some((own, _)) = url.and_then(|u| self.look_of(u)) {
             Span { start: a as u32, end: b as u32, ..own }
         } else {
             Span { color: Some(s.accent), underline: Some(s.link_underline), ..Span::new(a, b) }
@@ -320,13 +329,13 @@ impl Renderer {
             Some(c) => LinkPaint::new().color(c).underline(c),
             None => LinkPaint::new().underline(self.s.accent),
         };
-        let hover = |url: &str| self.link_look.as_ref().and_then(|f| f(url)).map_or(default, |l| l.1);
+        let hover = |url: &str, default| self.look_of(url).map_or(default, |l| l.1);
         let help = |url: &str| self.link_help.as_ref().and_then(|f| f(url)).unwrap_or_default();
         let code_ranges = self.code_link_ranges(inl);
         let hover_at = |a: usize, b: usize, url: &str| match self.code_link_color_in(a, b, &code_ranges, &inl.links) {
-            Some(c) => LinkPaint::new().underline(c.alpha(0.4)),
+            Some(c) => hover(url, LinkPaint::new().underline(c.alpha(0.4))),
             None if self.pill_of(url).is_some() => LinkPaint::new(),
-            None => hover(url),
+            None => hover(url, default),
         };
         let link = |a: usize, b: usize, url: &str| {
             let link = Link::new(a..b, url).hover(hover_at(a, b, url)).help(help(url));
