@@ -243,9 +243,9 @@ fn assistive_technology_focus_fires_with_focus_visible_and_preserves_a11y_tree()
     // Non-focusable observer must not advertise Focus action in the accessibility tree.
     let tree = rt.accessibility_tree();
     let obs = &tree.nodes.iter().find(|(_, n)| n.author_id() == Some("observer")).unwrap().1;
-    assert!(!obs.supports_action(accesskit::Action::Focus), "observer container must stay non-focusable in a11y tree");
+    assert!(!obs.supports_action(rune_a11y::Action::Focus), "observer container must stay non-focusable in a11y tree");
 
-    assert!(rt.accessibility_action("btn", accesskit::Action::Focus, None));
+    assert!(rt.accessibility_action("btn", rune_a11y::Action::Focus, None));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.log, vec![("btn", true, true), ("obs-within", true, true)]);
 }
@@ -680,4 +680,313 @@ fn any_variants_live_only_wake_after_and_idle_zero_work() {
     rt.frame(1.0 / 60.0);
     assert_eq!(*seen.borrow(), vec![("self", false), ("within", false)]);
     assert!(rt.wake_deadline().is_some(), "wake_after from on_focus_within_change_any must be scheduled immediately");
+}
+
+#[test]
+fn tx_focused_path_unfocused_and_root_single_key() {
+    assert_eq!(std::mem::size_of::<El>(), 160);
+    assert!(std::mem::size_of::<Tx>() <= 400);
+    assert_eq!(Tx::default().focused_path(), None);
+    assert_eq!(Tx::default().focused(), None);
+
+    // Keyed root element produces its single-key path.
+    let view_keyed = |_: &(), _: &mut Cx<()>| {
+        el().key("solo").role("button").label("Solo").focusable(true).size(120.0, 40.0)
+    };
+    let mut rt = Runtime::new((), view_keyed, (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let snap = |rt: &mut Runtime<()>| {
+        let mut out = (None, None, false);
+        rt.update(|_, tx| {
+            out = (tx.focused().map(str::to_owned), tx.focused_path().map(str::to_owned), tx.focus_within("solo"));
+        });
+        out
+    };
+    assert_eq!(snap(&mut rt), (None, None, false));
+    rt.update(|_, tx| tx.focus("solo", true));
+    rt.frame(1.0 / 60.0);
+    let elem_path = rt.elements().into_iter().find(|e| e.focused).unwrap().path;
+    assert_eq!(elem_path, "solo");
+    assert_eq!(snap(&mut rt), (Some("solo".into()), Some("solo".into()), true));
+    rt.update(|_, tx| tx.blur());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(snap(&mut rt), (None, None, false));
+
+    // Unkeyed root element reports "#0" for both focused() and focused_path().
+    let view_unkeyed = |_: &(), _: &mut Cx<()>| {
+        el().role("button").label("Root").focusable(true).size(120.0, 40.0)
+    };
+    let mut rt = Runtime::new((), view_unkeyed, (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(snap(&mut rt), (None, None, false));
+    tab(&mut rt, false);
+    let elem_path = rt.elements().into_iter().find(|e| e.focused).unwrap().path;
+    assert_eq!(elem_path, "#0");
+    assert_eq!(snap(&mut rt), (Some("#0".into()), Some("#0".into()), false));
+}
+
+#[test]
+fn tx_focused_path_disambiguates_shared_leaf_keys_and_matches_lifecycle() {
+    #[derive(Default)]
+    struct S {
+        editor: TextEdit,
+        toolbar: TextEdit,
+        key_seen: Vec<(Option<String>, Option<String>)>,
+        key_up_seen: Vec<(Option<String>, Option<String>, bool)>,
+        press_seen: Option<(Option<String>, Option<String>)>,
+        focus_log: Vec<(&'static str, bool, Option<String>, Option<String>)>,
+        within_log: Vec<(&'static str, bool, Option<String>)>,
+        poll_path: Option<String>,
+    }
+
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let style = TextStyle::new(14.0, 400.0);
+        col().key("app").w_full().h_full().padding(4.0).gap(4.0)
+            .child(
+                col().key("editor")
+                    .on_focus_within_change(|s: &mut S, w, tx| {
+                        s.within_log.push(("editor", w, tx.focused_path().map(str::to_owned)));
+                    })
+                    .child(
+                        text_input(&s.editor, style).key("input").label("Editor input").size(160.0, 24.0)
+                            .on_edit(|s: &mut S| &mut s.editor)
+                            .on_focus_change(|s: &mut S, f, tx| {
+                                s.focus_log.push(("editor/input", f, tx.focused().map(str::to_owned), tx.focused_path().map(str::to_owned)));
+                            }),
+                    )
+                    .child(
+                        el().role("button").label("Unkeyed").focusable(true).size(160.0, 20.0)
+                            .on_press(|s: &mut S, tx: &mut Tx| {
+                                s.press_seen = Some((tx.focused().map(str::to_owned), tx.focused_path().map(str::to_owned)));
+                            }),
+                    ),
+            )
+            .child(
+                col().key("toolbar")
+                    .on_focus_within_change(|s: &mut S, w, tx| {
+                        s.within_log.push(("toolbar", w, tx.focused_path().map(str::to_owned)));
+                    })
+                    .child(
+                        text_input(&s.toolbar, style).key("input").label("Toolbar input").size(160.0, 24.0)
+                            .on_edit(|s: &mut S| &mut s.toolbar)
+                            .on_focus_change(|s: &mut S, f, tx| {
+                                s.focus_log.push(("toolbar/input", f, tx.focused().map(str::to_owned), tx.focused_path().map(str::to_owned)));
+                            }),
+                    ),
+            )
+            .child(
+                col().key("list").child(
+                    col().key("row/0").child(
+                        el().key("edit").role("button").label("Edit").focusable(true).size(160.0, 20.0)
+                            .on_key_up(|s: &mut S, _, tx| {
+                                s.key_up_seen.push((
+                                    tx.focused().map(str::to_owned),
+                                    tx.focused_path().map(str::to_owned),
+                                    tx.focus_within("list/row/0/edit"),
+                                ));
+                                true
+                            }),
+                    ),
+                ),
+            )
+            .child(
+                col().key("article").child(
+                    text("Read docs").key("body").size(160.0, 20.0).focusable(true)
+                        .link(Link::new(0..9, "docs-link")),
+                ),
+            )
+    }
+
+    let mut rt = Runtime::new(S::default(), view, (240.0, 240.0), Env::new(true, 1.0));
+    rt.on_key = Some(|s, _, tx| {
+        s.key_seen.push((tx.focused().map(str::to_owned), tx.focused_path().map(str::to_owned)));
+        false
+    });
+    rt.poll = Some(|s, _, tx| {
+        s.poll_path = tx.focused_path().map(str::to_owned);
+        false
+    });
+    rt.frame(0.0);
+
+    let read = |rt: &mut Runtime<S>| {
+        let mut snap = (None, None, false, false, false);
+        rt.update(|_, tx| {
+            snap = (
+                tx.focused().map(str::to_owned),
+                tx.focused_path().map(str::to_owned),
+                tx.focus_within("editor/input"),
+                tx.focus_within("toolbar/input"),
+                tx.focus_within("input"),
+            );
+        });
+        snap
+    };
+
+    // Unfocused initially.
+    assert_eq!(read(&mut rt), (None, None, false, false, false));
+    assert_eq!(rt.state.poll_path, None);
+
+    // Programmatic focus on "editor" lands on "app/editor/input".
+    rt.update(|_, tx| tx.focus("editor", true));
+    rt.frame(1.0 / 60.0);
+    let editor_elem_path = rt.elements().into_iter().find(|e| e.focused).unwrap().path;
+    assert_eq!(editor_elem_path, "app/editor/input");
+    assert_eq!(read(&mut rt), (Some("input".into()), Some("app/editor/input".into()), true, false, true));
+    assert_eq!(rt.state.focus_log.last().unwrap(), &("editor/input", true, Some("input".into()), Some("app/editor/input".into())));
+    assert_eq!(rt.state.within_log.last().unwrap(), &("editor", true, Some("app/editor/input".into())));
+
+    // Global key handler and poll both see "app/editor/input" while leaf focused() is "input".
+    rt.state.key_seen.clear();
+    rt.key(KeyEvent { key: Key::Command('k'), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.key_seen, vec![(Some("input".into()), Some("app/editor/input".into()))]);
+    assert_eq!(rt.state.poll_path.as_deref(), Some("app/editor/input"));
+
+    // Programmatic transition to "toolbar" lands on "app/toolbar/input" — same leaf key "input", distinct path!
+    rt.state.focus_log.clear();
+    rt.state.within_log.clear();
+    rt.update(|_, tx| tx.focus("toolbar", true));
+    rt.frame(1.0 / 60.0);
+    let toolbar_elem_path = rt.elements().into_iter().find(|e| e.focused).unwrap().path;
+    assert_eq!(toolbar_elem_path, "app/toolbar/input");
+    assert_eq!(read(&mut rt), (Some("input".into()), Some("app/toolbar/input".into()), false, true, true));
+    // Both leave and enter focus-change callbacks observe post-transition focused_path.
+    assert_eq!(rt.state.focus_log, vec![
+        ("editor/input", false, Some("input".into()), Some("app/toolbar/input".into())),
+        ("toolbar/input", true, Some("input".into()), Some("app/toolbar/input".into())),
+    ]);
+    assert_eq!(rt.state.within_log, vec![
+        ("editor", false, Some("app/toolbar/input".into())),
+        ("toolbar", true, Some("app/toolbar/input".into())),
+    ]);
+    rt.state.key_seen.clear();
+    rt.key(KeyEvent { key: Key::Command('k'), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.key_seen, vec![(Some("input".into()), Some("app/toolbar/input".into()))]);
+    assert_eq!(rt.state.poll_path.as_deref(), Some("app/toolbar/input"));
+
+    // Programmatic blur clears both focused() and focused_path() inside callbacks, updates, and poll.
+    rt.state.focus_log.clear();
+    rt.state.within_log.clear();
+    rt.update(|_, tx| tx.blur());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(read(&mut rt), (None, None, false, false, false));
+    assert_eq!(rt.state.focus_log, vec![("toolbar/input", false, None, None)]);
+    assert_eq!(rt.state.within_log, vec![("toolbar", false, None)]);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.poll_path, None);
+
+    // Tab from unfocused: window on_key saw (None, None) on arrival; focus lands on app/editor/input.
+    rt.state.key_seen.clear();
+    tab(&mut rt, false);
+    assert_eq!(rt.state.key_seen, vec![(None, None)]);
+    assert_eq!(read(&mut rt).1.as_deref(), Some("app/editor/input"));
+
+    // Tab to unkeyed child in editor ("app/editor/#1"), then press verifies post-focus press tx.
+    tab(&mut rt, false);
+    let unkeyed_snap = read(&mut rt);
+    assert_eq!(unkeyed_snap.0.as_deref(), Some("#1"));
+    assert_eq!(unkeyed_snap.1.as_deref(), Some("app/editor/#1"));
+    let mut within_editor = false;
+    rt.update(|_, tx| within_editor = tx.focus_within("editor"));
+    assert!(within_editor);
+    let unkeyed_rect = rt.elements().into_iter().find(|e| e.path == "app/editor/#1").unwrap().rect;
+    click(&mut rt, unkeyed_rect[0] + unkeyed_rect[2] * 0.5, unkeyed_rect[1] + unkeyed_rect[3] * 0.5);
+    assert_eq!(rt.state.press_seen, Some((Some("#1".into()), Some("app/editor/#1".into()))));
+
+    // Escaped key containing '/' matches ElementInfo::path, and direct route_key_up with Tx::default()
+    // refreshes focused_path() and focus_within() atomically alongside focused().
+    rt.update(|_, tx| tx.focus("edit", true));
+    rt.frame(1.0 / 60.0);
+    let edit_elem_path = rt.elements().into_iter().find(|e| e.focused).unwrap().path;
+    assert_eq!(edit_elem_path, "app/list/#!row%2F0/edit");
+    assert_eq!(read(&mut rt).0.as_deref(), Some("edit"));
+    assert_eq!(read(&mut rt).1.as_deref(), Some("app/list/#!row%2F0/edit"));
+    let mut bare_tx = Tx::default();
+    assert!(rt.route_key_up(&KeyEvent { key: Key::Enter, mods: Mods::default() }, &mut bare_tx));
+    assert_eq!(rt.state.key_up_seen, vec![(Some("edit".into()), Some("app/list/#!row%2F0/edit".into()), true)]);
+
+    // Focused inline link: focused() returns link id, focused_path() returns host text element path,
+    // and focus_within() matches both the host path and the link id.
+    rt.update(|_, tx| tx.focus("docs-link", true));
+    rt.frame(1.0 / 60.0);
+    let mut link_snap = (None, None, false, false);
+    rt.update(|_, tx| {
+        link_snap = (
+            tx.focused().map(str::to_owned),
+            tx.focused_path().map(str::to_owned),
+            tx.focus_within("article/body"),
+            tx.focus_within("article/body/docs-link"),
+        );
+    });
+    assert_eq!(link_snap, (Some("docs-link".into()), Some("app/article/body".into()), true, true));
+
+    // Unkeyed root produces "#0/..." paths matching ElementInfo::path.
+    let unkeyed_root_view = |_: &(), _: &mut Cx<()>| {
+        col().size(200.0, 100.0)
+            .child(col().key("editor").child(el().key("input").focusable(true).size(80.0, 20.0)))
+            .child(col().key("toolbar").child(el().key("input").focusable(true).size(80.0, 20.0)))
+    };
+    let mut rt2 = Runtime::new((), unkeyed_root_view, (200.0, 100.0), Env::new(true, 1.0));
+    rt2.frame(0.0);
+    rt2.update(|_, tx| tx.focus("editor", true));
+    rt2.frame(1.0 / 60.0);
+    let mut p_ed = None;
+    rt2.update(|_, tx| p_ed = tx.focused_path().map(str::to_owned));
+    assert_eq!(p_ed.as_deref(), Some("#0/editor/input"));
+    rt2.update(|_, tx| tx.focus("toolbar", true));
+    rt2.frame(1.0 / 60.0);
+    let mut p_tb = None;
+    rt2.update(|_, tx| p_tb = tx.focused_path().map(str::to_owned));
+    assert_eq!(p_tb.as_deref(), Some("#0/toolbar/input"));
+}
+
+#[test]
+fn tx_focus_cache_reuses_rc_and_updates_on_change_link_and_blur() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        col().key("app").size(240.0, 120.0)
+            .child(el().key("alpha").focusable(true).size(60.0, 20.0))
+            .child(el().key("beta").focusable(true).size(60.0, 20.0))
+            .child(
+                text("docs and info")
+                    .key("body").size(160.0, 20.0).focusable(true)
+                    .link(Link::new(0..4, "docs-link"))
+                    .link(Link::new(9..13, "info-link")),
+            )
+    }
+    let snap = |rt: &mut Runtime<()>| {
+        let mut out = (None, None, None);
+        rt.update(|_, tx| out = (tx.focused.clone(), tx.focused_path.clone(), tx.focused_link.clone()));
+        out
+    };
+    let mut rt = Runtime::new((), view, (240.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus("alpha", true));
+    rt.frame(1.0 / 60.0);
+    let (f0, p0, l0) = snap(&mut rt);
+    let (f1, p1, l1) = snap(&mut rt);
+    assert_eq!((f0.as_deref(), p0.as_deref(), l0.as_deref()), (Some("alpha"), Some("app/alpha"), None));
+    assert!(Rc::ptr_eq(f0.as_ref().unwrap(), f1.as_ref().unwrap()));
+    assert!(Rc::ptr_eq(p0.as_ref().unwrap(), p1.as_ref().unwrap()));
+    assert!(l1.is_none());
+
+    rt.update(|_, tx| tx.focus("beta", true));
+    rt.frame(1.0 / 60.0);
+    let (fb, pb, lb) = snap(&mut rt);
+    assert_eq!((fb.as_deref(), pb.as_deref(), lb.as_deref()), (Some("beta"), Some("app/beta"), None));
+
+    rt.update(|_, tx| tx.focus("docs-link", true));
+    rt.frame(1.0 / 60.0);
+    let (fl0, pl0, ll0) = snap(&mut rt);
+    assert_eq!((fl0.as_deref(), pl0.as_deref(), ll0.as_deref()), (Some("docs-link"), Some("app/body"), Some("docs-link")));
+    assert!(Rc::ptr_eq(fl0.as_ref().unwrap(), ll0.as_ref().unwrap()));
+    rt.update(|_, tx| tx.focus("info-link", true));
+    rt.frame(1.0 / 60.0);
+    let (fl2, pl2, ll2) = snap(&mut rt);
+    assert_eq!((fl2.as_deref(), pl2.as_deref(), ll2.as_deref()), (Some("info-link"), Some("app/body"), Some("info-link")));
+    assert!(Rc::ptr_eq(pl0.as_ref().unwrap(), pl2.as_ref().unwrap()));
+
+    rt.update(|_, tx| tx.blur());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(snap(&mut rt), (None, None, None));
 }

@@ -17,10 +17,10 @@ mod mac {
     use std::process::Command;
     use std::time::Duration;
 
-    use block2::{Block, RcBlock};
-    use objc2::{MainThreadMarker, class, msg_send, runtime::AnyObject};
-    use objc2_app_kit::NSApplication;
     use rune::{App, AppSpec, el};
+    use rune_objc::app_kit::NSApplication;
+    use rune_objc::foundation::NSThread;
+    use rune_objc::{AnyObject, RcBlock, Retained, class, msg_send};
 
     const CASE: &str = "RUNE_NESTED_LOOP_CASE";
     /// `NSEventMaskAny`.
@@ -30,7 +30,7 @@ mod mac {
     unsafe extern "C" {
         static kCFRunLoopDefaultMode: *const c_void;
         fn CFRunLoopGetMain() -> *mut c_void;
-        fn CFRunLoopPerformBlock(rl: *mut c_void, mode: *const c_void, block: &Block<dyn Fn()>);
+        fn CFRunLoopPerformBlock(rl: *mut c_void, mode: *const c_void, block: *const c_void);
         fn CFRunLoopWakeUp(rl: *mut c_void);
         fn CFRelease(cf: *const c_void);
     }
@@ -68,20 +68,22 @@ mod mac {
         // SAFETY: main-thread CoreFoundation calls; CFRunLoopPerformBlock copies the block.
         unsafe {
             let rl = CFRunLoopGetMain();
-            CFRunLoopPerformBlock(rl, kCFRunLoopDefaultMode, &block);
+            CFRunLoopPerformBlock(rl, kCFRunLoopDefaultMode, block.as_raw());
             CFRunLoopWakeUp(rl);
         }
     }
 
-    fn shared_app() -> objc2::rc::Retained<NSApplication> {
-        NSApplication::sharedApplication(MainThreadMarker::new().expect("main thread"))
+    fn shared_app() -> Retained<NSApplication> {
+        assert!(NSThread::is_main_thread(), "main thread");
+        // SAFETY: checked above to run on the main thread.
+        unsafe { NSApplication::shared_application() }
     }
 
     fn terminate() {
         // SAFETY: main-thread AppKit call: a real -[NSApplication terminate:nil].
         unsafe {
             let nil: *mut AnyObject = std::ptr::null_mut();
-            let _: () = msg_send![&*shared_app(), terminate: nil];
+            let _: () = msg_send![shared_app().as_objc_ptr(), terminate: nil];
         }
     }
 
@@ -95,9 +97,9 @@ mod mac {
             // live Foundation objects, and a returned event is sent on as AppKit's loop does.
             unsafe {
                 let until: *mut AnyObject = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
-                let event: *mut AnyObject = msg_send![&*app, nextEventMatchingMask: ANY_EVENT, untilDate: until, inMode: NSDefaultRunLoopMode, dequeue: true];
+                let event: *mut AnyObject = msg_send![app.as_objc_ptr(), nextEventMatchingMask: ANY_EVENT, untilDate: until, inMode: NSDefaultRunLoopMode, dequeue: true];
                 if !event.is_null() {
-                    let _: () = msg_send![&*app, sendEvent: event];
+                    let _: () = msg_send![app.as_objc_ptr(), sendEvent: event];
                 }
             }
         }
@@ -107,7 +109,7 @@ mod mac {
         // SAFETY: main-thread Foundation calls posting AppKit's notification for the shared app.
         unsafe {
             let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-            let _: () = msg_send![center, postNotificationName: NSApplicationWillTerminateNotification, object: &*app];
+            let _: () = msg_send![center, postNotificationName: NSApplicationWillTerminateNotification, object: app.as_objc_ptr()];
         }
         eprintln!("WILL_TERMINATE_POSTED");
         on_default_mode(|| eprintln!("LEFTOVER_RAN"));

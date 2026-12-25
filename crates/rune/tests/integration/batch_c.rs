@@ -87,7 +87,7 @@ fn optical_size_uses_points_and_variations_reach_parley_and_raster_cache() {
     let device = system.layout_rich("Hello 0123", &[], style.optical_sizing(rune::OpticalSize::FontDefault), 2.0, None);
     let auto = system.layout_rich("Hello 0123", &[], style, 2.0, None);
     let explicit = system.layout_rich("Hello 0123", &[], style.variations("'opsz' 13"), 2.0, None);
-    let coords = |l: &parley::Layout<rune::text::Ink>| l.lines().next().unwrap().runs().next().unwrap().normalized_coords().to_vec();
+    let coords = |l: &rune::text::BrokenParagraph| l.lines().next().unwrap().runs().next().unwrap().normalized_coords().to_vec();
     assert_eq!(coords(&point1), coords(&point2));
     assert_eq!(coords(&explicit), coords(&point2));
     assert_eq!(coords(&auto), coords(&point2));
@@ -107,13 +107,13 @@ fn os_motion_preference_updates_and_view_can_override_it() {
     let mut rt = Runtime::new(None, view, (100.0, 100.0), Env::default());
     assert!(!rt.system_reduced_motion());
     rt.set_system_reduced_motion(true);
-    rt.frame(0.0); assert!(rt.reduced_motion);
-    rt.set_system_reduced_motion(false); rt.frame(0.0); assert!(!rt.reduced_motion);
-    rt.set_system_reduced_motion(true); rt.frame(0.0); assert!(rt.reduced_motion);
-    rt.update(|s, _| *s = Some(false)); rt.frame(0.0); assert!(!rt.reduced_motion);
+    rt.frame(0.0); assert!(rt.reduced_motion());
+    rt.set_system_reduced_motion(false); rt.frame(0.0); assert!(!rt.reduced_motion());
+    rt.set_system_reduced_motion(true); rt.frame(0.0); assert!(rt.reduced_motion());
+    rt.update(|s, _| *s = Some(false)); rt.frame(0.0); assert!(!rt.reduced_motion());
     assert!(rt.system_reduced_motion(), "a commit override doesn't change the OS preference");
     assert_eq!(rt.elements()[0].text.as_deref(), Some("true"));
-    rt.update(|s, _| *s = None); rt.frame(0.0); assert!(rt.reduced_motion);
+    rt.update(|s, _| *s = None); rt.frame(0.0); assert!(rt.reduced_motion());
 }
 
 #[test]

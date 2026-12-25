@@ -17,8 +17,10 @@ use super::*;
 use crate::el::col;
 use crate::{TextStyle, text};
 
-/// The gated walk's depth: every sequence up to this many letters.
-const LENGTH: usize = 5;
+mod reset_tests;
+
+/// The gated walk's depth: every sequence up to this many letters (keeps `-O0` unit runs fast).
+const LENGTH: usize = 4;
 /// The ignored deep run's depth: the same walk, one letter further.
 const DEEP: usize = 6;
 /// `El::reveal`: seconds each word takes to fade.
@@ -123,13 +125,15 @@ struct Dev {
 #[derive(Clone, Debug, PartialEq)]
 struct DevReveal {
     len: usize,
-    words: Vec<(u32, f64)>,
-    fade: f32,
+    prefix: String,
+    words: Vec<crate::runtime::motion::reveal_phase::FadingUnit>,
 }
 
 impl Dev {
-    /// `commit/apply.rs`'s reveal block, as it was.
+    /// `commit/apply.rs`'s reveal block, as it was (with prefix-hash rewrite detection and
+    /// per-word fade duration continuity and explicit zero-duration resets).
     fn commit(&mut self, content: &str, was_present: bool, instant: bool, now: f64, facts: Facts) {
+        use crate::runtime::motion::reveal_phase::FadingUnit;
         // Dev's `if spec.reveal >= 0.0`: a text with its reveal off keeps whatever it had, its
         // length included, so bytes that arrived meanwhile fade in when it comes back.
         if !facts.reveal {
@@ -138,23 +142,28 @@ impl Dev {
         let fade = facts.fade;
         // The walk's window keeps every commit's motion, so no commit is unprompted.
         let mounted_late = !was_present && !instant;
-        let st = self.state.get_or_insert_with(|| DevReveal {
-            len: if mounted_late { 0 } else { content.len() },
-            words: Vec::new(),
-            fade,
+        let st = self.state.get_or_insert_with(|| {
+            let len = if mounted_late { 0 } else { content.len() };
+            DevReveal {
+                len,
+                prefix: content[..len].to_owned(),
+                words: Vec::new(),
+            }
         });
-        st.fade = fade;
-        if instant || content.len() < st.len || !content.is_char_boundary(st.len) {
+        prune_words_per_fade(&mut st.words, now);
+        if instant || fade == 0.0 || content.len() < st.len || !content.is_char_boundary(st.len) || !content.starts_with(&st.prefix) {
             st.len = content.len();
+            st.prefix.clear();
+            st.prefix.push_str(content);
             st.words.clear();
         } else if content.len() > st.len && fade > 0.0 {
             let mut starts = Vec::new();
             word_starts(content, st.len, &mut starts);
-            let own = st.words.last().map_or(now, |w| w.1.max(now));
+            let own = st.words.last().map_or(now, |w| w.start.max(now));
             let chained = !facts.time_scaled && self.chain - now <= f64::from(fade);
             let chain = if chained { self.chain.max(now) } else { now };
             let queued = ((chain - now) / 0.0055) as usize;
-            let pending = st.words.iter().filter(|w| w.1 > now).count() + starts.len() + queued;
+            let pending = st.words.iter().filter(|w| w.start > now).count() + starts.len() + queued;
             let stagger = if facts.reduced_motion {
                 0.0
             } else {
@@ -163,33 +172,33 @@ impl Dev {
             };
             let mut tn = if chain > own { chain + stagger } else { own };
             for b in starts {
-                st.words.push((b, tn));
+                st.words.push(FadingUnit::new(b, tn, fade));
                 tn += stagger;
             }
             if !facts.time_scaled && let Some(last) = st.words.last() {
-                self.chain = self.chain.max(last.1);
+                self.chain = self.chain.max(last.start);
             }
             st.len = content.len();
+            st.prefix.clear();
+            st.prefix.push_str(content);
         } else {
             st.len = content.len();
+            st.prefix.clear();
+            st.prefix.push_str(content);
         }
     }
 
-    /// `reveals_active`'s step, as it was.
+    /// `reveals_active`'s step, as it was, plus the finished prefix leaving.
     fn tick(&mut self, now: f64) {
         let Some(st) = &mut self.state else { return };
-        let fade = st.fade as f64;
-        let done = st.words.iter().take_while(|w| now - w.1 >= fade).count();
-        if done > 0 && done == st.words.len() {
-            st.words.clear();
-        }
+        prune_words_per_fade(&mut st.words, now);
     }
 
     /// `sync_time_scales`: its clock changed scale, so its word times move by `shift`.
     fn shift(&mut self, shift: f64) {
         let Some(st) = &mut self.state else { return };
         for w in &mut st.words {
-            w.1 += shift;
+            w.start += shift;
         }
     }
 
@@ -199,21 +208,32 @@ impl Dev {
     /// A word's alpha, as `reveal_alpha` gave it.
     fn alpha(&self, byte: u32, now: f64) -> f32 {
         let Some(st) = &self.state else { return 1.0 };
-        let i = st.words.partition_point(|w| w.0 <= byte);
+        let i = st.words.partition_point(|w| w.byte <= byte);
         if i == 0 {
             return 1.0;
         }
-        let t0 = st.words[i - 1].1;
-        if st.fade <= 0.0 {
-            return if now >= t0 { 1.0 } else { 0.0 };
+        let w = st.words[i - 1];
+        if w.fade <= 0.0 {
+            return if now >= w.start { 1.0 } else { 0.0 };
         }
-        ease_out(((now - t0) / st.fade as f64) as f32)
+        ease_out(((now - w.start) / f64::from(w.fade)) as f32)
     }
 }
 
-/// `word_starts`, as it was.
+/// Drops the words fully shown at `now` under their scheduled fade duration.
+fn prune_words_per_fade(words: &mut Vec<crate::runtime::motion::reveal_phase::FadingUnit>, now: f64) {
+    let done = words
+        .iter()
+        .take_while(|w| if w.fade <= 0.0 { now >= w.start } else { now - w.start >= f64::from(w.fade) })
+        .count();
+    if done > 0 {
+        words.drain(..done);
+    }
+}
+
+/// `word_starts`, as it was, but for the byte before `from` carrying the word across a split.
 fn word_starts(s: &str, from: usize, out: &mut Vec<u32>) {
-    let mut prev_space = true;
+    let mut prev_space = s.get(..from).and_then(|p| p.chars().next_back()).is_none_or(char::is_whitespace);
     for (i, c) in s[from..].char_indices() {
         let space = c.is_whitespace();
         if !space && prev_space {
@@ -348,7 +368,7 @@ impl Walk {
     /// The visible reveal and the fade state, against dev's.
     fn compare(&mut self) -> Result<(), String> {
         let path = self.doc.path();
-        let node = self.rt.tree.nodes.iter().find(|n| n.path == path).map(|n| n.id);
+        let node = self.rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == path).map(|n| n.id);
         if let Some(id) = node {
             self.id = Some(id);
         }
@@ -367,9 +387,6 @@ impl Walk {
                 let words = phase.words();
                 if words != st.words.as_slice() {
                     return Err(format!("words {words:?}, dev {:?}", st.words));
-                }
-                if let RevealPhase::Fading { fade, .. } = phase && *fade != st.fade {
-                    return Err(format!("fade {fade}, dev {}", st.fade));
                 }
             }
             (phase, st) => return Err(format!("reveal {phase:?}, dev {st:?}")),
@@ -427,12 +444,12 @@ fn every_deeper_sequence_of_streaming_events_leaves_what_dev_left() {
 fn a_chunk_fades_its_words_and_the_chain_follows() {
     let mut walk = Walk::new();
     walk.play(Letter::Chunk).unwrap();
-    let id = walk.rt.tree.nodes.iter().find(|n| n.path == walk.doc.path()).unwrap().id;
+    let id = walk.rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == walk.doc.path()).unwrap().id;
     let RevealPhase::Fading { words, .. } = walk.rt.motion.reveals_map().get(&id).unwrap() else {
         panic!("a chunk's words fade");
     };
     assert_eq!(words.len(), CHUNK, "every word of the chunk fades");
-    assert!(walk.rt.motion.reveal_chain_until() >= words.last().unwrap().1, "the chain holds the newest word");
+    assert!(walk.rt.motion.reveal_chain_until() >= words.last().unwrap().start, "the chain holds the newest word");
     let now = walk.rt.scene.store().node_time(id);
     assert!(walk.rt.motion.reveal_chain_until() - now > f64::from(FADE), "a chunk's run outlasts a fade, so a later one meets a chain longer than it");
 }
@@ -443,10 +460,10 @@ fn a_remount_starts_its_words_from_none() {
     let mut walk = Walk::new();
     walk.play(Letter::Chunk).unwrap();
     walk.play(Letter::Remount).unwrap();
-    let id = walk.rt.tree.nodes.iter().find(|n| n.path == walk.doc.path()).unwrap().id;
+    let id = walk.rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == walk.doc.path()).unwrap().id;
     let phase = walk.rt.motion.reveals_map().get(&id).unwrap();
     let RevealPhase::Fading { words, .. } = phase else { panic!("a remount fades its words in") };
-    assert_eq!(words.first().unwrap().0, 0, "it starts at its first word");
+    assert_eq!(words.first().unwrap().byte, 0, "it starts at its first word");
 }
 
 /// A keyed child that comes back after its parent unmounted instantly keeps its words: the
@@ -467,7 +484,7 @@ fn a_returning_child_keeps_its_words_after_an_instant_parent_unmount() {
     rt.update(|s, _| s.parent = true);
     rt.frame(0.0);
     rt.frame(0.1);
-    let id = rt.tree.nodes.iter().find(|n| n.path == "root/p/t").unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/p/t").unwrap().id;
     assert!(rt.motion.reveals_map().get(&id).is_some_and(|p| p.caught_up(5)), "the first words have shown");
     rt.update(|s, tx| {
         s.parent = false;
@@ -477,7 +494,7 @@ fn a_returning_child_keeps_its_words_after_an_instant_parent_unmount() {
     assert!(rt.motion.reveals_map().contains_key(&id), "the unmounted child keeps its reveal state");
     rt.update(|s, _| s.parent = true);
     rt.frame(0.0);
-    let back = rt.tree.nodes.iter().find(|n| n.path == "root/p/t").unwrap().id;
+    let back = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/p/t").unwrap().id;
     assert_eq!(back, id, "the same key returns under the same id");
     let phase = rt.motion.reveals_map().get(&id).unwrap();
     assert!(phase.caught_up(5), "it comes back showing its words, not replaying them: {phase:?}");
@@ -498,7 +515,7 @@ fn an_instant_commit_clears_a_fade() {
     rt.frame(0.0);
     rt.update(|s, _| s.longer = true);
     rt.frame(0.0);
-    let id = rt.tree.nodes.iter().find(|n| n.path == "root/t").unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/t").unwrap().id;
     assert!(rt.motion.reveals_map().get(&id).is_some_and(RevealPhase::fading), "the new words fade");
     rt.update(|_, tx| tx.instant());
     rt.frame(0.0);
@@ -521,8 +538,41 @@ fn an_unprompted_commit_lands_a_new_text_whole() {
     rt.frame(0.0);
     rt.update(|s, _| s.shown = true);
     rt.frame(0.0);
-    let id = rt.tree.nodes.iter().find(|n| n.path == "root/t").unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/t").unwrap().id;
     assert!(rt.motion.reveals_map().get(&id).is_some_and(|p| p.caught_up(7)), "no input caused it, so it shows whole");
+}
+
+/// A live text that grows during a commit no input caused keeps fading its appended words:
+/// only an explicit `Tx::instant` (or a rewrite that cuts the old end) shows them whole.
+#[test]
+fn an_unprompted_append_keeps_a_live_text_fading() {
+    #[derive(Default)]
+    struct S {
+        content: String,
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        col().key("root").w(300.0).child(text(s.content.clone()).key("t").w_full().wrap().reveal(FADE))
+    }
+    let mut rt = Runtime::new(S { content: "hello".to_owned() }, view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.motion.motion_needs_cause = true;
+    rt.frame(0.0);
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/t").unwrap().id;
+    assert!(rt.motion.reveals_map().get(&id).is_some_and(|p| p.caught_up(5)), "the first commit lands it whole");
+    rt.update(|s, _| s.content = "hello world".to_owned());
+    rt.frame(1.0 / 60.0);
+    let phase = rt.motion.reveals_map().get(&id).expect("a live text keeps reveal state");
+    assert!(phase.fading(), "an unprompted append keeps fading: {phase:?}");
+    assert_eq!(phase.shown(), "hello world".len());
+    assert!(phase.words().iter().any(|w| w.byte == 6), "the appended word fades: {:?}", phase.words());
+    rt.update(|s, tx| {
+        s.content = "hello world again".to_owned();
+        tx.instant();
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.motion.reveals_map().get(&id).is_some_and(|p| p.caught_up("hello world again".len())),
+        "an explicit instant still shows the rewrite whole",
+    );
 }
 
 /// A byte that no longer starts a word shows whole: dev's boundary check clears the fade rather
@@ -540,7 +590,7 @@ fn a_cut_through_a_character_shows_whole() {
     rt.frame(0.0);
     rt.update(|s, _| s.content = "aaa bbbb".to_owned());
     rt.frame(0.0);
-    let id = rt.tree.nodes.iter().find(|n| n.path == "root/t").unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/t").unwrap().id;
     assert!(rt.motion.reveals_map().get(&id).is_some_and(RevealPhase::fading), "the first chunk fades");
     // Byte 8 is inside "é" (bytes 7 and 8) now, so the old end still fading can't be kept.
     rt.update(|s, _| s.content = "aaaaaaaé".to_owned());
@@ -605,7 +655,7 @@ impl Driven {
     }
 
     fn id(&self) -> Option<NodeId> {
-        self.rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("t")).map(|n| n.id)
+        self.rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("t")).map(|n| n.id)
     }
 
     /// The text's clock, which a commit and the frame step both read.
@@ -664,9 +714,6 @@ impl Driven {
                 if phase.fading() != !st.words.is_empty() {
                     return Err(format!("fading {}, dev words {:?}", phase.fading(), st.words));
                 }
-                if let RevealPhase::Fading { fade, .. } = phase && *fade != st.fade {
-                    return Err(format!("fade {fade}, dev {}", st.fade));
-                }
             }
             (phase, st) => return Err(format!("reveal {phase:?}, dev {st:?}")),
         }
@@ -702,7 +749,7 @@ fn a_reveal_turned_off_mid_fade_keeps_what_arrives_for_later() {
     w.tick(1.0).unwrap();
     w.set(|s| s.content = "a b c d  ef".to_owned()).unwrap();
     w.set(|s| s.reveal = FADE).unwrap();
-    assert!(w.rt.motion.reveals_map().values().any(|p| p.words().iter().any(|w| w.0 >= 8)), "the bytes that arrived while off fade in: {:?}", w.rt.motion.reveals_map());
+    assert!(w.rt.motion.reveals_map().values().any(|p| p.words().iter().any(|w| w.byte >= 8)), "the bytes that arrived while off fade in: {:?}", w.rt.motion.reveals_map());
     w.set(|s| s.content = "a b c d  efg".to_owned()).unwrap();
     w.tick(0.3).unwrap();
 }
@@ -711,9 +758,13 @@ fn a_reveal_turned_off_mid_fade_keeps_what_arrives_for_later() {
 #[test]
 fn a_reveal_of_zero_shows_future_words_whole() {
     let mut w = Driven::new(Stream::streamed("a b"));
+    w.set(|s| s.content.push_str(" c")).unwrap();
+    w.tick(0.01).unwrap();
+    assert!(w.rt.motion.reveal_fading(w.id().unwrap()));
     w.set(|s| s.reveal = 0.0).unwrap();
     w.set(|s| s.content = "a b c d".to_owned()).unwrap();
-    w.set(|s| s.content = "a b c d e".to_owned()).unwrap();
+    w.set(|s| { s.reveal = FADE; s.content.push_str(" e"); }).unwrap();
+    assert_eq!(w.rt.motion.reveal_fade(w.id().unwrap()).unwrap().first_fading_byte(), Some(8));
     w.tick(0.1).unwrap();
 }
 
@@ -735,7 +786,7 @@ fn a_reveal_of_zero_under_reduced_motion_adds_no_fade() {
     }
     let mut rt = Runtime::new(ZeroStream { content: "a b".to_owned(), show_second: false }, view, (300.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("t")).unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("t")).unwrap().id;
     for next in ["a b c d", "a b c d e f"] {
         rt.update(|s, _| s.content = next.to_owned());
         let animating = rt.frame(1.0 / 60.0);
@@ -751,7 +802,7 @@ fn a_reveal_of_zero_under_reduced_motion_adds_no_fade() {
     }
     rt.update(|s, _| s.show_second = true);
     rt.frame(1.0 / 60.0);
-    let id2 = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("t2")).unwrap().id;
+    let id2 = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("t2")).unwrap().id;
     let phase2 = rt.motion.reveals_map().get(&id2).expect("entering text reveal state");
     assert!(!phase2.fading() && phase2.words().is_empty(), "newly mounted reveal(0.0) under reduced motion must stay Idle: {phase2:?}");
     assert_eq!(rt.motion.anim_sources & AnimSource::REVEAL, 0);
@@ -763,7 +814,7 @@ fn reduced_motion_fades_every_word_together() {
     let mut w = Driven::new(Stream::streamed("a b"));
     w.set(|s| s.reduced = true).unwrap();
     w.set(|s| s.content = "a b c d e f".to_owned()).unwrap();
-    let times: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.1)).collect();
+    let times: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.start)).collect();
     assert!(times.len() > 1, "the chunk's words fade: {times:?}");
     assert!(times.windows(2).all(|p| p[0] == p[1]), "no stagger, so they start together: {times:?}");
     // Short reveal (FADE = 0.05) keeps its 0.05 s duration rather than stretching to 0.15 s.
@@ -784,21 +835,21 @@ fn reduced_motion_fades_every_word_together() {
 fn a_paused_clock_freezes_the_fade_and_its_resume_shifts_the_words() {
     let mut w = Driven::new(Stream::streamed("a b"));
     w.set(|s| s.content = "a b c d".to_owned()).unwrap();
-    let before: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.1)).collect();
+    let before: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.start)).collect();
     let chain = w.rt.motion.reveal_chain_until();
     w.set(|s| s.paused = true).unwrap();
     w.tick(0.2).unwrap();
-    assert_eq!(before, w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.1)).collect::<Vec<_>>(), "a frozen clock doesn't fade");
+    assert_eq!(before, w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.start)).collect::<Vec<_>>(), "a frozen clock doesn't fade");
     w.set(|s| s.content = "a b c d e".to_owned()).unwrap();
     let frozen = w.now();
     w.set(|s| s.content = "a b c d e f".to_owned()).unwrap();
-    let added: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().filter(|w| w.0 >= 9).map(|w| w.1)).collect();
+    let added: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().filter(|w| w.byte >= 9).map(|w| w.start)).collect();
     assert!(added.iter().all(|t| *t >= frozen), "a chunk on a scaled clock starts at its own time: {added:?} from {frozen}");
     assert_eq!(chain, w.rt.motion.reveal_chain_until(), "a scaled clock never joins the chain");
     w.set(|s| s.paused = false).unwrap();
     let resumed = w.now();
     assert!(resumed > frozen, "the clock jumped on resume: {resumed} from {frozen}");
-    let shifted: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.1)).collect();
+    let shifted: Vec<f64> = w.rt.motion.reveals_map().values().flat_map(|p| p.words().iter().map(|w| w.start)).collect();
     assert!(shifted.iter().zip(&before).all(|(a, b)| a - b >= resumed - frozen - 1e-9), "every word moved with the clock: {shifted:?} from {before:?}");
     w.tick(0.2).unwrap();
     w.set(|s| s.content = "a b c d e f g".to_owned()).unwrap();
@@ -844,7 +895,7 @@ fn removed_children_keep_at_most_the_newest_reveals() {
     rt.frame(0.0);
     assert!(rt.tree.path_ids.len() <= mounted + REVEALS_KEPT, "{} ids kept for {mounted} mounted paths", rt.tree.path_ids.len());
     let newest = format!("root/p{}/t", count.saturating_sub(1));
-    assert!(rt.tree.path_ids.contains_key(&newest), "the newest key's reveal stays for a return");
+    assert!(rt.tree.path_ids.contains_key(newest.as_str()), "the newest key's reveal stays for a return");
     assert!(!rt.tree.path_ids.contains_key("root/p0/t"), "the oldest key's reveal left with its path");
 }
 
@@ -874,7 +925,7 @@ fn a_child_returning_within_the_bound_keeps_its_words() {
     rt.update(|s, _| s.parent = true);
     rt.frame(0.0);
     rt.frame(0.1);
-    let id = rt.tree.nodes.iter().find(|n| n.path == "root/p/t").unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/p/t").unwrap().id;
     assert!(rt.motion.reveals_map().get(&id).is_some_and(|p| p.caught_up(5)), "the first words have shown");
     rt.update(|s, tx| {
         s.parent = false;
@@ -897,7 +948,7 @@ fn a_child_returning_within_the_bound_keeps_its_words() {
     assert!(rt.motion.reveals_map().contains_key(&id), "the returning child's reveal is still within the bound");
     rt.update(|s, _| s.parent = true);
     rt.frame(0.0);
-    let back = rt.tree.nodes.iter().find(|n| n.path == "root/p/t").unwrap().id;
+    let back = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.path == "root/p/t").unwrap().id;
     assert_eq!(back, id, "the same key returns under the same id");
     let phase = rt.motion.reveals_map().get(&back).unwrap();
     assert!(phase.caught_up(5), "it comes back showing its words, not replaying them: {phase:?}");

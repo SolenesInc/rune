@@ -1,7 +1,7 @@
 //! End-to-end test of `rune::watch_display_queue` against a live Wayland compositor (such as
 //! `weston --backend=headless` in a container or a real Wayland desktop). Binds a secondary
-//! `wayland_client::EventQueue` on winit's `wl_display` via `WindowHandle::with_raw_display_handle`
-//! + `Backend::from_foreign_display`, registers `rune::watch_display_queue`, sends
+//! `wayland_client::EventQueue` on winit's `wl_display` via `WindowHandle::with_raw_display_handle` +
+//! `Backend::from_foreign_display`, registers `rune::watch_display_queue`, sends
 //! `wl_display.get_registry` + `wl_display.sync`, and verifies both arrive on the UI thread
 //! without a reader thread and that watch closures drop strictly before `App::on_display_close`.
 //! Runs only when `RUNE_GUI_TESTS=1` and `WAYLAND_DISPLAY` are set.
@@ -18,10 +18,10 @@ mod wayland {
     use std::time::Duration;
     use rune::{App, AppSpec, CpuFirst, DisplayQueueWatch, el};
     use rune::raw_window_handle::RawDisplayHandle;
-    use wayland_backend::client::Backend;
-    use wayland_client::protocol::wl_callback::{self, WlCallback};
-    use wayland_client::protocol::wl_registry::{self, WlRegistry};
-    use wayland_client::{Connection, Dispatch, QueueHandle};
+    use rune_wayland::backend::Backend;
+    use rune_wayland::protocol::wl_callback::{self, WlCallback};
+    use rune_wayland::protocol::wl_registry::{self, WlRegistry};
+    use rune_wayland::{Connection, Dispatch, QueueHandle};
 
     #[derive(Default)]
     struct WlState {
@@ -45,7 +45,7 @@ mod wayland {
 
     struct Substrate {
         _conn: Connection,
-        queue: wayland_client::EventQueue<WlState>,
+        queue: rune_wayland::EventQueue<WlState>,
         state: WlState,
         _reg: WlRegistry,
         _cb: WlCallback,
@@ -77,9 +77,11 @@ mod wayland {
             .cpu_first(CpuFirst::Auto);
         let handle = app.handle();
         let timeout_handle = handle.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(10));
-            timeout_handle.quit();
+            if matches!(done_rx.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                timeout_handle.quit();
+            }
         });
 
         let sub_win = substrate.clone();
@@ -146,6 +148,7 @@ mod wayland {
             sub_close.borrow_mut().take();
         })
         .run();
+        let _sent = done_tx.send(());
 
         let g = globals_seen.load(Ordering::SeqCst);
         let s = syncs_seen.load(Ordering::SeqCst);

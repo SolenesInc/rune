@@ -4,14 +4,14 @@ use std::rc::Rc;
 use super::*;
 use crate::color::Color;
 use crate::el::{Align, col, el, text};
-use crate::overlay::options::{ConfiguredOverlay, OverlayOptions};
+use crate::overlay::options::OverlayOptions;
 use crate::overlay::{OverlaySpec, Placement, Presence, ScreenEdge};
 use crate::runtime::{Cx, Env, Runtime};
 use crate::{El, Pixels};
 
 #[test]
 fn content_sizing_defaults_to_fixed_and_fit_content_height_matches_fit_height() {
-    let default_cfg: ConfiguredOverlay<()> = OverlaySpec::new("hud", (200.0, 80.0), |_: &(), _| el()).into();
+    let default_cfg: OverlaySpec<()> = OverlaySpec::new("hud", (200.0, 80.0), |_: &(), _| el());
     assert_eq!(default_cfg.sizing, ContentSizing::Fixed);
     assert!(default_cfg.sizing.is_fixed());
     assert!(!default_cfg.sizing.fits_any());
@@ -112,7 +112,7 @@ fn fit_width_mode_fits_width_and_preserves_fixed_height() {
     fn bar(items: &usize, _: &mut Cx<usize>) -> El {
         crate::row().gap(4.0).padding(6.0).children((0..*items).map(|i| el().key(format!("c{i}")).size(50.0, 20.0)))
     }
-    let spec = crate::tooling::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
+    let spec = crate::app::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
     let (mut overlay, _) = crate::overlay::app::Overlay::new(
         OverlaySpec::new("bar", (0.0, 44.0), bar)
             .options(OverlayOptions::default())
@@ -175,7 +175,7 @@ fn pre_show_measure_runs_zero_side_effects_and_never_doubles_callbacks() {
     let poll_hits = counts.polls.clone();
     let mat_hits = counts.materials.clone();
 
-    let spec = crate::tooling::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
+    let spec = crate::app::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
     let (mut overlay, _handle) = crate::overlay::app::Overlay::new(
         OverlaySpec::new("candidates", (0.0, 0.0), |s: &Counts, _| {
             let hits = s.layouts.clone();
@@ -243,15 +243,13 @@ fn headless_overlay_host_seam_proves_zero_flash_first_show_live_resize_prewarm_a
             }))
     }
 
-    let spec = crate::tooling::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
+    let spec = crate::app::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
     let (mut overlay, handle) = crate::overlay::app::Overlay::new(
-        OverlaySpec {
-            edge: ScreenEdge::Bottom,
-            align: Align::End,
-            margin: 16.0,
-            inset: 16.0,
-            ..OverlaySpec::new("candidates", (0.0, 0.0), view)
-        }
+        OverlaySpec::new("candidates", (0.0, 0.0), view)
+            .edge(ScreenEdge::Bottom)
+            .align(Align::End)
+            .margin(16.0)
+            .inset(16.0)
         .options(OverlayOptions { prewarm: true, ..Default::default() })
         .sizing(ContentSizing::Fit)
         .max_size((420.0, 320.0)),
@@ -430,7 +428,7 @@ fn pre_show_measure_sets_planned_renderer_kind_and_fixed_width_change_remeasures
         let extra = if cx.renderer_kind().is_cpu() { 30.0 } else { 0.0 };
         col().padding(8.0).child(text(text_str.clone()).wrap()).child(el().size(10.0, 20.0 + extra))
     }
-    let spec = crate::tooling::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
+    let spec = crate::app::AppSpec::new("host", (400.0, 300.0), || (), |_, _| el());
     let (mut overlay, _) = crate::overlay::app::Overlay::new(
         OverlaySpec::new("wrap", (320.0, 0.0), branching_view)
             .options(OverlayOptions::default())
@@ -537,7 +535,7 @@ fn wayland_layer_fit_and_fit_height_grow_and_shrink_rescale_swapchain_after_conf
 
     for mode in [ContentSizing::Fit, ContentSizing::FitHeight] {
         for scale in [1.0f32, 2.0f32] {
-            let spec = crate::tooling::AppSpec::new("host", (320.0, 120.0), || (), |_, _| el());
+            let spec = crate::app::AppSpec::new("host", (320.0, 120.0), || (), |_, _| el());
             let (mut overlay, _) = crate::overlay::app::Overlay::new(
                 OverlaySpec::new("repro-3100", (320.0, 100.0), toggle_card)
                     .options(OverlayOptions::default())
@@ -728,4 +726,44 @@ fn wayland_layer_configure_with_fractional_scale_matches_exact_pixel_buffer_size
     )
     .unwrap();
     assert_eq!(s76, WaylandConfiguredSize { size: (15.0, 15.0), needs_rescale: false });
+}
+
+#[test]
+fn sizing_helpers_guard_non_finite_inputs_and_size_changed_transitions() {
+    let fixed = SizingConfig::default();
+    let fit_h = SizingConfig { mode: ContentSizing::FitHeight, ..Default::default() };
+
+    assert_eq!(resolve_content_size(fixed, Some(OverlayPlacement::FullScreen), (200.0, 100.0), (0.0, 0.0), Some((f32::NAN, f32::INFINITY)), 1.0, 8192), (1.0, 1.0));
+    assert_eq!(resolve_content_size(fixed, Some(OverlayPlacement::FullScreen), (-5.0, f32::NAN), (0.0, 0.0), None, 1.0, 8192), (1.0, 1.0));
+    assert_eq!(
+        resolve_content_size(fixed, Some(OverlayPlacement::Rect { x: 0.0, y: 0.0, width: f32::INFINITY, height: f32::NAN }), (100.0, 100.0), (0.0, 0.0), None, 1.0, 8192),
+        (1.0, 1.0),
+    );
+    assert_eq!(
+        resolve_content_size(fit_h, None, (f32::NAN, 20.0), (f32::INFINITY, f32::NAN), Some((800.0, 600.0)), 1.0, 8192),
+        (1.0, 1.0),
+    );
+
+    let at = Placement { size: (50.0, f32::NAN), edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0 };
+    assert_eq!(
+        local_rect_for_pointer_with_policy(
+            at,
+            Some(OverlayPlacement::Rect { x: f32::NAN, y: f32::INFINITY, width: f32::NEG_INFINITY, height: 80.0 }),
+            (800.0, 600.0),
+            ContentSizing::FitHeight,
+            None,
+            crate::PointerEdgePolicy::Clamp,
+        ),
+        [0.0, 0.0, 1.0, 1.0],
+    );
+
+    assert!(size_changed((f32::NAN, 100.0), (0.0, 100.0), 1.0));
+    assert!(size_changed((100.0, 100.0), (100.0, f32::INFINITY), 1.0));
+    assert!(!size_changed((f32::NAN, 100.0), (f32::NAN, 100.0), 1.0));
+    assert!(size_changed((f32::NAN, 100.0), (f32::NAN, 101.0), 1.0));
+    assert!(!size_changed((f32::INFINITY, 50.0), (f32::INFINITY, 50.0), 1.0));
+    assert!(!size_changed((f32::NEG_INFINITY, 50.0), (f32::NEG_INFINITY, 50.0), 1.0));
+    assert!(size_changed((f32::INFINITY, 50.0), (f32::NEG_INFINITY, 50.0), 1.0));
+    assert!(size_changed((f32::NAN, 50.0), (f32::INFINITY, 50.0), 1.0));
+    assert!(!size_changed((100.0, 50.0), (100.0, 50.0), f32::NAN));
 }

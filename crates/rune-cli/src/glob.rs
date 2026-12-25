@@ -2,9 +2,15 @@
 
 /// Normalizes a relative path to POSIX forward slashes without a leading `./`.
 pub fn normalize_rel(path: &str) -> String {
+    segments(path).join("/")
+}
+
+/// `path`'s segments as [`normalize_rel`] folds them, borrowed from `path`: exactly what
+/// `normalize_rel(path).split('/')` yields (none when that is empty), without building and
+/// re-splitting the joined `String`. No segment is empty or holds a separator.
+fn segments(path: &str) -> Vec<&str> {
     let mut parts = Vec::new();
-    let replaced = path.replace('\\', "/");
-    for seg in replaced.split('/') {
+    for seg in path.split(['/', '\\']) {
         match seg {
             "" | "." => {}
             ".." => {
@@ -17,126 +23,130 @@ pub fn normalize_rel(path: &str) -> String {
             other => parts.push(other),
         }
     }
-    parts.join("/")
+    parts
 }
 
 /// Returns `true` if `path` matches `pattern` with segment-aware globbing:
 /// `*`, `?`, and `[...]` match within one path segment, and `**` matches zero or more segments.
 pub fn matches(path: &str, pattern: &str) -> bool {
-    let norm_path = normalize_rel(path);
-    let norm_pat = normalize_rel(pattern);
-    let path_segs: Vec<&str> = if norm_path.is_empty() {
-        Vec::new()
-    } else {
-        norm_path.split('/').collect()
-    };
-    let pat_segs: Vec<&str> = if norm_pat.is_empty() {
-        Vec::new()
-    } else {
-        norm_pat.split('/').collect()
-    };
-    match_segments(&path_segs, &pat_segs)
+    match_segments(&segments(path), &segments(pattern))
 }
 
-/// Returns `true` if `path` matches any glob in `patterns`.
+/// Returns `true` if `path` matches any glob in `patterns`, splitting `path` once for all
+/// of them.
 pub fn matches_any(path: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|pat| matches(path, pat))
+    let path_segs = segments(path);
+    patterns
+        .iter()
+        .any(|pat| match_segments(&path_segs, &segments(pat)))
 }
 
 fn match_segments(path: &[&str], pat: &[&str]) -> bool {
-    if pat.is_empty() {
-        return path.is_empty();
-    }
-    if pat[0] == "**" {
-        if pat.len() == 1 {
-            return true;
-        }
-        for skip in 0..=path.len() {
-            if match_segments(&path[skip..], &pat[1..]) {
+    let (mut ti, mut pi) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < path.len() {
+        if pi < pat.len() && pat[pi] == "**" {
+            while pi < pat.len() && pat[pi] == "**" {
+                pi += 1;
+            }
+            if pi == pat.len() {
                 return true;
             }
+            star_p = Some(pi);
+            star_t = ti;
+        } else if pi < pat.len() && match_segment(path[ti], pat[pi]) {
+            ti += 1;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            star_t += 1;
+            ti = star_t;
+            pi = sp;
+        } else {
+            return false;
         }
-        return false;
     }
-    if path.is_empty() {
-        return false;
+    while pi < pat.len() && pat[pi] == "**" {
+        pi += 1;
     }
-    match_segment(path[0], pat[0]) && match_segments(&path[1..], &pat[1..])
+    pi == pat.len()
 }
 
 fn match_segment(text: &str, pattern: &str) -> bool {
+    if text.is_ascii() && pattern.is_ascii() {
+        return match_units(text.as_bytes(), pattern.as_bytes());
+    }
     let t: Vec<char> = text.chars().collect();
     let p: Vec<char> = pattern.chars().collect();
-    match_chars(&t, &p)
+    match_units(&t, &p)
 }
 
-fn match_chars(t: &[char], p: &[char]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
-    }
-    match p[0] {
-        '*' => {
-            let mut next_p = 1;
-            while next_p < p.len() && p[next_p] == '*' {
-                next_p += 1;
+/// Matches one segment's units (ASCII bytes, or `char`s otherwise) against a pattern's using an
+/// iterative two-pointer scan (`O(N * M)` worst-case time, `O(1)` stack space).
+fn match_units<T: Copy + Ord + From<u8>>(t: &[T], p: &[T]) -> bool {
+    let star = T::from(b'*');
+    let (mut ti, mut pi) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == star {
+            while pi < p.len() && p[pi] == star {
+                pi += 1;
             }
-            for i in 0..=t.len() {
-                if match_chars(&t[i..], &p[next_p..]) {
-                    return true;
-                }
+            if pi == p.len() {
+                return true;
             }
-            false
+            star_p = Some(pi);
+            star_t = ti;
+        } else if pi < p.len()
+            && let Some(step) = match_single_unit(t[ti], &p[pi..])
+        {
+            ti += 1;
+            pi += step;
+        } else if let Some(sp) = star_p {
+            star_t += 1;
+            ti = star_t;
+            pi = sp;
+        } else {
+            return false;
         }
-        '?' => !t.is_empty() && match_chars(&t[1..], &p[1..]),
-        '[' => {
-            if let Some((matched, rest_p)) = match_class(t.first().copied(), p) {
-                matched && match_chars(&t[1..], rest_p)
-            } else {
-                // Unclosed '[' is treated as a literal character.
-                t.first() == Some(&'[') && match_chars(&t[1..], &p[1..])
-            }
-        }
-        ch => t.first() == Some(&ch) && match_chars(&t[1..], &p[1..]),
     }
+    while pi < p.len() && p[pi] == star {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
-fn match_class(ch: Option<char>, p: &[char]) -> Option<(bool, &[char])> {
-    if p.len() < 3 || p[0] != '[' {
+fn match_single_unit<T: Copy + Ord + From<u8>>(ch: T, p: &[T]) -> Option<usize> {
+    let first = p[0];
+    if first == T::from(b'?') {
+        return Some(1);
+    }
+    if first == T::from(b'[')
+        && let Some((matched, rest_p)) = match_class(ch, p)
+    {
+        return matched.then_some(p.len() - rest_p.len());
+    }
+    // A literal unit; an unclosed '[' is treated as a literal character.
+    (ch == first).then_some(1)
+}
+
+fn match_class<T: Copy + Ord + From<u8>>(c: T, p: &[T]) -> Option<(bool, &[T])> {
+    if p.len() < 3 || p[0] != T::from(b'[') {
         return None;
     }
-    let (negated, mut idx) = if p[1] == '!' || p[1] == '^' {
-        (true, 2)
-    } else {
-        (false, 1)
-    };
-    let start = idx;
-    let mut close = None;
-    while idx < p.len() {
-        if p[idx] == ']' && idx > start {
-            close = Some(idx);
-            break;
-        }
-        idx += 1;
-    }
-    let close = close?;
-    let Some(c) = ch else {
-        return Some((false, &p[close + 1..]));
-    };
+    let negated = p[1] == T::from(b'!') || p[1] == T::from(b'^');
+    let start = 1 + usize::from(negated);
+    let close = start + 1 + p[start + 1..].iter().position(|&b| b == T::from(b']'))?;
     let body = &p[start..close];
     let mut hit = false;
     let mut i = 0;
     while i < body.len() {
-        if i + 2 < body.len() && body[i + 1] == '-' {
-            if c >= body[i] && c <= body[i + 2] {
-                hit = true;
-            }
+        if i + 2 < body.len() && body[i + 1] == T::from(b'-') {
+            hit |= (body[i]..=body[i + 2]).contains(&c);
             i += 3;
         } else {
-            if c == body[i] {
-                hit = true;
-            }
+            hit |= c == body[i];
             i += 1;
         }
     }
-    Some((if negated { !hit } else { hit }, &p[close + 1..]))
+    Some((hit != negated, &p[close + 1..]))
 }

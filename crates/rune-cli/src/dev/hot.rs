@@ -1,26 +1,44 @@
 //! Guarded live hot-patching loop powered by Dioxus CLI (`dx`) and the embedded AST guard.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::IsTerminal;
-use std::path::Path;
+use std::fmt;
+use std::io::{self, IsTerminal};
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
-use std::time::Duration;
 
 use crate::CliError;
 use crate::config::ResolvedDevConfig;
 use crate::dev::fingerprint::{clear_manifest_fingerprints, is_manifest_change};
 use crate::dev::mirror::{
-    atomic_write, default_target_dir_for, discover_layout, join_posix, mirror_dir_for,
-    sync_generated_lockfile, sync_mirror, touch_bin_entries,
+    PendingScan, ProjectLayout, atomic_write, default_target_dir_for, discover_layout, join_posix,
+    mirror_dir_for, resolve_package_crate_key_map, scan_layout_changes,
+    sync_generated_lockfile_map, sync_mirror_map, touch_bin_entries_map,
 };
 use crate::dev::proc::ChildGuard;
 use crate::dev::state::DevStateHandoff;
 use crate::glob;
 use crate::guard::{self, GuardOutcome};
-use crate::watch::{FileCache, Snapshot, diff_snapshots, scan_sources};
+use crate::watch::{
+    ArcSnapshot, FileCache, FileWatcher, Snapshot, SnapshotDiff, diff_arc_snapshots,
+    diff_snapshots, scan_sources_arc,
+};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(120);
+struct Joined<'a, T>(&'a [T], &'static str);
+
+impl<T: fmt::Display> fmt::Display for Joined<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, item) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(self.1)?;
+            }
+            fmt::Display::fmt(item, f)?;
+        }
+        Ok(())
+    }
+}
+
 const HOT_PROFILE_NAME: &str = "rune-hot";
 
 const RUNE_HOT_PROFILE_CONFIG: &[&str] = &[
@@ -38,11 +56,10 @@ pub enum ChangeDecision {
     Restart { reason: String },
 }
 
-/// Quotes a single argument using POSIX shell rules compatible with `shell_words::split` (which
-/// `dx` uses to parse `--cargo-args`).
-pub fn shell_quote_arg(arg: &str) -> String {
+fn push_shell_quoted(out: &mut String, arg: &str) {
     if arg.is_empty() {
-        return "''".to_string();
+        out.push_str("''");
+        return;
     }
     let safe = arg.bytes().all(|b| {
         b.is_ascii_alphanumeric()
@@ -52,9 +69,9 @@ pub fn shell_quote_arg(arg: &str) -> String {
             )
     });
     if safe {
-        return arg.to_string();
+        out.push_str(arg);
+        return;
     }
-    let mut out = String::with_capacity(arg.len() + 2);
     out.push('\'');
     for ch in arg.chars() {
         if ch == '\'' {
@@ -64,6 +81,13 @@ pub fn shell_quote_arg(arg: &str) -> String {
         }
     }
     out.push('\'');
+}
+
+/// Quotes a single argument using POSIX shell rules compatible with `shell_words::split` (which
+/// `dx` uses to parse `--cargo-args`).
+pub fn shell_quote_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    push_shell_quoted(&mut out, arg);
     out
 }
 
@@ -76,10 +100,56 @@ pub(crate) fn dx_unsplittable_arg(args: &[String]) -> Option<&str> {
 
 /// Joins arguments with POSIX shell quoting so `shell_words::split` recovers each token verbatim.
 pub fn shell_join(args: &[String]) -> String {
-    args.iter()
-        .map(|a| shell_quote_arg(a))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let cap: usize = args.iter().map(|a| a.len() + 3).sum();
+    let mut out = String::with_capacity(cap);
+    for (idx, arg) in args.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        push_shell_quoted(&mut out, arg);
+    }
+    out
+}
+
+/// Collects minimal trailing-slash directory prefixes for nested Cargo packages under `prefix`
+/// across both `before` and `after`.
+fn collect_nested_package_prefixes<'a, V>(
+    prefix: &str,
+    before: &'a BTreeMap<String, V>,
+    after: &'a BTreeMap<String, V>,
+) -> Vec<&'a str> {
+    const MANIFEST: &str = "Cargo.toml";
+    let min_len = prefix.len() + MANIFEST.len();
+    let mut nested = Vec::new();
+    for snapshot in [before, after] {
+        for (key, _) in snapshot
+            .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+            .take_while(|(k, _)| k.starts_with(prefix))
+        {
+            if key.len() > min_len
+                && key.ends_with("/Cargo.toml")
+                && let Some(pkg_prefix) = key.strip_suffix(MANIFEST)
+            {
+                nested.push(pkg_prefix);
+            }
+        }
+    }
+    rune_core::sort::small_sort_unstable_by(&mut nested, |a, b| a < b);
+    let mut prev: Option<&str> = None;
+    nested.retain(|&candidate| {
+        if prev.is_some_and(|p| candidate.starts_with(p)) {
+            false
+        } else {
+            prev = Some(candidate);
+            true
+        }
+    });
+    nested
+}
+
+#[inline]
+fn in_app_crate(key: &str, prefix: &str, nested: &[&str]) -> bool {
+    key.starts_with(prefix) && !nested.iter().any(|&n| key.starts_with(n))
 }
 
 /// Evaluates a snapshot diff against `patch_globs` and the embedded AST guard.
@@ -90,6 +160,26 @@ pub fn classify_change(
     after: &Snapshot,
 ) -> Option<ChangeDecision> {
     let diff = diff_snapshots(before, after);
+    classify_change_with_diff(crate_key, patch_globs, before, after, diff)
+}
+
+pub(super) fn classify_change_arc(
+    crate_key: &str,
+    patch_globs: &[String],
+    before: &ArcSnapshot,
+    after: &ArcSnapshot,
+) -> Option<ChangeDecision> {
+    let diff = diff_arc_snapshots(before, after);
+    classify_change_with_diff(crate_key, patch_globs, before, after, diff)
+}
+
+fn classify_change_with_diff<V: AsRef<[u8]>>(
+    crate_key: &str,
+    patch_globs: &[String],
+    before: &BTreeMap<String, V>,
+    after: &BTreeMap<String, V>,
+    diff: SnapshotDiff,
+) -> Option<ChangeDecision> {
     if diff.is_empty() {
         return None;
     }
@@ -97,25 +187,35 @@ pub fn classify_change(
     if !diff.added.is_empty() || !diff.removed.is_empty() {
         let mut names = diff.added;
         names.extend(diff.removed);
-        names.sort();
+        rune_core::sort::small_sort_unstable_by(&mut names, |a, b| a < b);
         return Some(ChangeDecision::Restart {
-            reason: format!("files added/removed: {}", names.join(", ")),
+            reason: format!("files added/removed: {}", Joined(names.as_slice(), ", ")),
         });
     }
 
-    let prefix = format!("{}/", crate_key.trim_end_matches('/'));
-    let mut non_patchable = Vec::new();
+    let trimmed = crate_key.trim_end_matches('/');
+    let prefix = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}/")
+    };
+    let nested_prefixes = collect_nested_package_prefixes(&prefix, before, after);
+    let mut non_patchable: Vec<&str> = Vec::new();
     for key in &diff.modified {
-        let is_patchable = key.strip_prefix(&prefix).is_some_and(|rel| {
-            rel.ends_with(".rs") && glob::matches_any(rel, patch_globs)
-        });
+        let is_patchable = in_app_crate(key, &prefix, &nested_prefixes)
+            && key.strip_prefix(&prefix).is_some_and(|rel| {
+                rel.ends_with(".rs") && glob::matches_any(rel, patch_globs)
+            });
         if !is_patchable {
-            non_patchable.push(key.clone());
+            non_patchable.push(key.as_str());
         }
     }
     if !non_patchable.is_empty() {
         return Some(ChangeDecision::Restart {
-            reason: format!("outside --patch globs: {}", non_patchable.join(", ")),
+            reason: format!(
+                "outside --patch globs: {}",
+                Joined(non_patchable.as_slice(), ", ")
+            ),
         });
     }
 
@@ -123,8 +223,8 @@ pub fn classify_change(
     // always reports WaitForSyntax rather than degrading crate-wide const checks on another file.
     let mut parsed_edits = Vec::with_capacity(diff.modified.len());
     for key in &diff.modified {
-        let old_bytes = before.get(key).map(Vec::as_slice).unwrap_or(&[]);
-        let new_bytes = after.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        let old_bytes: &[u8] = before.get(key).map_or(&[], AsRef::as_ref);
+        let new_bytes: &[u8] = after.get(key).map_or(&[], AsRef::as_ref);
         let (Ok(old_src), Ok(new_src)) =
             (std::str::from_utf8(old_bytes), std::str::from_utf8(new_bytes))
         else {
@@ -149,10 +249,14 @@ pub fn classify_change(
 
     for (key, old_src, new_src) in &parsed_edits {
         let mut other_sources = Vec::new();
-        for (other_key, bytes) in before {
+        for (other_key, bytes) in before
+            .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+            .take_while(|(k, _)| k.starts_with(prefix.as_str()))
+        {
             if other_key != *key
                 && other_key.ends_with(".rs")
-                && let Ok(src) = std::str::from_utf8(bytes)
+                && !nested_prefixes.iter().any(|&n| other_key.starts_with(n))
+                && let Ok(src) = std::str::from_utf8(bytes.as_ref())
             {
                 other_sources.push(src);
             }
@@ -217,7 +321,7 @@ pub fn format_hot_banner(cfg: &ResolvedDevConfig, interactive: bool, is_tty: boo
         cfg.package,
         cfg.port,
         interactive_status,
-        cfg.patch.join(", ")
+        Joined(cfg.patch.as_slice(), ", ")
     )
 }
 
@@ -239,14 +343,18 @@ pub fn build_dx_args_with_tty(
     stdout_is_tty: bool,
 ) -> Vec<String> {
     let interactive = resolve_interactive(cfg.interactive, stdin_is_tty, stdout_is_tty);
-    let mut features = vec!["hot".to_string()];
+    let mut features: Vec<&str> = Vec::with_capacity(1 + cfg.features.len());
+    features.push("hot");
     for f in &cfg.features {
-        if f != "hot" && !features.contains(f) {
-            features.push(f.clone());
+        let f = f.as_str();
+        if f != "hot" && !features.contains(&f) {
+            features.push(f);
         }
     }
 
-    let mut args = vec![
+    // 18 fixed arguments, then at most `--bin <name>`, the hot-profile flag and `--args=`.
+    let mut args = Vec::with_capacity(22);
+    args.extend([
         "serve".to_string(),
         "--hot-patch".to_string(),
         "--platform".to_string(),
@@ -265,7 +373,7 @@ pub fn build_dx_args_with_tty(
         features.join(","),
         "--profile".to_string(),
         HOT_PROFILE_NAME.to_string(),
-    ];
+    ]);
 
     if let Some(bin) = &cfg.bin {
         args.push("--bin".to_string());
@@ -273,19 +381,28 @@ pub fn build_dx_args_with_tty(
     }
 
     if !cfg.meta.has_hot_profile {
-        let mut cargo_args = Vec::new();
-        for item in RUNE_HOT_PROFILE_CONFIG {
-            cargo_args.push("--config".to_string());
-            cargo_args.push((*item).to_string());
+        let cap: usize = "--cargo-args=".len()
+            + RUNE_HOT_PROFILE_CONFIG
+                .iter()
+                .map(|item| "--config ".len() + item.len() + 3)
+                .sum::<usize>();
+        let mut flag = String::with_capacity(cap);
+        flag.push_str("--cargo-args=");
+        for (idx, item) in RUNE_HOT_PROFILE_CONFIG.iter().enumerate() {
+            if idx > 0 {
+                flag.push(' ');
+            }
+            flag.push_str("--config ");
+            push_shell_quoted(&mut flag, item);
         }
-        args.push(format!("--cargo-args={}", shell_join(&cargo_args)));
+        args.push(flag);
     }
 
     // dx splits `--args` on whitespace and doesn't unquote it, so the arguments go joined by
     // spaces as they are: quoting them would hand the app the quotes. One that can't survive
     // the split is refused before dx starts (`dx_unsplittable_arg`).
     if !cfg.app_args.is_empty() {
-        args.push(format!("--args={}", cfg.app_args.join(" ")));
+        args.push(format!("--args={}", Joined(&cfg.app_args, " ")));
     }
 
     args
@@ -339,6 +456,72 @@ pub fn ensure_workspace_lockfile_with(
     }
 }
 
+/// Tracks the last mirrored `baseline` snapshot separately from the incrementally updated
+/// `current` snapshot so [`ChangeDecision::WaitForSyntax`] leaves `baseline` untouched until a
+/// subsequent edit validates and commits a patch.
+pub(super) struct HotSnapshotState {
+    baseline: ArcSnapshot,
+    current: ArcSnapshot,
+    last_syntax_notice: Option<String>,
+}
+
+impl HotSnapshotState {
+    pub(super) fn new(baseline: ArcSnapshot) -> Self {
+        let current = baseline.clone();
+        Self {
+            baseline,
+            current,
+            last_syntax_notice: None,
+        }
+    }
+
+    pub(super) fn baseline(&self) -> &ArcSnapshot {
+        &self.baseline
+    }
+
+    pub(super) fn current(&self) -> &ArcSnapshot {
+        &self.current
+    }
+
+    pub(super) fn scan_and_classify(
+        &mut self,
+        layout: &ProjectLayout,
+        cache: &mut FileCache,
+        paths: Option<&[PathBuf]>,
+        target_crate_key: &str,
+        patch_globs: &[String],
+    ) -> io::Result<Option<ChangeDecision>> {
+        let scan_diff = scan_layout_changes(layout, cache, &mut self.current, paths)?;
+        if scan_diff.is_empty() {
+            return Ok(None);
+        }
+        Ok(classify_change_arc(
+            target_crate_key,
+            patch_globs,
+            &self.baseline,
+            &self.current,
+        ))
+    }
+
+    pub(super) fn commit_patch(&mut self) {
+        self.last_syntax_notice = None;
+        self.baseline = self.current.clone();
+    }
+
+    pub(super) fn should_report_syntax(&mut self, msg: String) -> bool {
+        if self.last_syntax_notice.as_deref() == Some(msg.as_str()) {
+            false
+        } else {
+            self.last_syntax_notice = Some(msg);
+            true
+        }
+    }
+
+    pub(super) fn changed_keys(&self) -> Vec<String> {
+        diff_arc_snapshots(&self.baseline, &self.current).all_changed()
+    }
+}
+
 /// Runs the guarded hot-patching loop with a fixed config.
 pub fn run_hot(cfg: &ResolvedDevConfig, dx_path: &Path) -> Result<(), CliError> {
     let initial = cfg.clone();
@@ -347,14 +530,25 @@ pub fn run_hot(cfg: &ResolvedDevConfig, dx_path: &Path) -> Result<(), CliError> 
 
 /// Runs the guarded hot-patching loop, reloading `ResolvedDevConfig` on each restart so edits to
 /// `Cargo.toml` or `rune.toml` take effect without restarting `rune dev`.
+#[inline]
 pub fn run_hot_with_reloader<F>(
-    mut cfg: ResolvedDevConfig,
+    cfg: ResolvedDevConfig,
     dx_path: &Path,
-    mut reload_cfg: F,
+    reload_cfg: F,
 ) -> Result<(), CliError>
 where
     F: FnMut() -> Result<ResolvedDevConfig, CliError>,
 {
+    let mut reload_cfg = reload_cfg;
+    run_hot_with_reloader_dyn(cfg, dx_path, &mut reload_cfg)
+}
+
+#[inline(never)]
+fn run_hot_with_reloader_dyn(
+    mut cfg: ResolvedDevConfig,
+    dx_path: &Path,
+    reload_cfg: &mut dyn FnMut() -> Result<ResolvedDevConfig, CliError>,
+) -> Result<(), CliError> {
     let initial_stdin_tty = std::io::stdin().is_terminal();
     let initial_stdout_tty = std::io::stdout().is_terminal();
     let initial_interactive =
@@ -400,12 +594,20 @@ where
         ensure_workspace_lockfile(&cfg.meta.manifest_path, &cfg.meta.workspace_root)?;
 
         let layout = discover_layout(&cfg.meta.manifest_path)?;
+        // Register watcher BEFORE capturing baseline so edits during startup are never lost.
+        let (rec_roots, top_roots) = layout.watch_roots();
+        let watcher = FileWatcher::from_roots(&rec_roots, &top_roots);
         let sources = layout.source_entries();
-        let mut baseline = scan_sources(&mut cache, &sources).map_err(|err| {
+        let baseline = scan_sources_arc(&mut cache, &sources).map_err(|err| {
             CliError::new(format!("failed to scan project files: {err}"))
         })?;
-        sync_mirror(&mirror_dir, &layout.crate_key, &baseline)?;
-        touch_bin_entries(
+        let target_crate_key = resolve_package_crate_key_map(
+            &layout.crate_key,
+            &baseline,
+            (!cfg.package.is_empty()).then_some(cfg.package.as_str()),
+        );
+        sync_mirror_map(&mirror_dir, &layout.crate_key, &baseline)?;
+        touch_bin_entries_map(
             &mirror_dir,
             &layout.crate_key,
             &baseline,
@@ -444,18 +646,19 @@ where
             ))
         })?;
 
-        let mut last_syntax_notice: Option<String> = None;
+        let mut snapshots = HotSnapshotState::new(baseline);
+        let mut pending_scan = PendingScan::None;
 
         loop {
             if let Some(status) = child
                 .try_wait()
                 .map_err(|err| CliError::new(format!("failed waiting on dx: {err}")))?
             {
-                if let Err(err) = sync_generated_lockfile(
+                if let Err(err) = sync_generated_lockfile_map(
                     &mirror_dir,
                     &layout,
                     &cfg.meta.workspace_root,
-                    &baseline,
+                    snapshots.baseline(),
                 ) {
                     eprintln!("rune dev: warning: {}", err.message);
                 }
@@ -468,45 +671,48 @@ where
                 ));
             }
 
-            thread::sleep(POLL_INTERVAL);
-
-            let current_sources = layout.source_entries();
-            let Ok(current) = scan_sources(&mut cache, &current_sources) else {
-                // An editor is mid-save; retry on the next tick.
+            let Some(scan_paths) = pending_scan.wait(&watcher) else {
                 continue;
             };
 
-            let Some(decision) =
-                classify_change(&layout.crate_key, &cfg.patch, &baseline, &current)
-            else {
+            let Ok(decision) = snapshots.scan_and_classify(
+                &layout,
+                &mut cache,
+                scan_paths.as_deref(),
+                &target_crate_key,
+                &cfg.patch,
+            ) else {
+                // An editor is mid-save; retry after a short settle window.
+                pending_scan.retry(scan_paths);
+                continue;
+            };
+
+            let Some(decision) = decision else {
                 continue;
             };
 
             match decision {
                 ChangeDecision::Patch { files } => {
-                    last_syntax_notice = None;
                     for key in &files {
-                        if let Some(bytes) = current.get(key) {
+                        if let Some(bytes) = snapshots.current().get(key) {
                             let dest = join_posix(&mirror_dir, key);
                             atomic_write(&dest, bytes)?;
                         }
                     }
-                    baseline = current;
+                    snapshots.commit_patch();
                     // When dx's interactive TUI owns the alternate screen, dx displays the live
                     // hot-patch result itself; writing directly to stdout would corrupt the TUI.
                     if !interactive {
-                        println!("rune dev: patched {}", files.join(", "));
+                        println!("rune dev: patched {}", Joined(files.as_slice(), ", "));
                     }
                 }
                 ChangeDecision::WaitForSyntax { file, error } => {
-                    let msg = format!("{file}: {error}");
-                    if last_syntax_notice.as_deref() != Some(msg.as_str()) {
+                    if snapshots.should_report_syntax(format!("{file}: {error}")) {
                         eprintln!("rune dev: edit not ready in {file}: {error}");
-                        last_syntax_notice = Some(msg);
                     }
                 }
                 ChangeDecision::Restart { reason } => {
-                    let changed_keys = diff_snapshots(&baseline, &current).all_changed();
+                    let changed_keys = snapshots.changed_keys();
                     clear_fingerprints_next = is_manifest_change(&changed_keys);
                     // Give any app opted into `App::dev_state` a brief window to snapshot its
                     // state before stopping `dx` and the app process group.
@@ -518,11 +724,11 @@ where
                     child.stop();
                     println!("rune dev: restart needed: {reason}");
                     println!("rune dev: rebuilding and relaunching...");
-                    if let Err(err) = sync_generated_lockfile(
+                    if let Err(err) = sync_generated_lockfile_map(
                         &mirror_dir,
                         &layout,
                         &cfg.meta.workspace_root,
-                        &baseline,
+                        snapshots.baseline(),
                     ) {
                         eprintln!("rune dev: warning: {}", err.message);
                     }

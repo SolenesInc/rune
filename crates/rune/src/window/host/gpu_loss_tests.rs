@@ -10,7 +10,7 @@ use winit::event::WindowEvent;
 use winit::keyboard::ModifiersState;
 
 use super::{
-    LatchedEvent, LatchedWakeAction, LostSurfaceAction, classify_latched_wake_event,
+    LatchedEvent, LatchedWakeAction, LostSurfaceAction, RecoverLossWake, classify_latched_wake_event,
     classify_latched_window_event, decide_lost_surface, publish_and_wake,
 };
 use crate::app::{SharedCore, WindowRequest};
@@ -62,14 +62,16 @@ fn installing_a_reattached_gpu_attaches_and_rearms_the_window_terminal_latch() {
     tl.prepare_clean_gpu_drop(None);
     assert!(!tl.is_failed());
 
-    let gpu = Arc::new(Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty()).expect("display wgpu device"));
+    let gpu = Arc::new(Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty()).expect("display wgpu device"));
     let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut slot = None;
-    crate::window::host::create::install_gpu(&mut slot, &tl, Arc::clone(&gpu), renderer);
+    let mut recover_wake = RecoverLossWake::new(&shared);
+    crate::window::host::create::install_gpu(&mut slot, &tl, &mut recover_wake, true, Arc::clone(&gpu), renderer);
+    assert!(!recover_wake.is_armed(), "Terminal policy must not register a Recover wake hook");
     assert!(slot.as_ref().is_some_and(|(installed, _)| Arc::ptr_eq(installed, &gpu)));
 
     gpu.device.destroy();
-    rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
     assert!(tl.is_failed(), "a destroyed reattached device must latch the window's Terminal latch");
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     assert!(shared.window_error().is_some());
@@ -220,18 +222,30 @@ fn close_request_defer_and_poll_hidden_title_work_while_latched_without_redraw()
             }
         }),
         on_quit_request: None,
+        on_quit_key: None,
+        on_open_failed: None,
         on_close: None,
         on_rest: None,
+        on_memory_warning: None,
+        on_active_trim: None,
         on_quit: None,
+        on_quit_cleanup: None,
+        keep_visible_during_quit_cleanup: false,
         on_reopen: None,
         on_power: None,
+        on_clipboard_change: None,
+        on_active_space: None,
         on_open_args: None,
-        on_spotlight_open: None,
+        on_spotlight_open: None, on_share: None, on_services: Default::default(),
+        on_window_event: None,
         on_geometry: None,
         on_placement: None,
+        on_edr: None,
         turn_scope: None,
+        turn_scope_key: None,
         keep_layout: None,
         kept_layout: None,
+        remote_notifications: None,
         #[cfg(all(debug_assertions, not(target_os = "android")))]
         dev_state: None,
     };
@@ -284,7 +298,7 @@ fn terminal_callbacks_survive_restore_device_callbacks_and_latch_validation_and_
     if !Gpu::test_adapter_available() {
         return;
     }
-    let gpu = Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+    let gpu = Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
         .expect("display wgpu device");
     let shared = Arc::new(SharedCore::default());
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -316,13 +330,13 @@ fn terminal_callbacks_survive_restore_device_callbacks_and_latch_validation_and_
 
     // Trigger an uncaptured validation error: under Terminal (even under cfg(test)) it must latch
     // without panicking, record the first reason, and wake once.
-    drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    drop(gpu.device.create_buffer(&rune_gpu::BufferDescriptor {
         label: Some("terminal-validation-probe"),
         size: 4,
-        usage: wgpu::BufferUsages::empty(),
+        usage: rune_gpu::BufferUsages::empty(),
         mapped_at_creation: false,
     }));
-    rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
 
     assert!(tl.is_failed(), "uncaptured validation error must latch Terminal");
     assert!(!gpu.is_lost(), "uncaptured error under Terminal must not mark a healthy shared GPU lost for Recover siblings");
@@ -333,7 +347,7 @@ fn terminal_callbacks_survive_restore_device_callbacks_and_latch_validation_and_
 
     // Subsequent device.destroy() must NOT invoke the foreign callback, overwrite reason, or re-wake.
     gpu.device.destroy();
-    rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
     assert_eq!(foreign_lost.load(Ordering::SeqCst), 0);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     assert_eq!(shared.window_error().as_deref(), Some(first.as_str()));
@@ -358,7 +372,7 @@ fn clean_gpu_drop_detaches_terminal_latch_while_unexpected_destroy_trips_it() {
     //    wgpu's drop-triggered Destroyed does not falsely latch.
     {
         let gpu = Arc::new(
-            Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+            Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
                 .expect("display wgpu device"),
         );
         tl.attach_gpu(&gpu);
@@ -369,11 +383,11 @@ fn clean_gpu_drop_detaches_terminal_latch_while_unexpected_destroy_trips_it() {
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
     // 2. Reopening attaches a fresh GPU and re-arms the latch; unexpected destroy trips it.
-    let gpu2 = Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+    let gpu2 = Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
         .expect("reopened wgpu device");
     tl.attach_gpu(&gpu2);
     gpu2.device.destroy();
-    rune_gpu::health::poll(&gpu2.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu2.device, rune_gpu::PollType::Poll).ok();
     assert!(tl.is_failed(), "unexpected device.destroy() after reopen must latch");
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 }
@@ -384,7 +398,7 @@ fn mixed_terminal_and_recover_shared_gpu_isolates_uncaptured_error_and_propagate
         return;
     }
     let gpu = Arc::new(
-        Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+        Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
             .expect("display wgpu device"),
     );
     let shared = Arc::new(SharedCore::default());
@@ -394,13 +408,13 @@ fn mixed_terminal_and_recover_shared_gpu_isolates_uncaptured_error_and_propagate
 
     // Uncaptured validation error latches Terminal, but must NOT mark the shared healthy Gpu
     // lost so a sibling Recover window on the same Gpu continues uninterrupted.
-    drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    drop(gpu.device.create_buffer(&rune_gpu::BufferDescriptor {
         label: Some("mixed-pool-validation-probe"),
         size: 4,
-        usage: wgpu::BufferUsages::empty(),
+        usage: rune_gpu::BufferUsages::empty(),
         mapped_at_creation: false,
     }));
-    rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
 
     assert!(tl.is_failed(), "Terminal must latch on uncaptured validation error");
     assert!(
@@ -410,7 +424,7 @@ fn mixed_terminal_and_recover_shared_gpu_isolates_uncaptured_error_and_propagate
 
     // Real device loss still marks gpu.is_lost() so Recover sees it and recreates cleanly.
     gpu.device.destroy();
-    rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
     assert!(gpu.is_lost(), "real device.destroy() must mark gpu.is_lost() for Recover");
 }
 
@@ -420,7 +434,7 @@ fn clean_drop_of_one_terminal_window_preserves_destroyed_detection_on_sibling_te
         return;
     }
     let gpu_b = Arc::new(
-        Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+        Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
             .expect("display wgpu device"),
     );
     let gpu_a = Arc::clone(&gpu_b);
@@ -438,7 +452,7 @@ fn clean_drop_of_one_terminal_window_preserves_destroyed_detection_on_sibling_te
 
     // Later unexpected destroy on the shared Gpu MUST still trip Window B's Terminal latch.
     gpu_b.device.destroy();
-    rune_gpu::health::poll(&gpu_b.device, wgpu::PollType::Poll).ok();
+    rune_gpu::health::poll(&gpu_b.device, rune_gpu::PollType::Poll).ok();
     assert!(!tl_a.is_failed(), "detached Window A must stay unlatched");
     assert!(
         tl_b.is_failed(),
@@ -468,7 +482,7 @@ fn effect_warm_does_not_spawn_once_terminal_latch_tripped() {
         return;
     }
     let gpu = Arc::new(
-        Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+        Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
             .expect("display wgpu device"),
     );
     let latch = crate::render::loss_latch::GpuLossLatch::new();
@@ -502,7 +516,7 @@ fn in_render_destroy_validation_and_submit_loss_defer_teardown_until_texture_rel
     // Case (a): device.destroy() inside Compositor::render while SurfaceTexture is alive.
     {
         let gpu = Arc::new(
-            Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+            Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
                 .expect("display wgpu device"),
         );
         let shared = Arc::new(SharedCore::default());
@@ -518,7 +532,7 @@ fn in_render_destroy_validation_and_submit_loss_defer_teardown_until_texture_rel
 
         // Compositor::render destroys device while frame texture is alive.
         gpu.device.destroy();
-        let polled = rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll);
+        let polled = rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll);
         assert!(polled.is_ok() || matches!(polled, Err(rune_gpu::health::PollFailed::Lost)));
         assert!(tl.is_failed());
         assert!(frame_state.step(FrameTeardownEvent::LossNoticed).is_empty(), "teardown must wait for texture drop");
@@ -535,7 +549,7 @@ fn in_render_destroy_validation_and_submit_loss_defer_teardown_until_texture_rel
     // Case (c): uncaptured validation error inside Compositor::render while SurfaceTexture is alive.
     {
         let gpu = Arc::new(
-            Gpu::try_for_display(Gpu::wgpu_instance(), wgpu::Features::empty())
+            Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
                 .expect("display wgpu device"),
         );
         let shared = Arc::new(SharedCore::default());
@@ -546,13 +560,13 @@ fn in_render_destroy_validation_and_submit_loss_defer_teardown_until_texture_rel
         let mut frame_state = FrameTeardownState::Idle;
         assert!(frame_state.step(FrameTeardownEvent::TextureAcquired).is_empty());
 
-        drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        drop(gpu.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("in-render-validation-teardown-order"),
             size: 4,
-            usage: wgpu::BufferUsages::empty(),
+            usage: rune_gpu::BufferUsages::empty(),
             mapped_at_creation: false,
         }));
-        rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+        rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
         assert!(tl.is_failed());
         assert!(frame_state.step(FrameTeardownEvent::LossNoticed).is_empty());
         assert!(!should_present_after_submit(gpu.is_lost(), tl.is_failed()));
@@ -574,33 +588,33 @@ mod noop_tests {
     use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle, XcbDisplayHandle, XcbWindowHandle};
 
     #[allow(unsafe_code)]
-    fn noop_gpu() -> (Gpu, wgpu::Surface<'static>) {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::NOOP;
+    fn noop_gpu() -> (Gpu, rune_gpu::Surface<'static>) {
+        let mut descriptor = rune_gpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = rune_gpu::Backends::NOOP;
         descriptor.backend_options.noop.enable = true;
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = rune_gpu::Instance::new(descriptor);
         // SAFETY: NOOP backend never dereferences raw handles.
         let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            instance.create_surface_unsafe(rune_gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(RawDisplayHandle::Xcb(XcbDisplayHandle::new(Some(NonNull::dangling()), 0))),
                 raw_window_handle: RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::new(1).unwrap())),
             })
         }
         .unwrap();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let adapter = rune_core::task::block_on(instance.request_adapter(&rune_gpu::RequestAdapterOptions::default())).unwrap();
+        let (device, queue) = rune_core::task::block_on(adapter.request_device(&rune_gpu::DeviceDescriptor::default())).unwrap();
         (Gpu::from_device(instance, adapter, device, queue), surface)
     }
 
-    fn noop_config() -> wgpu::SurfaceConfiguration {
-        wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+    fn noop_config() -> rune_gpu::SurfaceConfiguration {
+        rune_gpu::SurfaceConfiguration {
+            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+            format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
             width: 200,
             height: 80,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: rune_gpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+            alpha_mode: rune_gpu::CompositeAlphaMode::PreMultiplied,
             view_formats: vec![],
             color_space: Default::default(),
         }
@@ -652,13 +666,13 @@ mod noop_tests {
         }));
         gpu.attach_terminal_latch(Arc::clone(&latch));
 
-        drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        drop(gpu.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("noop-validation"),
             size: 4,
-            usage: wgpu::BufferUsages::empty(),
+            usage: rune_gpu::BufferUsages::empty(),
             mapped_at_creation: false,
         }));
-        rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+        rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
 
         assert!(latch.is_failed());
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
@@ -683,19 +697,19 @@ mod noop_tests {
         let (gpu, _surface) = noop_gpu();
         let latch = GpuLossLatch::new();
         gpu.attach_terminal_latch(Arc::clone(&latch));
-        drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        drop(gpu.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("noop-mixed-validation"),
             size: 4,
-            usage: wgpu::BufferUsages::empty(),
+            usage: rune_gpu::BufferUsages::empty(),
             mapped_at_creation: false,
         }));
-        rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+        rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
         assert!(latch.is_failed());
         assert!(!gpu.is_lost(), "healthy shared Gpu stays usable by Recover siblings");
 
         // Real destroy marks gpu.is_lost() so Recover sees it.
         gpu.device.destroy();
-        rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
+        rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll).ok();
         assert!(gpu.is_lost());
 
         // 2. Sibling clean drop with strong_count > 1 preserves Destroyed detection on sibling.
@@ -711,7 +725,7 @@ mod noop_tests {
         assert!(!latch_a.is_failed());
         assert!(!latch_b.is_failed());
         gpu_b.device.destroy();
-        rune_gpu::health::poll(&gpu_b.device, wgpu::PollType::Poll).ok();
+        rune_gpu::health::poll(&gpu_b.device, rune_gpu::PollType::Poll).ok();
         assert!(!latch_a.is_failed());
         assert!(latch_b.is_failed(), "sibling Terminal must still catch Destroyed");
     }
@@ -730,7 +744,7 @@ mod noop_tests {
         let mut frame_state = FrameTeardownState::Idle;
         assert!(frame_state.step(FrameTeardownEvent::TextureAcquired).is_empty());
         gpu.device.destroy();
-        let poll_res = rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll);
+        let poll_res = rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::Poll);
         assert!(poll_res.is_ok() || matches!(poll_res, Err(rune_gpu::health::PollFailed::Lost)));
         assert!(latch.is_failed());
         assert!(frame_state.step(FrameTeardownEvent::LossNoticed).is_empty());
@@ -746,13 +760,13 @@ mod noop_tests {
         gpu2.attach_terminal_latch(Arc::clone(&latch2));
         let mut frame_state2 = FrameTeardownState::Idle;
         assert!(frame_state2.step(FrameTeardownEvent::TextureAcquired).is_empty());
-        drop(gpu2.device.create_buffer(&wgpu::BufferDescriptor {
+        drop(gpu2.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("noop-in-render-validation"),
             size: 4,
-            usage: wgpu::BufferUsages::empty(),
+            usage: rune_gpu::BufferUsages::empty(),
             mapped_at_creation: false,
         }));
-        let _ = rune_gpu::health::poll(&gpu2.device, wgpu::PollType::Poll);
+        let _ = rune_gpu::health::poll(&gpu2.device, rune_gpu::PollType::Poll);
         assert!(latch2.is_failed());
         assert!(frame_state2.step(FrameTeardownEvent::LossNoticed).is_empty());
         assert!(!should_present_after_submit(gpu2.is_lost(), latch2.is_failed()));
@@ -768,4 +782,215 @@ mod noop_tests {
         assert!(gpu3.is_lost());
         assert!(!should_present_after_submit(gpu3.is_lost(), false));
     }
+}
+
+#[test]
+fn finalize_present_retries_marks_loss_and_clears_on_healthy_present() {
+    use super::super::render::finalize_present_retries;
+    use crate::gpu::fallback::{GpuMode, Policy};
+    use crate::window::surface::{SurfaceRetries, SurfaceStep};
+
+    let t0 = crate::time::now();
+    let mut retries = SurfaceRetries::for_mode(GpuMode::Hardware);
+    assert!(finalize_present_retries(false, &mut retries));
+    assert!(!retries.recovery_paint_due(false, false));
+
+    // Device lost after `pre_present_notify()`: finalize marks a recovery present owed.
+    assert!(!finalize_present_retries(true, &mut retries));
+    assert!(retries.recovery_paint_due(false, false), "lost present must mark recovery owed");
+    assert_eq!(retries.failures(t0), 0, "finalize itself does not consume a replacement attempt");
+
+    // Replacement stays owed until a healthy present completes.
+    assert_eq!(
+        retries.attempt(t0, Policy::Automatic, true),
+        SurfaceStep::Replace { mode: GpuMode::Hardware, switched_to_software: false },
+    );
+    assert!(retries.recovery_paint_due(false, false));
+    assert!(!finalize_present_retries(true, &mut retries), "second lost present stays owed");
+    assert!(retries.recovery_paint_due(false, false));
+    assert!(finalize_present_retries(false, &mut retries), "healthy present settles recovery");
+    assert!(!retries.recovery_paint_due(false, false));
+    assert_eq!(retries.failures(t0), 1, "healthy present does not reset loss count");
+}
+
+fn counted_shared() -> (Arc<SharedCore>, Arc<AtomicUsize>) {
+    let shared = Arc::new(SharedCore::default());
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    shared.connect(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    wakes.store(0, Ordering::SeqCst);
+    let _initial = shared.take_window();
+    (shared, wakes)
+}
+
+#[test]
+fn recover_loss_wake_wakes_visible_window_once_and_skips_hidden_closed_dropped_and_terminal() {
+    if !Gpu::test_adapter_available() {
+        return;
+    }
+    let gpu1 = Arc::new(
+        Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
+            .expect("display wgpu device 1"),
+    );
+    let gpu2 = Arc::new(
+        Gpu::try_for_display(Gpu::wgpu_instance(), rune_gpu::Features::empty())
+            .expect("display wgpu device 2"),
+    );
+    let recover = TerminalLoss::new(GpuLossPolicy::Recover, None);
+
+    // 1. Visible Recover window: binding twice deduplicates cleanly.
+    let (visible_shared, visible_wakes) = counted_shared();
+    let mut visible_wake = RecoverLossWake::new(&visible_shared);
+    let mut slot = None;
+    for _ in 0..2 {
+        let renderer = Renderer::new(&gpu1.device, OFFSCREEN_FORMAT);
+        crate::window::host::create::install_gpu(
+            &mut slot,
+            &recover,
+            &mut visible_wake,
+            true,
+            Arc::clone(&gpu1),
+            renderer,
+        );
+    }
+    assert!(visible_wake.is_armed());
+    assert_eq!(gpu1.recover_wake_count(), 1);
+
+    // 2. Hidden Recover window (active = false): does not arm or wake while hidden.
+    let (hidden_shared, hidden_wakes) = counted_shared();
+    let mut hidden_wake = RecoverLossWake::new(&hidden_shared);
+    hidden_wake.bind(false, &recover, &gpu1);
+    assert!(!hidden_wake.is_armed());
+
+    // 3. Previously visible window that hid/closed via disconnect(): unregistered before loss.
+    let (closed_shared, closed_wakes) = counted_shared();
+    let mut closed_wake = RecoverLossWake::new(&closed_shared);
+    closed_wake.bind(true, &recover, &gpu1);
+    closed_wake.disconnect();
+    assert!(!closed_wake.is_armed());
+
+    // 4. Dropped RecoverLossWake: unregistered automatically on drop.
+    let (dropped_shared, dropped_wakes) = counted_shared();
+    {
+        let mut temp = RecoverLossWake::new(&dropped_shared);
+        temp.bind(true, &recover, &gpu1);
+    }
+
+    // 5. Dropped SharedCore: hook holds Weak and neither leaks SharedCore nor panics on loss.
+    let (weak_shared, weak_wake) = {
+        let (sc, _) = counted_shared();
+        let mut rw = RecoverLossWake::new(&sc);
+        rw.bind(true, &recover, &gpu1);
+        (Arc::downgrade(&sc), rw)
+    };
+    assert!(weak_shared.upgrade().is_none(), "RecoverLossWake must not pin SharedCore");
+
+    // 6. Terminal window: RecoverLossWake stays disarmed; TerminalLoss latch wakes exactly once.
+    let (term_shared, term_wakes) = counted_shared();
+    let mut term = TerminalLoss::new(GpuLossPolicy::Terminal, None);
+    let tw = Arc::clone(&term_wakes);
+    connect(&mut term, Arc::clone(&term_shared), Arc::new(move || { tw.fetch_add(1, Ordering::SeqCst); }));
+    let mut term_wake = RecoverLossWake::new(&term_shared);
+    let mut term_slot = None;
+    crate::window::host::create::install_gpu(
+        &mut term_slot,
+        &term,
+        &mut term_wake,
+        true,
+        Arc::clone(&gpu1),
+        Renderer::new(&gpu1.device, OFFSCREEN_FORMAT),
+    );
+    assert!(!term_wake.is_armed());
+
+    // 7. Reattached window: rebinding from gpu1 to gpu2 removes the hook on gpu1.
+    let (reattached_shared, reattached_wakes) = counted_shared();
+    let mut reattached_wake = RecoverLossWake::new(&reattached_shared);
+    reattached_wake.bind(true, &recover, &gpu1);
+    reattached_wake.bind(true, &recover, &gpu2);
+    assert_eq!(gpu2.recover_wake_count(), 1);
+
+    // Async loss of gpu1: only the live visible Recover window (and Terminal via its latch) wake once.
+    gpu1.device.destroy();
+    let _poll = rune_gpu::health::poll(&gpu1.device, rune_gpu::PollType::Poll);
+    assert_eq!(visible_wakes.load(Ordering::SeqCst), 1);
+    let reqs = visible_shared.take_window();
+    assert!(reqs.woken && !reqs.only_updates(), "Recover wake must force a non-quiet drain");
+    assert_eq!(hidden_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(closed_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(dropped_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(term_wakes.load(Ordering::SeqCst), 1, "Terminal wakes once via its latch only");
+    assert_eq!(reattached_wakes.load(Ordering::SeqCst), 0, "reattached window ignores old GPU loss");
+    drop(weak_wake);
+
+    // Revealing the hidden window while it still holds the lost gpu1 wakes it immediately once.
+    hidden_wake.bind(true, &recover, &gpu1);
+    assert_eq!(hidden_wakes.load(Ordering::SeqCst), 1);
+    assert!(hidden_shared.take_window().woken);
+
+    // Losing the replacement gpu2 wakes the reattached window promptly once.
+    gpu2.device.destroy();
+    let _poll = rune_gpu::health::poll(&gpu2.device, rune_gpu::PollType::Poll);
+    assert_eq!(reattached_wakes.load(Ordering::SeqCst), 1);
+    assert!(reattached_shared.take_window().woken);
+}
+
+#[test]
+fn recover_wake_triggers_paint_work_and_preserves_wayland_recovery_retry() {
+    use crate::window::state::{WakeFacts, WakeWork};
+    use crate::window::surface::SurfaceRetries;
+
+    let (shared, wakes) = counted_shared();
+    shared.wake_app();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    let reqs = shared.take_window();
+    // Even if a concurrent no-op `update_if` sets `had_updates = true`, `only_updates()` is false.
+    assert!(reqs.woken);
+    assert!(!reqs.only_updates());
+
+    assert_eq!(
+        WakeWork::of(
+            WakeFacts { window: true, visible: true, was_shown: true, quiet: false, ..Default::default() },
+            || false,
+        ),
+        WakeWork::Paint,
+    );
+    assert_eq!(
+        WakeWork::of(
+            WakeFacts { window: true, visible: false, was_shown: false, quiet: false, ..Default::default() },
+            || false,
+        ),
+        WakeWork::Nothing,
+    );
+    assert_eq!(
+        WakeWork::of(
+            WakeFacts { window: true, visible: true, was_shown: true, covered: true, quiet: false, ..Default::default() },
+            || false,
+        ),
+        WakeWork::CoveredFrame,
+    );
+
+    // Wayland #4077 end-of-turn recovery paint remains eligible when an idle Recover device is lost.
+    let retries = SurfaceRetries::default();
+    let mut shown = Life::Unopened;
+    assert!(shown.show());
+    assert!(super::recovery_paint_eligible(
+        true,
+        shown,
+        true,
+        false,
+        || false,
+        || retries.recovery_paint_due(true, false),
+        || false,
+    ));
+    assert!(!super::recovery_paint_eligible(
+        true,
+        shown,
+        false,
+        false,
+        || false,
+        || retries.recovery_paint_due(true, false),
+        || false,
+    ));
 }

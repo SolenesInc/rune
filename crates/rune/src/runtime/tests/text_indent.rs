@@ -9,7 +9,7 @@ use crate::{Direction, Env, Span, TextStyle};
 
 fn render_cpu<S: 'static>(rt: &Runtime<S>, w: u32, h: u32) -> Vec<u8> {
     let mut px = vec![0u8; (w * h * 4) as usize];
-    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), [0.0; 4]);
+    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), [0.0; 4]).spatial_nodes(rt.spatial_nodes());
     cpu_boot::paint(&scene, &mut Target::new(&mut px, w, h), 1).expect("cpu_boot paints");
     px
 }
@@ -105,7 +105,7 @@ fn hanging_indent_with_pl_draws_into_padding_hits_selection_and_survives_max_lin
     rt.state.max_lines = 2;
     rt.invalidate();
     rt.frame(2.0 / 60.0);
-    let msg_node = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("msg")).unwrap();
+    let msg_node = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("msg")).unwrap();
     assert!(msg_node.elided.is_some(), "expected 3+ line message to elide under max_lines(2)");
     let px_clamped = render_cpu(&rt, 320, 140);
     let clamped_pad_ink = ink_in_rect(&px_clamped, 320, [bx as u32, by as u32, (bx + 44.0) as u32, (by + 20.0) as u32]);
@@ -180,8 +180,8 @@ fn memo_invalidation_and_dynamic_indent_change_update_layout_and_settle_idle() {
     let mut rt = Runtime::new(S { indent: 0.0 }, view, (300.0, 160.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let first_line_offset = |rt: &Runtime<S>, key: &str| {
-        let n = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap();
-        n.text_layout.as_ref().unwrap().view().pieces().next().unwrap().layout.get(0).unwrap().metrics().offset
+        let n = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some(key)).unwrap();
+        n.text_layout().unwrap().view().pieces().next().unwrap().layout.get(0).unwrap().metrics().offset
     };
     assert_eq!(first_line_offset(&rt, "memo-box"), 0.0);
     assert_eq!(first_line_offset(&rt, "memo-root-mod"), 0.0);
@@ -246,10 +246,10 @@ fn accessibility_tree_html_export_and_dir_by_paragraph_respect_text_indent() {
     // Accessibility tree keeps full text content and reflects the indented first run's x0.
     let tree = rt.accessibility_tree();
     let indented_runs: Vec<_> = tree.nodes.iter()
-        .filter(|(_, n)| n.role() == accesskit::Role::TextRun && n.value().is_some_and(|v| v.starts_with("Indented")))
+        .filter(|(_, n)| n.role() == rune_a11y::Role::TextRun && n.value().is_some_and(|v| v.starts_with("Indented")))
         .collect();
     let plain_runs: Vec<_> = tree.nodes.iter()
-        .filter(|(_, n)| n.role() == accesskit::Role::TextRun && n.value().is_some_and(|v| v.starts_with("Plain")))
+        .filter(|(_, n)| n.role() == rune_a11y::Role::TextRun && n.value().is_some_and(|v| v.starts_with("Plain")))
         .collect();
     assert!(!indented_runs.is_empty() && !plain_runs.is_empty());
     let ind_x0 = indented_runs[0].1.bounds().unwrap().x0;
@@ -257,10 +257,10 @@ fn accessibility_tree_html_export_and_dir_by_paragraph_respect_text_indent() {
     assert!((ind_x0 - pln_x0 - 24.0).abs() < 1.5, "a11y run x0 should shift by 24pt: indented={ind_x0}, plain={pln_x0}");
 
     // `dir_by_paragraph` keeps `text_indent` on paragraph 0 only; paragraph 1 stays 0.0.
-    let p0 = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("p0")).unwrap();
-    let p1 = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("p1")).unwrap();
-    assert_eq!(p0.text.as_ref().unwrap().cold.text_indent, 20.0);
-    assert_eq!(p1.text.as_ref().unwrap().cold.text_indent, 0.0);
+    let p0 = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("p0")).unwrap();
+    let p1 = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("p1")).unwrap();
+    assert_eq!(p0.text().unwrap().cold.text_indent, 20.0);
+    assert_eq!(p1.text().unwrap().cold.text_indent, 0.0);
 
     // HTML/CSS export emits `text-indent:24px` for indented text and omits it for plain text.
     let mut export_rt = Runtime::new((), view, (360.0, 240.0), Env::default());

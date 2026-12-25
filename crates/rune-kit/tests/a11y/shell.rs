@@ -1,6 +1,6 @@
 //! The app shell: sidebar sections and rows, split panes and their grips, toolbar and page.
 
-use rune::accesskit::{Action, ActionData};
+use rune::a11y::{Action, ActionData};
 use rune::{Cx, El, Env, Key, LiveRegion, Runtime, Tx, col};
 use rune_kit::shell::{Page, PaneState, Reorder, ReorderLanding, RowStatus, Sidebar, SidebarRow, SidebarSection, SidebarToggle, SplitView, Toolbar};
 use rune_kit::*;
@@ -51,7 +51,7 @@ fn the_shell_reads_its_landmarks_sections_rows_and_grip() {
     assert_eq!(node(&tree, "row2")["description"], "Unread");
     let grip = node(&tree, "sidebar-grip");
     assert_eq!(said(grip), ("splitter", "Resize sidebar"));
-    assert_eq!(grip["range"], serde_json::json!([240.0, 180.0, 420.0, 8.0]));
+    assert_eq!(grip["range"], rune::rune_json::json!([240.0, 180.0, 420.0, 8.0]));
     assert!(can(grip, "increment") && can(grip, "set-value") && !can(grip, "focus"), "a reader resizes the pane; Tab skips the grip");
     let toggle = node(&tree, "sidebar-toggle");
     assert_eq!(said(toggle), ("button", "Hide sidebar"));
@@ -232,10 +232,31 @@ fn focusable_split_grip_advertises_focus_custom_step_and_localized_labels() {
     let tree = rt.accessibility_json();
     let grip = node(&tree, "sidebar-grip");
     assert_eq!(said(grip), ("splitter", "调整侧边栏"));
-    assert_eq!(grip["range"], serde_json::json!([240.0, 180.0, 420.0, 16.0]));
+    assert_eq!(grip["range"], rune::rune_json::json!([240.0, 180.0, 420.0, 16.0]));
     assert!(can(grip, "focus") && can(grip, "increment") && can(grip, "set-value"));
     no_echo(&tree);
 
     assert!(act(&mut rt, "sidebar-grip", Action::Increment));
     assert_eq!(rt.state.sidebar.width(), 256.0, "Increment uses configured fine grip_step");
+}
+
+fn crowded_tabs(_: &App, _: &mut Cx<App>) -> El {
+    let k = kit();
+    let tabs = (0..10).map(|i| rune_kit::shell::TabItem::new(format!("tab{i}"), format!("Session {i}")));
+    let strip = rune_kit::shell::TabStrip::<App>::new("strip", rune_kit::shell::TabOrientation::Horizontal)
+        .tabs(tabs)
+        .active(Some("tab0"))
+        .viewport_width(Some(300.0))
+        .build(&k);
+    col().child(col().w(300.0).child(strip))
+}
+
+#[test]
+fn overflow_chevrons_stay_out_of_the_accessibility_tree() {
+    let rt = mount(App::default(), crowded_tabs);
+    assert!(rt.presented("overflow-end").is_some_and(|(_, o)| o > 0.99), "strip overflows and shows trailing chevron");
+    let tree = rt.accessibility_json();
+    assert!(find(&tree, "overflow-start").is_none() && find(&tree, "overflow-end").is_none(), "{tree}");
+    assert!(with_role(&tree, "button").is_empty(), "only tabs are exposed in the strip: {tree}");
+    assert_eq!(with_role(&tree, "tab").len(), 10, "every tab is exposed, scrolled out of view or not");
 }

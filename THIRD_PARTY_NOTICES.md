@@ -1,21 +1,21 @@
 # Third-Party Notices
 
-Rune incorporates the third-party assets and libraries listed below. Original copyright notices and license texts are preserved for attribution and redistribution compliance. Bundled fonts under `crates/rune/assets/`, `themes/`, and `www/public/fonts/` and vendored packages under `vendor/` and `crates/rune-highlights/vendor/` ship their own license files alongside those assets.
+Rune incorporates the third-party assets and libraries listed below. Original copyright notices and license texts are preserved for attribution and redistribution compliance. Bundled fonts under `crates/rune/assets/`, `crates/rune-text/assets/`, `themes/`, and `www/public/fonts/` and bundled grammars under `crates/rune-highlights/vendor/` ship their own license files alongside those assets.
 
 ---
 
-## 1. KaTeX Math Fonts (`crates/rune-kit/assets/math/katex-fonts.pack.deflate`, feature `rune-kit/math`)
+## 1. KaTeX Math Fonts (`crates/rune-kit-core/assets/math/katex-fonts.pack.deflate`, feature `math` on `rune-kit-core` / `rune-kit`)
 
-Bundled from `ratex-katex-fonts 0.1.16` (origin: KaTeX, `https://github.com/KaTeX/KaTeX`). Verbatim notices and the full SIL Open Font License 1.1 text are shipped in `crates/rune-kit/assets/math/FONT_NOTICE.txt` and `crates/rune-kit/assets/math/OFL.txt`.
+Bundled from `ratex-katex-fonts 0.1.16` (origin: KaTeX, `https://github.com/KaTeX/KaTeX`). Verbatim notices and the full SIL Open Font License 1.1 text are shipped in `crates/rune-kit-core/assets/math/FONT_NOTICE.txt` and `crates/rune-kit-core/assets/math/OFL.txt`.
 
 - **KaTeX Fonts** (20 TrueType faces with Reserved Font Names `KaTeX_*`: `KaTeX_AMS-Regular`, `KaTeX_Caligraphic-Bold`, `KaTeX_Caligraphic-Regular`, `KaTeX_Fraktur-Bold`, `KaTeX_Fraktur-Regular`, `KaTeX_Main-Bold`, `KaTeX_Main-BoldItalic`, `KaTeX_Main-Italic`, `KaTeX_Main-Regular`, `KaTeX_Math-BoldItalic`, `KaTeX_Math-Italic`, `KaTeX_SansSerif-Bold`, `KaTeX_SansSerif-Italic`, `KaTeX_SansSerif-Regular`, `KaTeX_Script-Regular`, `KaTeX_Size1-Regular`, `KaTeX_Size2-Regular`, `KaTeX_Size3-Regular`, `KaTeX_Size4-Regular`, `KaTeX_Typewriter-Regular`)
-  - License: **SIL Open Font License, Version 1.1** (`crates/rune-kit/assets/math/OFL.txt`)
+  - License: **SIL Open Font License, Version 1.1** (`crates/rune-kit-core/assets/math/OFL.txt`)
   - Copyright (c) 2009–2010 Design Science, Inc.
   - Copyright (c) 2014–2018 Khan Academy (KaTeX)
 
 ---
 
-## 2. Sandboxed LaTeX Display-Math Typesetter (`crates/rune-kit/assets/math/ratex-math.wasm.deflate`, feature `rune-kit/math`)
+## 2. Sandboxed LaTeX Display-Math Typesetter (`crates/rune-kit-core/assets/math/ratex-math.wasm.deflate`, feature `math` on `rune-kit-core` / `rune-kit`)
 
 Built reproducibly from `tools/ratex-math-wasm/` (`scripts/build-math-wasm.sh`):
 
@@ -64,4 +64,39 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+---
+
+## 4. Minimal Win32 FFI Bindings (`crates/rune-win32/`)
+
+Win32 FFI declarations, struct/union layouts, constants, `core` primitives, and the internal `raw-dylib` import macro under `crates/rune-win32/` are derived from Microsoft's `windows-rs` workspace (`https://github.com/microsoft/windows-rs`):
+
+- **`windows-sys` `0.61.2`** — **MIT License** (dual-licensed `MIT OR Apache-2.0`; used under MIT)
+- **`windows-link` `0.2.1`** — **MIT License** (dual-licensed `MIT OR Apache-2.0`; used under MIT)
+
+The verbatim upstream notice is shipped in `crates/rune-win32/LICENSE-MIT`:
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE
 ```

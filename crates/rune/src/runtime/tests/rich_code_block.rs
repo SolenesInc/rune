@@ -2,11 +2,10 @@
 //! alignment tests for `Block::Code` spacing and line numbers (`CodeBlockStyle`,
 //! `El::code_line_numbers`, `El::code_padding`, `El::code_spacing`).
 
-use parley::layout::Affinity;
+use crate::text::Affinity;
 
 use super::*;
 use crate::el::{col, text_input};
-use crate::render::{KIND_GLYPH, KIND_RECT};
 use crate::{Block, CodeBlockStyle, Color, RichStyle, TextEdit, TextStyle};
 
 struct CodeApp {
@@ -46,8 +45,8 @@ fn code_view(s: &CodeApp, _: &mut Cx<CodeApp>) -> El {
     )
 }
 
-fn editor_node<'a>(rt: &'a Runtime<CodeApp>) -> &'a Node {
-    rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("editor")).expect("editor node")
+fn editor_node(rt: &Runtime<CodeApp>) -> &Node {
+    rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("editor")).expect("editor node")
 }
 
 #[test]
@@ -64,8 +63,8 @@ fn rich_code_block_padding_and_spacing_layout_and_background_geometry() {
     );
     def_rt.frame(0.0);
     let def_node = editor_node(&def_rt);
-    let def_spec = def_node.text.as_ref().unwrap();
-    let def_flow = def_node.text_layout.as_ref().unwrap().view();
+    let def_spec = def_node.text().unwrap();
+    let def_flow = def_node.text_layout().unwrap().view();
     let def_lines = def_flow.block_lines(def_spec.style.line_px());
     assert_eq!(def_lines.len(), 4);
     let def_top_gap = def_lines[1].top - def_lines[0].bottom;
@@ -86,8 +85,8 @@ fn rich_code_block_padding_and_spacing_layout_and_background_geometry() {
     );
     rt.frame(0.0);
     let node = editor_node(&rt);
-    let spec = node.text.as_ref().unwrap();
-    let flow = node.text_layout.as_ref().unwrap().view();
+    let spec = node.text().unwrap();
+    let flow = node.text_layout().unwrap().view();
     let lines = flow.block_lines(spec.style.line_px());
     assert_eq!(lines.len(), 4);
 
@@ -111,7 +110,7 @@ fn rich_code_block_padding_and_spacing_layout_and_background_geometry() {
     let bg = rt
         .instances
         .iter()
-        .find(|q| q.params[1] == KIND_RECT && q.rect[2] >= 200.0 && q.fill[2] > q.fill[0] + 0.1)
+        .find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.rect[2] >= 200.0 && q.fill[2] > q.fill[0] + 0.1)
         .expect("code block background rect");
     let expected_bg_top = lines[1].top - 10.0;
     let expected_bg_bot = lines[2].bottom + 10.0;
@@ -147,7 +146,7 @@ fn rich_code_block_line_numbers_gutter_glyphs_divider_and_colors() {
     rt.frame(0.0);
 
     let node = editor_node(&rt);
-    let flow = node.text_layout.as_ref().unwrap().view();
+    let flow = node.text_layout().unwrap().view();
     let geom = style.layout().line_geometry(14.0, 1.0, crate::text::code_digits_for_count(3));
     let div_x = geom.divider_x.expect("divider_x when line_numbers is true");
     assert!(geom.number_right_x > 12.0 && div_x > geom.number_right_x && geom.text_x > div_x);
@@ -162,12 +161,12 @@ fn rich_code_block_line_numbers_gutter_glyphs_divider_and_colors() {
     let bg = rt
         .instances
         .iter()
-        .find(|q| q.params[1] == KIND_RECT && q.rect[2] >= 200.0 && q.fill[2] > q.fill[0] + 0.1)
+        .find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.rect[2] >= 200.0 && q.fill[2] > q.fill[0] + 0.1)
         .expect("code block background rect");
     let divider = rt
         .instances
         .iter()
-        .find(|q| q.params[1] == KIND_RECT && (q.rect[2] - 1.0).abs() < 0.5 && q.fill[1] > q.fill[0] + 0.3)
+        .find(|q| q.kind() == Some(crate::render::Kind::Rect) && (q.rect[2] - 1.0).abs() < 0.5 && q.fill[1] > q.fill[0] + 0.3)
         .expect("gutter divider rect");
     assert!((divider.rect[0] - div_x).abs() < 0.5, "divider x {} != {div_x}", divider.rect[0]);
     assert!((divider.rect[1] - bg.rect[1]).abs() < 0.5, "divider top matches bg top");
@@ -177,7 +176,7 @@ fn rich_code_block_line_numbers_gutter_glyphs_divider_and_colors() {
     let gutter_glyphs: Vec<_> = rt
         .instances
         .iter()
-        .filter(|q| q.params[1] == KIND_GLYPH && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
+        .filter(|q| q.kind() == Some(crate::render::Kind::Glyph) && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
         .collect();
     assert_eq!(gutter_glyphs.len(), 3, "3 single-digit line numbers ('1', '2', '3') -> 3 gutter glyphs");
     for g in &gutter_glyphs {
@@ -195,7 +194,7 @@ fn rich_code_block_line_numbers_gutter_glyphs_divider_and_colors() {
     let code_glyphs: Vec<_> = rt
         .instances
         .iter()
-        .filter(|q| q.params[1] == KIND_GLYPH && q.fill[0] > 0.95 && q.fill[1] > 0.95 && q.fill[2] > 0.95)
+        .filter(|q| q.kind() == Some(crate::render::Kind::Glyph) && q.fill[0] > 0.95 && q.fill[1] > 0.95 && q.fill[2] > 0.95)
         .collect();
     assert!(!code_glyphs.is_empty(), "expected code body glyphs");
     for g in &code_glyphs {
@@ -219,12 +218,12 @@ fn rich_code_block_line_numbers_gutter_glyphs_divider_and_colors() {
     let has_div = rt_no_div
         .instances
         .iter()
-        .any(|q| q.params[1] == KIND_RECT && (q.rect[2] - 1.0).abs() < 0.5 && (q.rect[0] - div_x).abs() < 1.0);
+        .any(|q| q.kind() == Some(crate::render::Kind::Rect) && (q.rect[2] - 1.0).abs() < 0.5 && (q.rect[0] - div_x).abs() < 1.0);
     assert!(!has_div, "Color::TRANSPARENT should suppress the gutter divider");
     let num_glyphs_no_div = rt_no_div
         .instances
         .iter()
-        .filter(|q| q.params[1] == KIND_GLYPH && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
+        .filter(|q| q.kind() == Some(crate::render::Kind::Glyph) && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
         .count();
     assert_eq!(num_glyphs_no_div, 3, "line numbers still emit without a divider");
 }
@@ -246,8 +245,8 @@ fn rich_code_block_wrapped_lines_number_once_per_logical_line() {
     rt.frame(0.0);
 
     let node = editor_node(&rt);
-    let spec = node.text.as_ref().unwrap();
-    let flow = node.text_layout.as_ref().unwrap().view();
+    let spec = node.text().unwrap();
+    let flow = node.text_layout().unwrap().view();
     let blines = flow.block_lines(spec.style.line_px());
     assert!(
         blines.len() >= 3,
@@ -276,7 +275,7 @@ fn rich_code_block_wrapped_lines_number_once_per_logical_line() {
     let mut gutter_ys: Vec<i32> = rt
         .instances
         .iter()
-        .filter(|q| q.params[1] == KIND_GLYPH && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
+        .filter(|q| q.kind() == Some(crate::render::Kind::Glyph) && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3)
         .map(|q| q.rect[1].round() as i32)
         .collect();
     gutter_ys.sort_unstable();
@@ -312,10 +311,11 @@ fn rich_code_block_hit_test_drag_selection_and_caret_alignment() {
     let geom = style.layout().line_geometry(14.0, 1.0, crate::text::code_digits_for_count(2));
 
     // Collect exact character click targets from laid-out caret boxes inside the code block.
-    let (char_targets, line2_y, code_bot_pad_y, beta_drag): (Vec<(f32, f32, usize)>, f32, f32, ((f32, f32), (f32, f32))) = {
+    type ClickTargets = (Vec<(f32, f32, usize)>, f32, f32, ((f32, f32), (f32, f32)));
+    let (char_targets, line2_y, code_bot_pad_y, beta_drag): ClickTargets = {
         let node = editor_node(&rt);
-        let spec = node.text.as_ref().unwrap();
-        let flow = node.text_layout.as_ref().unwrap().view();
+        let spec = node.text().unwrap();
+        let flow = node.text_layout().unwrap().view();
         let blines = flow.block_lines(spec.style.line_px());
         let mut targets = Vec::new();
         for (start, end) in [(line1_start, line1_start + "alpha beta".len()), (line2_start, line2_start + "gamma delta".len())] {
@@ -380,7 +380,7 @@ fn rich_code_block_hit_test_drag_selection_and_caret_alignment() {
     assert_eq!(rt.state.edit.selected(), "beta");
 
     let node = editor_node(&rt);
-    let flow = node.text_layout.as_ref().unwrap().view();
+    let flow = node.text_layout().unwrap().view();
     let (sa, sb) = rt.state.edit.range();
     let boxes = flow.range_boxes(sa, sb, false);
     assert_eq!(boxes.len(), 1);
@@ -404,7 +404,7 @@ fn rich_code_block_single_line_empty_and_multi_run_digit_scaling() {
     );
     single_rt.frame(0.0);
     let s_node = editor_node(&single_rt);
-    let s_flow = s_node.text_layout.as_ref().unwrap().view();
+    let s_flow = s_node.text_layout().unwrap().view();
     let s_lines = s_flow.block_lines(14.0 * 1.35);
     assert_eq!(s_lines.len(), 1);
     assert!((s_lines[0].top - 16.0).abs() < 0.5, "single-line code top = margin(6) + pad_y(10) = 16");
@@ -419,7 +419,7 @@ fn rich_code_block_single_line_empty_and_multi_run_digit_scaling() {
         Env::new(true, 1.0),
     );
     empty_rt.frame(0.0);
-    let e_flow = editor_node(&empty_rt).text_layout.as_ref().unwrap().view();
+    let e_flow = editor_node(&empty_rt).text_layout().unwrap().view();
     let e_bb = e_flow.caret(0, Affinity::Downstream, 1.5);
     assert_eq!(e_bb.x0 as f32, geom_2.text_x, "empty code block caret x aligns with gutter");
     assert!((e_bb.y0 as f32 - 16.0).abs() < 0.5, "empty code block caret y honours margin + pad_y");
@@ -440,7 +440,7 @@ fn rich_code_block_single_line_empty_and_multi_run_digit_scaling() {
         Env::new(true, 1.0),
     );
     multi_rt.frame(0.0);
-    let m_flow = editor_node(&multi_rt).text_layout.as_ref().unwrap().view();
+    let m_flow = editor_node(&multi_rt).text_layout().unwrap().view();
     let x_run1 = m_flow.caret(0, Affinity::Downstream, 1.5).x0 as f32;
     let x_run2 = m_flow.caret(second_run_byte, Affinity::Downstream, 1.5).x0 as f32;
     let geom_3 = style.layout().line_geometry(14.0, 1.0, 3);
@@ -467,7 +467,7 @@ fn rich_code_block_single_line_empty_and_multi_run_digit_scaling() {
         Env::new(true, 1.0),
     );
     chained_rt.frame(0.0);
-    let c_flow = editor_node(&chained_rt).text_layout.as_ref().unwrap().view();
+    let c_flow = editor_node(&chained_rt).text_layout().unwrap().view();
     assert_eq!(c_flow.caret(0, Affinity::Downstream, 1.5), s_flow.caret(0, Affinity::Downstream, 1.5));
     assert_eq!(c_flow.height(), s_flow.height());
 }

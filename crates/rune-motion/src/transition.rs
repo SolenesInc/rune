@@ -78,9 +78,6 @@ pub struct Effect {
     /// (`opacity`) and present (`1.0`). Defaults to `(0.0, 1.0)` (linear with presence).
     #[cfg_attr(feature = "serde", serde(default = "full_window"))]
     pub opacity_window: (f32, f32),
-    /// A removal that travels keeps its opacity instead of fading ([`Transition::leaves_opaque`]).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub opaque: bool,
 }
 
 #[cfg(feature = "serde")]
@@ -101,6 +98,17 @@ pub const SMALL_SCALE_FLOOR: f32 = 0.5;
 /// [`Effect::kit_rules`], and the scene's opacity window sampler.
 pub(crate) const MIN_OPACITY_WINDOW: f32 = 1e-3;
 
+#[inline]
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Multiplies two unit-identity effect factors without turning `0.0 * inf` into `NaN`.
+#[inline]
+fn mul_unit(a: f32, b: f32) -> f32 {
+    finite_or(finite_or(a, 1.0) * finite_or(b, 1.0), 1.0)
+}
+
 impl Default for Effect {
     fn default() -> Self {
         Effect::IDENTITY
@@ -119,7 +127,6 @@ impl Effect {
         small_scale: false,
         draw: 1.0,
         opacity_window: (0.0, 1.0),
-        opaque: false,
     };
 
     pub fn opacity(opacity: f32) -> Effect {
@@ -136,8 +143,8 @@ impl Effect {
     /// The first non-default `opacity_window` wins (`self`'s when both set one).
     pub fn combined(self, o: Effect) -> Effect {
         Effect {
-            opacity: self.opacity * o.opacity,
-            scale: self.scale * o.scale,
+            opacity: mul_unit(self.opacity, o.opacity),
+            scale: mul_unit(self.scale, o.scale),
             anchor: if self.scale != 1.0 { self.anchor } else { o.anchor },
             offset: Vec2::new(self.offset.x + o.offset.x, self.offset.y + o.offset.y),
             offset_fraction: Vec2::new(
@@ -147,9 +154,8 @@ impl Effect {
             blur: self.blur.max(o.blur),
             reveal: self.reveal.or(o.reveal),
             small_scale: self.small_scale || o.small_scale,
-            draw: self.draw * o.draw,
+            draw: mul_unit(self.draw, o.draw),
             opacity_window: if self.opacity_window != (0.0, 1.0) { self.opacity_window } else { o.opacity_window },
-            opaque: self.opaque || o.opaque,
         }
     }
 
@@ -162,27 +168,48 @@ impl Effect {
     pub fn shows_nothing(&self) -> bool {
         // A fade window changes nothing when there is no fade.
         let opacity_window = if self.opacity == 1.0 { (0.0, 1.0) } else { self.opacity_window };
-        Effect { anchor: Effect::IDENTITY.anchor, small_scale: false, opacity_window, opaque: false, ..*self } == Effect::IDENTITY
+        Effect { anchor: Effect::IDENTITY.anchor, small_scale: false, opacity_window, ..*self } == Effect::IDENTITY
+    }
+
+    /// Whether this effect only fades opacity (no scale, offset, blur, reveal, or shape draw).
+    ///
+    /// `anchor` and `small_scale` have no visible effect when `scale == 1.0`, matching
+    /// [`shows_nothing`](Self::shows_nothing). Call after [`kit_rules`](Self::kit_rules) when
+    /// normalizing raw inputs.
+    pub fn is_opacity_only(&self) -> bool {
+        self.opacity < 1.0
+            && self.scale == 1.0
+            && self.offset == Vec2::ZERO
+            && self.offset_fraction == Vec2::ZERO
+            && self.blur == 0.0
+            && self.reveal.is_none()
+            && self.draw == 1.0
     }
 
     /// Kit's rules, enforced: scale in [0.9, 1.1] (never to or from 0; down to
     /// [`SMALL_SCALE_FLOOR`] with `small_scale`), blur sigma ≤ 4 pt, no blur on anything that
     /// travels (sliding content stays sharp), and nothing leaves at full opacity (removals force
     /// `opacity = 0.0`, following `opacity_window`; use [`Transition::fade_last`] to hold a
-    /// travelling exit's fade until the end of its travel) unless it travels and asked to
-    /// ([`Transition::leaves_opaque`]).
+    /// travelling exit's fade until the end of its travel).
     pub fn kit_rules(mut self, removal: bool) -> Effect {
+        self.anchor = Vec2::new(finite_or(self.anchor.x, 0.5), finite_or(self.anchor.y, 0.5));
+        self.offset = Vec2::new(finite_or(self.offset.x, 0.0), finite_or(self.offset.y, 0.0));
+        self.offset_fraction =
+            Vec2::new(finite_or(self.offset_fraction.x, 0.0), finite_or(self.offset_fraction.y, 0.0));
         let floor = if self.small_scale { SMALL_SCALE_FLOOR } else { 0.9 };
-        self.scale = self.scale.clamp(floor, 1.1);
-        self.blur = if self.travels() { 0.0 } else { self.blur.clamp(0.0, 4.0) };
-        self.opacity = self.opacity.clamp(0.0, 1.0);
-        self.draw = self.draw.clamp(0.0, 1.0);
+        self.scale = finite_or(self.scale, 1.0).clamp(floor, 1.1);
+        self.blur = if self.travels() { 0.0 } else { finite_or(self.blur, 0.0).clamp(0.0, 4.0) };
+        self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
+        self.draw = finite_or(self.draw, 1.0).clamp(0.0, 1.0);
+        if let Some(reveal) = &mut self.reveal {
+            reveal.feather = finite_or(reveal.feather, 0.0).max(0.0);
+        }
         let (lo, hi) = self.opacity_window;
         let (lo, hi) = if lo.is_finite() && hi.is_finite() { (lo, hi) } else { (0.0, 1.0) };
         let lo = lo.clamp(0.0, 1.0);
         let hi = hi.clamp(lo, 1.0);
         self.opacity_window = if hi - lo < MIN_OPACITY_WINDOW { (0.0, 1.0) } else { (lo, hi) };
-        if removal && !(self.opaque && self.travels()) {
+        if removal {
             self.opacity = 0.0;
         }
         self
@@ -332,15 +359,6 @@ impl Transition {
         self.pop_layout = false;
         self
     }
-    /// A removal that travels leaves at the opacity it sets rather than fading: content that
-    /// slides out of a clipped area with its neighbours, as a carousel's page or a row of
-    /// tiles scrolling past, which a fade would dim while it is still in view, however far it
-    /// travels. A removal that stays in place still fades.
-    pub fn leaves_opaque(mut self) -> Transition {
-        self.removal.opaque = true;
-        self
-    }
-
     /// Hold the removal's exit fade until the final `fraction` of presence (`0.001..=1.0`).
     ///
     /// Sets `removal.opacity_window` to `(0.0, hi)`, clamping `fraction` to `[0.001, 1.0]`

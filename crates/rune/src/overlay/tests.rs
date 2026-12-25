@@ -645,14 +645,14 @@ fn a_timer_frame_that_changes_nothing_on_screen_draws_nothing() {
     let app = AppSpec { poll: Some(poll), ..AppSpec::new("quiet timer", (100.0, 40.0), S::default, view) };
     let (mut overlay, _) = Overlay::new(OverlaySpec::new("quiet timer", app.size, view).options(Default::default()), S::default(), &app);
     overlay.rt.wall_start = None;
-    let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+    let config = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+        format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
         width: 200,
         height: 80,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rune_gpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+        alpha_mode: rune_gpu::CompositeAlphaMode::PreMultiplied,
         view_formats: vec![],
         color_space: Default::default(),
     };
@@ -660,7 +660,7 @@ fn a_timer_frame_that_changes_nothing_on_screen_draws_nothing() {
     present(&mut overlay, start);
     assert!(overlay.idle, "only the timer asks for another frame");
     let mut quiet = frame::Quiet::default();
-    let record = |slot: &mut Option<crate::window::Presented>| crate::window::Presented::record(slot, &overlay.rt, &config);
+    let record = |slot: &mut Option<crate::window::Presented>| crate::window::Presented::record(slot, &overlay.rt, &config, false);
     quiet.presented_frame(false, record);
     assert!(quiet.presented().is_none(), "a frame it doesn't rest on records nothing");
     quiet.presented_frame(true, record);
@@ -694,22 +694,22 @@ fn quiet_timer_frame_that_misses_its_drawable_steps_only_once() {
     let (mut overlay, _) = Overlay::new(OverlaySpec::new("quiet miss", app.size, view).options(Default::default()), S::default(), &app);
     overlay.presence = Presence::Shown { occluded: false };
     overlay.rt.wall_start = None;
-    let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+    let config = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+        format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
         width: 200,
         height: 80,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rune_gpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+        alpha_mode: rune_gpu::CompositeAlphaMode::PreMultiplied,
         view_formats: vec![],
         color_space: Default::default(),
     };
     let start = crate::time::now();
     present(&mut overlay, start);
-    overlay.core.quiet.presented_frame(true, |slot| crate::window::Presented::record(slot, &overlay.rt, &config));
+    overlay.core.quiet.presented_frame(true, |slot| crate::window::Presented::record(slot, &overlay.rt, &config, false));
     let mut presented = None;
-    crate::window::Presented::record(&mut presented, &overlay.rt, &config);
+    crate::window::Presented::record(&mut presented, &overlay.rt, &config, false);
     let presented = presented.unwrap();
 
     let polls_before = overlay.rt.state.polls;
@@ -877,8 +877,8 @@ fn clipboard_receive_marks_shown_overlay_dirty_without_advancing_and_advances_fr
         State::default(),
         &app_spec,
     );
-    let Overlay { mut core, rt, compositor, setup, on_availability, on_outside_press, shared, after_hidden_slot } = overlay;
-    let mut app = app::TypedOverlayApp { rt, compositor, setup, on_availability, on_outside_press, shared, after_hidden_slot };
+    let Overlay { mut core, rt, compositor, setup, on_availability, on_outside_press, on_displays, on_active_space, on_frame_drawn, shared, after_hidden_slot, after_presented_slot, after_committed_slot } = overlay;
+    let mut app = app::TypedOverlayApp { rt, compositor, setup, on_availability, on_outside_press, on_displays, on_active_space, on_frame_drawn, shared, after_hidden_slot, after_presented_slot, after_committed_slot, scenes: &[] };
     let clipboard = crate::clipboard::memory();
     app.rt.use_clipboard(&clipboard);
     app.rt.wall_start = None;

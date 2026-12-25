@@ -1,4 +1,4 @@
-use crate::{App, AppSpec, Key, KeyEvent, KeyPlatform, MenuItem, Mods, PhysicalKeyCode, Shortcut, el};
+use crate::{Key, KeyEvent, KeyPlatform, MenuItem, Mods, PhysicalKeyCode, Shortcut};
 
 use super::{
     COMMAND_BASE, COMMAND_MAX, CommandTable, EntryPlan, FLAG_CHECKED, FLAG_GRAYED, FLAG_POPUP,
@@ -125,7 +125,7 @@ fn plan_groups_orders_anchors_and_propagates_disabled_submenus() {
         MenuItem::new("Minimize", |_, _| {}).id("min").menu("Window"),
     ];
     let descriptions = split_items(items);
-    let plan = plan_menu_bar(&descriptions, |name| {
+    let plan = plan_menu_bar(&descriptions, None, |name| {
         if name == "View" { "Ansicht & Layout".into() } else { name.into() }
     });
 
@@ -167,7 +167,7 @@ fn plan_groups_orders_anchors_and_propagates_disabled_submenus() {
         MenuItem::about("About", |_, _| {}),
         MenuItem::new("Dock", |_, _| {}).dock(),
     ]);
-    let empty_plan = plan_menu_bar(&mac_only, str::to_owned);
+    let empty_plan = plan_menu_bar(&mac_only, None, str::to_owned);
     assert!(empty_plan.tops.is_empty());
     assert_eq!(empty_plan.commands.len(), 0);
 }
@@ -198,7 +198,7 @@ fn accelerator_matching_respects_keys_first_enabled_and_layouts() {
             .enabled(false)
             .key_equivalent(win_shortcut("ctrl+d")),
     ];
-    let plan = plan_menu_bar(&split_items(items), str::to_owned);
+    let plan = plan_menu_bar(&split_items(items), None, str::to_owned);
 
     let ctrl = Mods { ctrl: true, cmd: !cfg!(target_os = "macos"), ..Mods::default() };
     let ctrl_shift = Mods { shift: true, ..ctrl };
@@ -206,34 +206,34 @@ fn accelerator_matching_respects_keys_first_enabled_and_layouts() {
     // Logical letter match works even when physical key differs (e.g. Dvorak Ctrl+B).
     let logical_b = KeyEvent { key: Key::Command('b'), mods: ctrl };
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyN), Some(&logical_b), ctrl),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyN), Some(&logical_b), ctrl, false),
         Some(("sidebar", false)),
     );
     // Physical KeyB typing 'x' on Dvorak must NOT falsely fire Ctrl+B.
     let logical_x = KeyEvent { key: Key::Command('x'), mods: ctrl };
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyB), Some(&logical_x), ctrl),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyB), Some(&logical_x), ctrl, false),
         None,
     );
     // keys_first propagates cleanly.
     let logical_i = KeyEvent { key: Key::Command('i'), mods: ctrl_shift };
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyI), Some(&logical_i), ctrl_shift),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyI), Some(&logical_i), ctrl_shift, false),
         Some(("inspector", true)),
     );
     // Non-letter keys (F5, Ctrl+=) match by physical key + modifiers.
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::F5), None, Mods::default()),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::F5), None, Mods::default(), false),
         Some(("reload", false)),
     );
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::Equal), None, ctrl),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::Equal), None, ctrl, false),
         Some(("zoom-in", false)),
     );
     // Disabled item never matches.
     let logical_d = KeyEvent { key: Key::Command('d'), mods: ctrl };
     assert_eq!(
-        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyD), Some(&logical_d), ctrl),
+        find_accelerator(&plan.accelerators, Some(PhysicalKeyCode::KeyD), Some(&logical_d), ctrl, false),
         None,
     );
 }
@@ -242,7 +242,7 @@ fn accelerator_matching_respects_keys_first_enabled_and_layouts() {
 #[test]
 #[allow(unsafe_code)]
 fn win32_hmenu_tree_builds_popups_labels_flags_and_command_ids() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
+    use rune_win32::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, MF_BYPOSITION,
         MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
     };
@@ -266,7 +266,7 @@ fn win32_hmenu_tree_builds_popups_labels_flags_and_command_ids() {
         )
         .menu("View"),
     ];
-    let plan = plan_menu_bar(&split_items(items), |name| crate::labels::label(crate::Label::Menu(name)));
+    let plan = plan_menu_bar(&split_items(items), None, |name| crate::labels::label(crate::Label::Menu(name)));
     // SAFETY: builds a Win32 menu bar on this thread and inspects it with standard read-only APIs;
     // `OwnedMenu` destroys the entire tree on drop without creating any window.
     unsafe {
@@ -309,6 +309,7 @@ fn win32_hmenu_tree_builds_popups_labels_flags_and_command_ids() {
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_menu_guard_accepts_set_menu_without_unsupported_error() {
+    use crate::{App, AppSpec, el};
     let app = App::new(AppSpec::new("WinMenu", (200.0, 100.0), Vec::<u32>::new, |_, _| el()))
         .menu_item(MenuItem::new("Sidebar", |s: &mut Vec<u32>, _| s.push(1)).id("sidebar").menu("View"));
     let _guard = crate::native_menu::MenuGuard::attach(&app.shared, false);
@@ -320,4 +321,205 @@ fn windows_menu_guard_accepts_set_menu_without_unsupported_error() {
             .checked(true)])
         .unwrap();
     assert!(app.handle().take_menu_errors().is_empty());
+}
+
+#[test]
+fn access_key_formatting_preserves_literal_ampersands_and_handles_missing_and_unicode() {
+    use super::{format_item_label_with_access_key, format_title_with_access_key};
+
+    assert_eq!(format_title_with_access_key("File", Some('f')), "&File");
+    assert_eq!(format_title_with_access_key("File", Some('F')), "&File");
+    assert_eq!(format_title_with_access_key("Save As", Some('a')), "S&ave As");
+    assert_eq!(format_title_with_access_key("Save & Close", None), "Save && Close");
+    assert_eq!(format_title_with_access_key("Save & Close", Some('c')), "Save && &Close");
+    assert_eq!(format_title_with_access_key("Save & Close", Some('s')), "&Save && Close");
+    assert_eq!(format_title_with_access_key("Tab\tHere", Some('h')), "Tab &Here");
+    assert_eq!(format_title_with_access_key("ファイル", Some('f')), "ファイル(&F)");
+    assert_eq!(format_title_with_access_key("ファイル(F)", Some('f')), "ファイル(&F)");
+    assert_eq!(format_title_with_access_key("Öffnen", Some('ö')), "&Öffnen");
+
+    // Control characters, whitespace, and '&' are ignored, leaving literal escaping intact.
+    for invalid in [' ', '\t', '\n', '\0', '&'] {
+        assert_eq!(format_title_with_access_key("Save & Close", Some(invalid)), "Save && Close");
+    }
+
+    let ctrl_s = win_shortcut("mod+s");
+    assert_eq!(
+        format_item_label_with_access_key("Save & Close", Some('c'), Some(&ctrl_s)),
+        format!("Save && &Close\t{}", ctrl_s.menu_keycaps().join("+")),
+    );
+}
+
+#[test]
+fn plan_menu_bar_applies_top_level_item_and_submenu_access_keys() {
+    let _guard = crate::labels::test_lock();
+    crate::set_labels(|_| None);
+
+    let items = vec![
+        MenuItem::new("New", |_, _| {})
+            .access_key('n')
+            .menu("File")
+            .menu_access_key('f'),
+        MenuItem::new("Save & Close", |_, _| {})
+            .access_key('c')
+            .menu("File")
+            // Second top-level access key in the same menu does not override the first.
+            .menu_access_key('x'),
+        MenuItem::submenu(
+            "Export",
+            [MenuItem::new("PDF", |_, _| {}).access_key('p')],
+        )
+        .access_key('e')
+        .menu("File"),
+        // Menu without menu_access_key keeps literal escaping.
+        MenuItem::new("Copy & Paste", |_, _| {}).menu("Edit & More"),
+    ];
+    let plan = plan_menu_bar(&split_items(items), None, |name| name.to_owned());
+    assert_eq!(plan.tops.len(), 2);
+    assert_eq!(plan.tops[0].title, "&File");
+    assert!(matches!(&plan.tops[0].entries[0], EntryPlan::Action { label, .. } if label == "&New"));
+    assert!(matches!(&plan.tops[0].entries[1], EntryPlan::Action { label, .. } if label == "Save && &Close"));
+    assert!(matches!(
+        &plan.tops[0].entries[2],
+        EntryPlan::Submenu { label, children, .. }
+            if label == "&Export"
+                && matches!(&children[0], EntryPlan::Action { label, .. } if label == "&PDF")
+    ));
+    assert_eq!(plan.tops[1].title, "Edit && More");
+    assert!(matches!(&plan.tops[1].entries[0], EntryPlan::Action { label, .. } if label == "Copy && Paste"));
+
+    // Default PopupItem / PopupMenu access_key builders remain strictly additive.
+    let plain = crate::PopupItem::new("save", "Save & Close");
+    assert_eq!(plain.access_key_char(), None);
+    let keyed = plain.clone().access_key('c');
+    assert_eq!(keyed.access_key_char(), Some('c'));
+    assert_eq!(keyed.title(), "Save & Close");
+    assert_eq!(keyed.id(), "save");
+    assert_eq!(crate::PopupItem::new("bad", "Bad").access_key('&').access_key_char(), None);
+    let sub = crate::PopupMenu::new().access_key('m');
+    assert_eq!(sub.access_key_char(), Some('m'));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[allow(unsafe_code)]
+fn windows_has_native_menubar_tracks_actual_attached_hmenu() {
+    use crate::{App, AppSpec, el};
+    use rune_win32::Win32::Foundation::HWND;
+    use rune_win32::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, GetMenu, IsWindowVisible, SetMenu, WS_OVERLAPPEDWINDOW,
+    };
+    use winit::platform::windows::create_standalone_hwnd;
+
+    struct HiddenWindow(HWND);
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: destroys the hidden test window created on this thread.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+    }
+
+    let hwnd = create_standalone_hwnd(WS_OVERLAPPEDWINDOW, 0, [0, 0, 200, 100], false)
+        .expect("create_standalone_hwnd failed") as HWND;
+    // SAFETY: `hwnd` is a live window just created on this thread.
+    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+    let win = HiddenWindow(hwnd);
+
+    let app = App::new(AppSpec::new("WinMenubarCheck", (200.0, 100.0), || (), |_, _| el()));
+    let handle = app.handle();
+    let mut guard = crate::native_menu::MenuGuard::attach(&app.shared, false);
+
+    // Unattached (e.g. custom-titlebar or borderless window): no native menu bar.
+    assert!(!guard.has_native_menubar());
+
+    // Controller attached, but no top-level Win32 menus yet: still no attached HMENU.
+    guard.attach_hwnd(win.0);
+    assert!(!guard.has_native_menubar(), "controller presence alone must not report a native menubar");
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    // Without `app_menu_title`, App/Dock entries produce an empty Win32 plan: no attached HMENU.
+    handle.set_menu([MenuItem::new("About", |_, _| {})]).unwrap();
+    guard.drain();
+    assert!(!guard.has_native_menubar());
+
+    // Opting in via `set_app_menu_title` attaches a live slot-0 HMENU; blank clears it again.
+    handle.set_app_menu_title(Some("MyApp".into()));
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    handle.set_app_menu_title(Some("   ".into()));
+    guard.drain();
+    assert!(!guard.has_native_menubar());
+
+    // Installing a named top-level menu attaches a live HMENU.
+    handle.set_menu([MenuItem::new("Open", |_, _| {}).id("open").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(!unsafe { GetMenu(win.0) }.is_null());
+
+    // Clearing all menus removes the HMENU even though the controller remains subclassed.
+    handle.set_menu(Vec::<MenuItem<()>>::new()).unwrap();
+    guard.drain();
+    assert!(!guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    // Externally stripping the window menu (e.g. custom chrome) flips has_native_menubar false.
+    handle.set_menu([MenuItem::new("Save", |_, _| {}).id("save").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    // SAFETY: detaches the HMENU from the hidden test window; `guard` still owns cleanup on Drop.
+    assert_ne!(unsafe { SetMenu(win.0, std::ptr::null_mut()) }, 0);
+    assert!(!guard.has_native_menubar());
+
+    // Detaching the window controller (custom-titlebar / borderless / teardown) clears everything.
+    handle.set_menu([MenuItem::new("Close", |_, _| {}).id("close").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    guard.detach_window();
+    assert!(!guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    drop(guard);
+    drop(win);
+}
+
+#[test]
+fn plan_menu_bar_app_menu_title_places_app_items_at_slot_zero() {
+    let _guard = crate::labels::test_lock();
+    crate::set_labels(|_| None);
+
+    let items = vec![
+        MenuItem::about("About App", |_, _| {}).id("about").menu_access_key('a'),
+        MenuItem::new("Settings", |_, _| {})
+            .id("settings")
+            .key_equivalent(win_shortcut("ctrl+p")),
+        MenuItem::new("Dock Action", |_, _| {}).id("dock").dock(),
+        MenuItem::new("Undo", |_, _| {}).id("edit-undo").menu("Edit"),
+        MenuItem::new("Open", |_, _| {}).id("file-open").menu("File"),
+    ];
+    let descriptions = split_items(items);
+
+    // Default None and empty/whitespace titles omit Location::App unchanged.
+    for title in [None, Some(""), Some("  \t ")] {
+        let plan = plan_menu_bar(&descriptions, title, str::to_owned);
+        let names: Vec<&str> = plan.tops.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["File", "Edit"]);
+        assert!(plan.accelerators.is_empty());
+    }
+
+    // Opt-in title places Location::App at index 0 ahead of File and Edit, keeping shortcuts and
+    // access keys while still omitting Location::Dock.
+    let plan = plan_menu_bar(&descriptions, Some("App"), str::to_owned);
+    let names: Vec<&str> = plan.tops.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["App", "File", "Edit"]);
+    assert_eq!(plan.tops[0].title, "&App");
+    assert_eq!(plan.tops[0].entries.len(), 2);
+    assert!(matches!(&plan.tops[0].entries[0], EntryPlan::Action { label, .. } if label == "About App"));
+    assert_eq!(plan.accelerators.len(), 1);
+    assert_eq!(plan.accelerators[0].id, "settings");
 }

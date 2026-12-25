@@ -2,7 +2,6 @@ use super::{Overlay, OverlayHost};
 use crate::window::DriverBridge;
 use crate::compose::{Compositor, Frame};
 use crate::overlay::OverlaySpec;
-use crate::render::KIND_EFFECT;
 use crate::{App, AppSpec, Cx, El, FontSmoothing, WindowSpec, col, effect};
 
 #[test]
@@ -33,7 +32,7 @@ fn overlay_runtime_tracks_marks_only_when_compositor_is_attached() {
         .instances
         .iter()
         .enumerate()
-        .filter(|(_, inst)| inst.params[1] == KIND_EFFECT)
+        .filter(|(_, inst)| inst.kind() == Some(crate::render::Kind::Effect))
         .map(|(i, _)| overlay_with.rt.marks[i])
         .collect();
     assert_eq!(effect_marks, [42]);
@@ -57,7 +56,7 @@ fn overlay_runtime_tracks_marks_only_when_compositor_is_attached() {
         .instances
         .iter()
         .enumerate()
-        .filter(|(_, inst)| inst.params[1] == KIND_EFFECT)
+        .filter(|(_, inst)| inst.kind() == Some(crate::render::Kind::Effect))
         .map(|(i, _)| host_with.app.rt().marks[i])
         .collect();
     assert_eq!(host_marks, [42]);
@@ -193,6 +192,88 @@ fn overlay_wheel_settings_override_app_in_either_order() {
 }
 
 #[test]
+fn overlay_inherits_and_overrides_app_trackpad_momentum_in_either_order() {
+    fn view(_: &(), _: &mut Cx<()>) -> El { col().size(120.0, 80.0) }
+
+    // Unset app and overlay default to the host platform's NATIVE_TRACKPAD_MOMENTUM.
+    let mut app_default = App::new(AppSpec::new("ov-tp-default", (120.0, 80.0), || (), view));
+    let _ = app_default.overlay(OverlaySpec::new("default", (120.0, 80.0), view), ());
+    assert_eq!(app_default.overlays[0].trackpad_momentum(), crate::runtime::NATIVE_TRACKPAD_MOMENTUM);
+
+    // App::trackpad_momentum set before App::overlay (both false and true) is inherited,
+    // while OverlaySpec::trackpad_momentum overrides it.
+    let mut app = App::new(AppSpec::new("ov-tp-before", (120.0, 80.0), || (), view))
+        .trackpad_momentum(false);
+    let _ = app.overlay(OverlaySpec::new("inherit", (120.0, 80.0), view), ());
+    let _ = app.overlay(
+        OverlaySpec::new("override-on", (120.0, 80.0), view)
+            .options(Default::default())
+            .trackpad_momentum(true),
+        (),
+    );
+    assert!(!app.overlays[0].trackpad_momentum());
+    assert!(app.overlays[1].trackpad_momentum());
+
+    // App::trackpad_momentum set after App::overlay (and via WindowSpec) updates inherited overlays
+    // without overwriting an explicit OverlaySpec::trackpad_momentum override.
+    let mut app = App::new(AppSpec::new("ov-tp-after", (120.0, 80.0), || (), view));
+    let _ = app.overlay(
+        OverlaySpec::new("explicit-on", (120.0, 80.0), view)
+            .options(Default::default())
+            .trackpad_momentum(true),
+        (),
+    );
+    let _ = app.overlay(OverlaySpec::new("inherit", (120.0, 80.0), view), ());
+    let window = WindowSpec::from_app("main", app).trackpad_momentum(false);
+    assert!(window.app.overlays[0].trackpad_momentum());
+    assert!(!window.app.overlays[1].trackpad_momentum());
+    let window = window.trackpad_momentum(true);
+    assert!(window.app.overlays[0].trackpad_momentum());
+    assert!(window.app.overlays[1].trackpad_momentum());
+}
+
+#[test]
+fn overlay_inherits_and_overrides_in_window_popup_menus_in_either_order() {
+    fn view(_: &(), _: &mut Cx<()>) -> El { col().size(120.0, 80.0) }
+
+    // Default is false on both app and overlay.
+    let mut app_default = App::new(AppSpec::new("ov-pm-default", (120.0, 80.0), || (), view));
+    let _ = app_default.overlay(OverlaySpec::new("default", (120.0, 80.0), view), ());
+    assert!(!app_default.overlays[0].in_window_popup_menus());
+
+    // App::in_window_popup_menus(true) set before App::overlay is inherited, while
+    // OverlaySpec::in_window_popup_menus(false) overrides it.
+    let mut app = App::new(AppSpec::new("ov-pm-before", (120.0, 80.0), || (), view))
+        .in_window_popup_menus(true);
+    let _ = app.overlay(OverlaySpec::new("inherit", (120.0, 80.0), view), ());
+    let _ = app.overlay(
+        OverlaySpec::new("override-off", (120.0, 80.0), view)
+            .options(Default::default())
+            .in_window_popup_menus(false),
+        (),
+    );
+    assert!(app.overlays[0].in_window_popup_menus());
+    assert!(!app.overlays[1].in_window_popup_menus());
+
+    // App::in_window_popup_menus / WindowSpec::in_window_popup_menus set after App::overlay
+    // updates inherited overlays without overwriting explicit OverlaySpec overrides.
+    let mut app = App::new(AppSpec::new("ov-pm-after", (120.0, 80.0), || (), view));
+    let _ = app.overlay(
+        OverlaySpec::new("explicit-off", (120.0, 80.0), view)
+            .options(Default::default())
+            .in_window_popup_menus(false),
+        (),
+    );
+    let _ = app.overlay(OverlaySpec::new("inherit", (120.0, 80.0), view), ());
+    let window = WindowSpec::from_app("main", app).in_window_popup_menus(true);
+    assert!(!window.app.overlays[0].in_window_popup_menus());
+    assert!(window.app.overlays[1].in_window_popup_menus());
+    let window = window.in_window_popup_menus(false);
+    assert!(!window.app.overlays[0].in_window_popup_menus());
+    assert!(!window.app.overlays[1].in_window_popup_menus());
+}
+
+#[test]
 fn overlay_app_forwards_release_compositor_gpu() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -215,6 +296,32 @@ fn overlay_app_forwards_release_compositor_gpu() {
 }
 
 #[test]
+fn overlay_app_forwards_trim_compositor_caches() {
+    use std::sync::{Arc, Mutex};
+    use crate::compose::CacheTrim;
+
+    struct TrimComp(Arc<Mutex<Vec<CacheTrim>>>);
+    impl Compositor<()> for TrimComp {
+        fn render(&mut self, f: &mut Frame<'_, ()>) { f.draw_ui(); }
+        fn trim_caches(&mut self, trim: CacheTrim) -> bool {
+            self.0.lock().unwrap().push(trim);
+            matches!(trim, CacheTrim::Rest { all: true })
+        }
+    }
+
+    fn view(_: &(), _: &mut Cx<()>) -> El { col().size(120.0, 80.0) }
+    let app = AppSpec::new("overlay-trim-caches", (120.0, 80.0), || (), view);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let spec = OverlaySpec::new("overlay-trim-caches", app.size, view)
+        .options(Default::default())
+        .compositor(TrimComp(seen.clone()));
+    let (mut host, _) = OverlayHost::new(spec, (), &app, Default::default());
+    assert!(!host.app.trim_compositor_caches(CacheTrim::Active));
+    assert!(host.app.trim_compositor_caches(CacheTrim::Rest { all: true }));
+    assert_eq!(*seen.lock().unwrap(), vec![CacheTrim::Active, CacheTrim::Rest { all: true }]);
+}
+
+#[test]
 fn overlay_compositor_exposes_instance_and_adapter_when_gpu_is_attached() {
     use std::sync::{Arc, Mutex};
     use crate::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -222,15 +329,15 @@ fn overlay_compositor_exposes_instance_and_adapter_when_gpu_is_attached() {
     #[derive(Default)]
     struct Seen {
         has_instance: bool,
-        adapter_info: Option<wgpu::AdapterInfo>,
-        device_info: Option<wgpu::AdapterInfo>,
+        adapter_info: Option<rune_gpu::AdapterInfo>,
+        device_info: Option<rune_gpu::AdapterInfo>,
     }
     struct Probe(Arc<Mutex<Seen>>);
     impl Compositor<()> for Probe {
         fn render(&mut self, f: &mut Frame<'_, ()>) {
             let mut seen = self.0.lock().unwrap();
             seen.has_instance = f.instance().is_some();
-            seen.adapter_info = f.adapter().map(wgpu::Adapter::get_info);
+            seen.adapter_info = f.adapter().map(rune_gpu::Adapter::get_info);
             seen.device_info = Some(f.device.adapter_info());
             f.restore_device_callbacks();
             f.draw_ui();
@@ -275,8 +382,14 @@ fn overlay_macos_color_space_defaults_to_srgb_and_retains_unmanaged() {
     let (default_overlay, _) = Overlay::new(default_cfg, (), &app);
     assert_eq!(default_overlay.core.macos_color_space, crate::MacColorSpace::Srgb);
 
-    let from_spec: crate::ConfiguredOverlay<()> = OverlaySpec::new("from-spec", app.size, view).into();
+    let from_spec: crate::OverlaySpec<()> = OverlaySpec::new("from-spec", app.size, view);
     assert_eq!(from_spec.macos_color_space, crate::MacColorSpace::Srgb);
+
+    // Calling .options(...) after other builders preserves previously set options.
+    let before_options = OverlaySpec::new("before-options", app.size, view)
+        .macos_color_space(crate::MacColorSpace::Unmanaged)
+        .options(Default::default());
+    assert_eq!(before_options.macos_color_space, crate::MacColorSpace::Unmanaged);
 
     let unmanaged_cfg = OverlaySpec::new("unmanaged", app.size, view)
         .options(Default::default())
@@ -362,6 +475,15 @@ fn overlay_wide_color_defaults_false_and_retains_opt_in() {
         .wide_color(false);
     let (toggled_overlay, _) = Overlay::new(toggled, (), &app);
     assert!(!toggled_overlay.core.wide_color);
+    assert_eq!(toggled_overlay.core.wide_color_blend, crate::WideColorBlend::Linear);
+
+    let srgb_cfg = OverlaySpec::new("wide-srgb", app.size, view)
+        .options(Default::default())
+        .wide_color(true)
+        .wide_color_blend(crate::WideColorBlend::Srgb);
+    assert_eq!(srgb_cfg.wide_color_blend, crate::WideColorBlend::Srgb);
+    let (srgb_overlay, _) = Overlay::new(srgb_cfg, (), &app);
+    assert_eq!(srgb_overlay.core.wide_color_blend, crate::WideColorBlend::Srgb);
 }
 
 #[test]
@@ -392,6 +514,57 @@ fn overlay_vsync_defaults_true_and_retains_opt_out() {
 }
 
 #[test]
+fn overlay_present_mode_defaults_none_and_coordinates_with_vsync() {
+    use rune_gpu::PresentMode::{AutoNoVsync, FifoRelaxed, Immediate, Mailbox};
+
+    fn view(_: &(), _: &mut Cx<()>) -> El { col().size(120.0, 80.0) }
+    let app = AppSpec::new("overlay-pm", (120.0, 80.0), || (), view);
+
+    let default_cfg = OverlaySpec::new("default", app.size, view).options(Default::default());
+    assert_eq!(default_cfg.present_mode, None);
+    assert!(default_cfg.vsync);
+    let (default_overlay, _) = Overlay::new(default_cfg, (), &app);
+    assert_eq!(default_overlay.core.present_mode, None);
+    assert!(default_overlay.core.vsync);
+
+    let mailbox_cfg = OverlaySpec::new("mailbox", app.size, view)
+        .options(Default::default())
+        .vsync(false)
+        .present_mode(Mailbox);
+    assert_eq!((mailbox_cfg.present_mode, mailbox_cfg.vsync), (Some(Mailbox), true));
+    let (mailbox_overlay, _) = Overlay::new(mailbox_cfg, (), &app);
+    assert_eq!((mailbox_overlay.core.present_mode, mailbox_overlay.core.vsync), (Some(Mailbox), true));
+
+    let immediate_cfg = OverlaySpec::new("immediate", app.size, view)
+        .options(Default::default())
+        .present_mode(Immediate);
+    assert_eq!((immediate_cfg.present_mode, immediate_cfg.vsync), (Some(Immediate), false));
+    let (host, _) = OverlayHost::new(immediate_cfg, (), &app, Default::default());
+    assert_eq!((host.core.present_mode, host.core.vsync), (Some(Immediate), false));
+
+    let no_vsync_cfg = OverlaySpec::new("auto-no-vsync", app.size, view)
+        .options(Default::default())
+        .present_mode(AutoNoVsync);
+    assert_eq!((no_vsync_cfg.present_mode, no_vsync_cfg.vsync), (Some(AutoNoVsync), false));
+
+    // Calling `.vsync(bool)` after `.present_mode(...)` resets `present_mode = None`.
+    let cleared = OverlaySpec::new("cleared", app.size, view)
+        .options(Default::default())
+        .present_mode(FifoRelaxed)
+        .vsync(true);
+    assert_eq!((cleared.present_mode, cleared.vsync), (None, true));
+    let (cleared_overlay, _) = Overlay::new(cleared, (), &app);
+    assert_eq!((cleared_overlay.core.present_mode, cleared_overlay.core.vsync), (None, true));
+    assert!(!cleared_overlay.core.retain_large_damage);
+    let large_cfg = OverlaySpec::new("large", app.size, view)
+        .options(Default::default())
+        .retain_large_damage(true);
+    assert!(large_cfg.retain_large_damage);
+    let (large_host, _) = OverlayHost::new(large_cfg, (), &app, Default::default());
+    assert!(large_host.core.retain_large_damage);
+}
+
+#[test]
 fn overlay_setup_measures_use_overlay_text_system_and_stay_warm_for_first_frame() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -411,7 +584,9 @@ fn overlay_setup_measures_use_overlay_text_system_and_stay_warm_for_first_frame(
         col().size(240.0, 80.0).child(crate::text(LABEL).font(STYLE))
     }
 
-    // Run on a clean thread so no ambient `with_families` override bypasses `lend`.
+    // Run each overlay path on a clean thread so no ambient `with_families` override bypasses
+    // `lend` and the thread-local `MeasureCache` (`MeasureScope::Shared`) does not satisfy the
+    // second setup's `measure(LABEL, ...)` before shaping into `host.app.rt().text`.
     std::thread::spawn(|| {
         let app = AppSpec::new("overlay-setup-measure", (240.0, 80.0), State::default, view);
         let cfg = OverlaySpec::new("overlay-setup-measure", app.size, view)
@@ -433,8 +608,13 @@ fn overlay_setup_measures_use_overlay_text_system_and_stay_warm_for_first_frame(
             "overlay's first frame must reuse the layout shaped during setup",
         );
         assert_eq!(overlay.rt.state.setup_width, overlay.rt.state.view_width.get());
+    })
+    .join()
+    .unwrap();
 
+    std::thread::spawn(|| {
         // Live host path (`TypedOverlayApp::run_setup`).
+        let app = AppSpec::new("overlay-setup-measure", (240.0, 80.0), State::default, view);
         let host_cfg = OverlaySpec::new("overlay-host-setup-measure", app.size, view)
             .options(Default::default())
             .setup(|s, _| {
@@ -499,6 +679,8 @@ fn an_overlay_added_through_the_handle_is_built_later_for_the_handle_already_giv
             wheel_glide: app.runtime.wheel_glide,
             wheel_curve: app.runtime.wheel_curve,
             wheel_line: app.runtime.wheel_line,
+            trackpad_momentum: app.runtime.trackpad_momentum,
+            in_window_popup_menus: app.runtime.in_window_popup_menus,
         },
         app.runtime.emoji_family.clone(),
         app.prewarm_effects,
@@ -629,6 +811,8 @@ fn an_overlay_closed_before_build_is_skipped_and_drops_its_builder() {
             wheel_glide: app.runtime.wheel_glide,
             wheel_curve: app.runtime.wheel_curve,
             wheel_line: app.runtime.wheel_line,
+            trackpad_momentum: app.runtime.trackpad_momentum,
+            in_window_popup_menus: app.runtime.in_window_popup_menus,
         },
         app.runtime.emoji_family.clone(),
         app.prewarm_effects,

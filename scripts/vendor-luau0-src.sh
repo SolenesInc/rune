@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Re-makes vendor/luau0-src: the luau0-src crate exactly as published on crates.io at <version>, plus
 # vendor/luau0-src.patch, which makes Luau's built-ins call the host's interrupt inside their loops,
-# as Luau's own pattern matching does (match in lstrlib.cpp), so rune-luau's watchdog cuts a call
+# as Luau's own pattern matching does (match in lstrlib.cpp), so attn's watchdog cuts a call
 # that would outlast its time limit instead of holding the thread to its end (VM/src/linterrupt.h):
 #   - table.sort (heap sort and the partition scans), table.concat, table.move (and the shifts of
 #     table.insert and table.remove), table.create's fill, table.find, table.maxn, and table.clone
 #     (luaH_cloneinterruptible; the VM's own table templates and lua_clonetable keep luaH_clone);
 #   - string.reverse, string.upper, string.lower, string.rep, string.split (both of its paths);
 #   - utf8.len, utf8.offset; buffer.fill, buffer.copy.
-# Left as published, each measured at the 64 MB that rune-luau allows a VM by default:
+# Left as published, each measured at a VM limited to 64 MB:
 #   - one copy of a value at memory speed: string.sub, string.format's %s, buffer.fromstring,
 #     tostring, readstring, writestring and create, and concatenation (1.6 to 5 ms for 16 to 32 MB);
 #   - pushes the C stack bounds to 1,000,000 values (mlua-sys's LUAI_MAXCSTACK): string.byte,
@@ -20,7 +20,7 @@
 #   - table.find's path behind LuauTableFindImprovement (luaH_rawfind) runs only with that flag
 #     on, and nothing turns it on.
 # Cargo does not see a change to the C++ sources: touch vendor/luau0-src/src/lib.rs to rebuild.
-# Run it when mlua moves to another luau0-src, then run scripts/fork-tests.sh: a patch that no
+# Run it when attn's mlua moves to another luau0-src, then run attn's Luau tests: a patch that no
 # longer applies fails here, and the changes go back in by hand.
 # Usage: scripts/vendor-luau0-src.sh <version>     e.g. scripts/vendor-luau0-src.sh 0.23.0+luau745
 set -euo pipefail

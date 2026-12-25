@@ -4,49 +4,80 @@
 //! diagram draws the same pieces at once.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{BuildHasherDefault, Hasher};
 
-use rune::{Shape, Transition, canvas};
+use rune::Shape;
 
+pub(crate) use super::model::{Kind, LabelKey, Piece};
 use super::{Canvas, Op};
 use crate::layout::draw::Edge;
 
-/// What a run of drawing is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    /// A node, a participant, a note: fades and grows in.
-    Node,
-    /// A connector or message: draws on from its source to its target.
-    Edge,
-    /// A subgraph, a frame, a band, lifelines: fades in.
-    Frame,
+const FX_MUL: u64 = 0xf135_7aea_2e62_a9c5;
+
+/// Fast non-cryptographic hasher for internal `(from, to)` edge endpoint index pairs. Kept local
+/// so `tools/mermaid-wasm` can compile `canvas/parts.rs` directly without depending on
+/// `rune-core`.
+#[derive(Default)]
+struct PairHasher(u64);
+
+impl Hasher for PairHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_add(u64::from(b)).wrapping_mul(FX_MUL);
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = self.0.wrapping_add(i as u64).wrapping_mul(FX_MUL);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
 }
 
-impl Kind {
-    fn prefix(self) -> &'static str {
-        match self {
-            Kind::Node => "n:",
-            Kind::Edge => "e:",
-            Kind::Frame => "g:",
-        }
+fn kind_prefix(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Node => "n:",
+        Kind::Edge => "e:",
+        Kind::Frame => "g:",
     }
+}
 
-    /// How a piece of this kind enters while its diagram streams in.
-    pub(crate) fn enter(self) -> Transition {
-        match self {
-            Kind::Node => Transition::scale(0.96),
-            Kind::Edge => Transition::draw(),
-            Kind::Frame => Transition::opacity(),
-        }
-    }
+/// Number of base-10 ASCII digits required to format `value`.
+#[inline]
+fn decimal_len(value: usize) -> usize {
+    (value.checked_ilog10().unwrap_or(0) + 1) as usize
+}
 
-    /// How a label of this kind enters: an edge's after its line is under way.
-    pub(crate) fn label_enter(self) -> (Transition, f32) {
-        match self {
-            Kind::Node => (Transition::scale(0.96), 0.0),
-            Kind::Edge => (Transition::opacity(), 0.12),
-            Kind::Frame => (Transition::opacity(), 0.0),
+/// Appends `value` formatted as base-10 ASCII digits via a stack buffer.
+#[inline]
+pub(super) fn push_usize(out: &mut String, mut value: usize) {
+    const _: () = assert!(usize::BITS <= 64);
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
         }
     }
+    out.push_str(core::str::from_utf8(&buf[pos..]).unwrap_or(""));
+}
+
+#[inline]
+fn joined_usize(head: &str, sep: &str, value: usize) -> String {
+    let mut out = String::with_capacity(head.len() + sep.len() + decimal_len(value));
+    out.push_str(head);
+    out.push_str(sep);
+    push_usize(&mut out, value);
+    out
 }
 
 /// Which thing a run of drawing belongs to: the `i`th of its kind (named by [`Names`], so a
@@ -69,18 +100,49 @@ impl Names {
     /// Nodes and frames named as given, edges by their ends' names (`A>B`, then `A>B~1` for a
     /// second edge between the same two).
     pub(crate) fn new(nodes: Vec<String>, edges: &[Edge], frames: Vec<String>) -> Names {
-        let id = |i: usize| nodes.get(i).cloned().unwrap_or_else(|| format!("#{i}"));
-        let mut seen: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut seen: HashMap<(usize, usize), usize, BuildHasherDefault<PairHasher>> =
+            HashMap::with_capacity_and_hasher(edges.len(), BuildHasherDefault::default());
         let edges = edges
             .iter()
             .map(|e| {
                 let n = seen.entry((e.from, e.to)).or_insert(0);
                 *n += 1;
-                let name = format!("{}>{}", id(e.from), id(e.to));
-                if *n == 1 { name } else { format!("{name}~{}", *n - 1) }
+                let from = nodes.get(e.from);
+                let to = nodes.get(e.to);
+                let dup = *n - 1;
+                let mut name = String::with_capacity(
+                    from.map_or_else(|| 1 + decimal_len(e.from), String::len)
+                        + 1
+                        + to.map_or_else(|| 1 + decimal_len(e.to), String::len)
+                        + if dup > 0 { 1 + decimal_len(dup) } else { 0 },
+                );
+                match from {
+                    Some(s) => name.push_str(s),
+                    None => {
+                        name.push('#');
+                        push_usize(&mut name, e.from);
+                    }
+                }
+                name.push('>');
+                match to {
+                    Some(s) => name.push_str(s),
+                    None => {
+                        name.push('#');
+                        push_usize(&mut name, e.to);
+                    }
+                }
+                if dup > 0 {
+                    name.push('~');
+                    push_usize(&mut name, dup);
+                }
+                name
             })
             .collect();
-        Names { nodes, edges, frames }
+        Names {
+            nodes,
+            edges,
+            frames,
+        }
     }
 
     fn key(&self, part: &Part) -> (String, Kind) {
@@ -91,10 +153,24 @@ impl Names {
                     Kind::Edge => &self.edges,
                     Kind::Frame => &self.frames,
                 };
-                let name = list.get(*i).cloned().unwrap_or_else(|| format!("#{i}"));
-                (format!("{}{name}", k.prefix()), *k)
+                let prefix = kind_prefix(*k);
+                match list.get(*i) {
+                    Some(name) => {
+                        let mut key = String::with_capacity(prefix.len() + name.len());
+                        key.push_str(prefix);
+                        key.push_str(name);
+                        (key, *k)
+                    }
+                    None => (joined_usize(prefix, "#", *i), *k),
+                }
             }
-            Part::Key(k, s) => (format!("{}{s}", k.prefix()), *k),
+            Part::Key(k, s) => {
+                let prefix = kind_prefix(*k);
+                let mut key = String::with_capacity(prefix.len() + s.len());
+                key.push_str(prefix);
+                key.push_str(s);
+                (key, *k)
+            }
         }
     }
 }
@@ -110,11 +186,7 @@ impl Canvas {
 
     /// What `part` is keyed by, in its pieces and its hover groups alike.
     pub(crate) fn part_key(&self, part: &Part) -> (String, Kind) {
-        let (key, kind) = self.names.key(part);
-        // Turned on its side, every edge takes a new route: a diagram streaming in glides its
-        // nodes to their new places and draws its edges on afresh, rather than bending the old
-        // lines into the new ones.
-        (if self.turned && kind == Kind::Edge { format!("{key}|v") } else { key }, kind)
+        self.names.key(part)
     }
 
     /// The part drawn now: the one the last [`Canvas::part`] named.
@@ -123,10 +195,21 @@ impl Canvas {
     }
 
     /// The runs of drawing, in order: each run's part, its ops and its labels.
-    pub(crate) fn runs(&self) -> Vec<(Option<&Part>, std::ops::Range<usize>, std::ops::Range<usize>)> {
-        let mut out = Vec::new();
+    pub(crate) fn runs(
+        &self,
+    ) -> Vec<(
+        Option<&Part>,
+        std::ops::Range<usize>,
+        std::ops::Range<usize>,
+    )> {
+        let mut out = Vec::with_capacity(self.marks.len() + 1);
         let mut at = (0, 0, None);
-        for (o, l, p) in self.marks.iter().map(|(o, l, p)| (*o, *l, p.as_ref())).chain([(self.ops.len(), self.labels.len(), None)]) {
+        for (o, l, p) in self
+            .marks
+            .iter()
+            .map(|(o, l, p)| (*o, *l, p.as_ref()))
+            .chain([(self.ops.len(), self.labels.len(), None)])
+        {
             if o > at.0 || l > at.1 {
                 out.push((at.2, at.0..o, at.1..l));
             }
@@ -136,65 +219,122 @@ impl Canvas {
     }
 }
 
-/// One keyed piece of a finished scene: its own shape, placed at `at` and `size` big, in the
-/// diagram's finished points.
-pub(crate) struct Piece {
-    pub key: String,
-    pub kind: Option<Kind>,
-    pub at: [f32; 2],
-    pub size: [f32; 2],
-    pub shape: Shape,
-}
-
-/// Each label's key and kind, beside [`super::Scene::labels`].
-pub(crate) type LabelKey = (String, Option<Kind>);
-
 /// Splits `c`'s finished ops (already moved by `map`) into keyed pieces, and keys its labels by
 /// the part each belongs to.
-pub(crate) fn pieces(c: &Canvas, map: impl Fn([f32; 2]) -> [f32; 2]) -> (Vec<Piece>, Vec<LabelKey>) {
-    let mut pieces = Vec::new();
+#[inline]
+pub(crate) fn pieces(
+    c: &Canvas,
+    map: impl Fn([f32; 2]) -> [f32; 2],
+    analytic: Option<rune::shape::PathBudget>,
+) -> (Vec<Piece>, Vec<LabelKey>) {
+    pieces_inner(c, &map, analytic)
+}
+
+#[inline(never)]
+fn pieces_inner(
+    c: &Canvas,
+    map: &dyn Fn([f32; 2]) -> [f32; 2],
+    analytic: Option<rune::shape::PathBudget>,
+) -> (Vec<Piece>, Vec<LabelKey>) {
+    let runs = c.runs();
+    let mut pieces = Vec::with_capacity(runs.len());
     let mut label_keys = vec![(String::new(), None); c.labels.len()];
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut rest_labels = 0;
-    let mut rest_runs = 0;
-    for (part, ops, labels) in c.runs() {
-        let (key, kind) = match part {
+    // Keep SipHash because `run_key` embeds user-authored Mermaid IDs. Move each unique key into
+    // `seen` once with its output piece slot (avoiding `clone()` and a second probe on unique
+    // runs), then transfer it into `Piece::key` after the loop.
+    let mut seen: HashMap<String, (usize, Option<usize>)> = HashMap::with_capacity(runs.len());
+    let mut rest_labels = 0usize;
+    let mut rest_runs = 0usize;
+    let mut fill_labels = |labels: std::ops::Range<usize>, key: &str, kind: Option<Kind>| {
+        for (j, i) in labels.enumerate() {
+            label_keys[i] = match kind {
+                Some(k) => (joined_usize(key, ".t", j), Some(k)),
+                None => {
+                    let idx = rest_labels;
+                    rest_labels += 1;
+                    (joined_usize("t", "", idx), None)
+                }
+            };
+        }
+    };
+    for (part, ops, labels) in runs {
+        let (run_key, kind) = match part {
             Some(p) => {
                 let (key, kind) = c.part_key(p);
                 (key, Some(kind))
             }
             None => {
                 rest_runs += 1;
-                (if rest_runs == 1 { "shape".to_owned() } else { format!("shape{rest_runs}") }, None)
+                let key = if rest_runs == 1 {
+                    "shape".to_owned()
+                } else {
+                    joined_usize("shape", "", rest_runs)
+                };
+                (key, None)
             }
         };
-        let n = seen.entry(key.clone()).or_insert(0);
-        let run_key = if *n == 0 { key } else { format!("{key}~{n}") };
-        *n += 1;
-        for (j, i) in labels.enumerate() {
-            label_keys[i] = match kind {
-                Some(k) => (format!("{run_key}.t{j}"), Some(k)),
-                None => {
-                    rest_labels += 1;
-                    (format!("t{}", rest_labels - 1), None)
+        match seen.entry(run_key) {
+            Entry::Occupied(mut entry) => {
+                let n = entry.get().0;
+                entry.get_mut().0 += 1;
+                let key = joined_usize(entry.key(), "~", n);
+                fill_labels(labels, &key, kind);
+                if let Some(built) = piece(c, ops, key, kind, map, analytic) {
+                    pieces.push(built);
                 }
-            };
+            }
+            Entry::Vacant(entry) => {
+                fill_labels(labels, entry.key(), kind);
+                let slot = piece(c, ops, String::new(), kind, map, analytic).map(|built| {
+                    let idx = pieces.len();
+                    pieces.push(built);
+                    idx
+                });
+                entry.insert((1, slot));
+            }
         }
-        if let Some(piece) = piece(&c.ops[ops], run_key, kind, &map) {
-            pieces.push(piece);
+    }
+    for (key, (_, slot)) in seen {
+        if let Some(idx) = slot {
+            pieces[idx].key = key;
         }
     }
     (pieces, label_keys)
 }
 
-fn piece(ops: &[Op], key: String, kind: Option<Kind>, map: &impl Fn([f32; 2]) -> [f32; 2]) -> Option<Piece> {
+fn piece(
+    c: &Canvas,
+    op_range: std::ops::Range<usize>,
+    key: String,
+    kind: Option<Kind>,
+    map: &dyn Fn([f32; 2]) -> [f32; 2],
+    analytic: Option<rune::shape::PathBudget>,
+) -> Option<Piece> {
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    let mut add = |p: [f32; 2], r: f32| b = [b[0].min(p[0] - r), b[1].min(p[1] - r), b[2].max(p[0] + r), b[3].max(p[1] + r)];
-    for op in ops {
-        match op {
-            Op::Fill(points, _) => points.iter().for_each(|&p| add(map(p), 0.0)),
+    let mut add = |p: [f32; 2], r: f32| {
+        b = [
+            b[0].min(p[0] - r),
+            b[1].min(p[1] - r),
+            b[2].max(p[0] + r),
+            b[3].max(p[1] + r),
+        ]
+    };
+    for idx in op_range.clone() {
+        match &c.ops[idx] {
+            Op::Fill(points, _) => {
+                points.iter().for_each(|&p| add(map(p), 0.0));
+                if analytic.is_some()
+                    && let Some((origin, spec)) = c.op_path(idx)
+                    && let Some([bx0, by0, bx1, by1]) = spec.bounds()
+                {
+                    add(map([origin[0] + bx0, origin[1] + by0]), 0.0);
+                    add(map([origin[0] + bx1, origin[1] + by1]), 0.0);
+                }
+            }
             // A point beyond the stroke's half width for its round caps and antialiasing.
-            Op::Stroke { points, width, .. } => points.iter().for_each(|&p| add(map(p), width / 2.0 + 1.0)),
+            Op::Stroke { points, width, .. } => {
+                points.iter().for_each(|&p| add(map(p), width / 2.0 + 1.0))
+            }
         }
     }
     if b[0] > b[2] {
@@ -204,27 +344,70 @@ fn piece(ops: &[Op], key: String, kind: Option<Kind>, map: &impl Fn([f32; 2]) ->
         let q = map(p);
         [q[0] - b[0], q[1] - b[1]]
     };
-    let shape = ops.iter().fold(Shape::new(), |s, op| match op {
-        Op::Fill(points, color) => s.fill(points.iter().map(|&p| local(p)).collect::<Vec<_>>(), *color),
-        Op::Stroke { points, closed, width, cap, color } => s.stroke_with(points.iter().map(|&p| local(p)).collect::<Vec<_>>(), *closed, *width, *cap, *color),
-    });
-    let size = [(b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0)];
-    // Coordinates stretch with the piece, so a frame or lifeline that grows springs to its new
-    // size instead of jumping.
-    Some(Piece { key, kind, at: [b[0], b[1]], size, shape: shape.view_box(size[0], size[1]) })
-}
-
-impl Piece {
-    /// Placed by offset, not layout: a reply's growth row snaps the layout of what it holds,
-    /// but an offset still springs, so a piece glides to its new place there too.
-    pub(crate) fn el(&self, streaming: bool, scale: f32) -> rune::El {
-        let enter = match self.kind {
-            Some(k) if streaming => k.enter(),
-            None if streaming => Transition::opacity(),
-            _ => Transition::none(),
+    let (far, route) = c.routes.binary_search_by_key(&op_range.start, |(i, _, _)| *i)
+        .ok().map(|i| {
+            let (_, far, route) = &c.routes[i];
+            let mut r = route.clone();
+            r.tips = r.tips.map(|(p, d)| (local(p), d));
+            r.joins = r.joins.map(local);
+            (far.clone(), Some(Box::new(r)))
+        }).unwrap_or_default();
+    let mut has_analytic = false;
+    let mut shape = Shape::new();
+    for idx in op_range {
+        shape = match &c.ops[idx] {
+            Op::Fill(points, color) => {
+                if let Some(budget) = analytic
+                    && let Some((origin, spec)) = c.op_path(idx)
+                {
+                    has_analytic = true;
+                    shape.fill_diagram_path_at(spec.clone(), local(origin), *color, budget)
+                } else if points.len() >= 3 {
+                    shape.fill(points.iter().map(|&p| local(p)).collect::<Vec<_>>(), *color)
+                } else {
+                    shape
+                }
+            }
+            Op::Stroke {
+                points,
+                closed,
+                width,
+                cap,
+                color,
+            } => {
+                if points.len() >= 2 && *width > 0.0 {
+                    shape.stroke_with(
+                        points.iter().map(|&p| local(p)).collect::<Vec<_>>(),
+                        *closed,
+                        *width,
+                        *cap,
+                        *color,
+                    )
+                } else {
+                    shape
+                }
+            }
         };
-        canvas(self.shape.clone()).key(self.key.clone()).absolute(0.0, 0.0).offset(self.at[0] * scale, self.at[1] * scale).size(self.size[0] * scale, self.size[1] * scale).transition(enter)
     }
+    let size = [(b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0)];
+    // Non-analytic pieces stretch with view_box so frames/lifelines glide when growing. Analytic
+    // pieces omit view_box and apply uniform `El::scale` in `Piece::el` so pixel rounding never
+    // introduces tiny non-uniform aspect skew against their curves.
+    let shape = if has_analytic {
+        shape
+    } else {
+        shape.view_box(size[0], size[1])
+    };
+    Some(Piece {
+        key,
+        kind,
+        at: [b[0], b[1]],
+        size,
+        shape,
+        far,
+        route,
+        analytic: has_analytic,
+    })
 }
 
 #[cfg(test)]

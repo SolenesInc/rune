@@ -4,7 +4,7 @@ use super::*;
 use std::sync::{Arc, Mutex};
 
 /// The handler is process-wide, so tests that install one take turns and leave none behind.
-fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -24,7 +24,7 @@ fn a_bare_test_binary_cannot_post() {
 }
 
 /// A handler that panics is logged and the click dropped: it must not unwind through the
-/// platform callback (`extern "C"` on macOS, `extern "system"` on Windows) that delivered it.
+/// platform callback (`extern "C-unwind"` on macOS, `extern "system"` on Windows) that delivered it.
 #[test]
 fn a_panicking_handler_does_not_unwind_out_of_deliver() {
     let _exclusive = exclusive();
@@ -84,6 +84,20 @@ fn permission_is_allowed_covers_allowed_and_provisional() {
 }
 
 #[test]
+fn permission_options_default_silent_const_and_toggleable() {
+    const DEFAULT_NEW: PermissionOptions = PermissionOptions::new();
+    const WITH_SOUND: PermissionOptions = PermissionOptions::new().sound(true);
+    const SILENCED: PermissionOptions = WITH_SOUND.sound(false);
+
+    assert_eq!(DEFAULT_NEW, PermissionOptions::default());
+    assert!(!DEFAULT_NEW.has_sound());
+    assert!(WITH_SOUND.has_sound());
+    assert!(!SILENCED.has_sound());
+    assert_eq!(SILENCED, DEFAULT_NEW);
+    assert_ne!(WITH_SOUND, DEFAULT_NEW);
+}
+
+#[test]
 fn un_authorization_status_maps_to_permission() {
     assert_eq!(permission_from_un_authorization_status(0), Permission::NotDetermined);
     assert_eq!(permission_from_un_authorization_status(1), Permission::Denied);
@@ -97,6 +111,8 @@ fn un_authorization_status_maps_to_permission() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn unavailable_process_reports_unavailable_permission() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let (tx, rx) = std::sync::mpsc::channel();
     permission(move |p| {
         tx.send(p).ok();
@@ -108,6 +124,16 @@ fn unavailable_process_reports_unavailable_permission() {
         tx.send(p).ok();
     });
     assert_eq!(rx.recv(), Ok(Permission::Unavailable));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    request_permission_with_options(PermissionOptions::new().sound(true), move |p| {
+        calls_cb.fetch_add(1, Ordering::SeqCst);
+        tx.send(p).ok();
+    });
+    assert_eq!(rx.recv(), Ok(Permission::Unavailable));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(target_os = "windows")]
@@ -121,14 +147,300 @@ fn windows_toast_xml_honors_sound_option() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn windows_toast_xml_strips_illegal_xml_1_0_chars() {
+    let note = Notification::new("n-xml", "Title\u{FFFE}\x00\tOK\r\n")
+        .body("Body\u{FFFF}\x0B\x0C\x1F\u{FFFD}&<>")
+        .action("act\u{FFFE}", "Open\u{FFFF}\x07")
+        .reply("rep\u{FFFE}", "Hint\u{FFFF}\x01", "Send\x08");
+    let xml = windows::xml(&note, None);
+    assert!(!xml.contains('\u{FFFE}'));
+    assert!(!xml.contains('\u{FFFF}'));
+    assert!(!xml.contains('\0'));
+    assert!(!xml.contains('\x0B'));
+    assert!(!xml.contains('\x0C'));
+    assert!(!xml.contains('\x1F'));
+    assert!(!xml.contains('\x07'));
+    assert!(!xml.contains('\x01'));
+    assert!(!xml.contains('\x08'));
+    assert!(xml.contains("<text>Title\tOK\r\n</text>"));
+    assert!(xml.contains("<text>Body\u{FFFD}&amp;&lt;&gt;</text>"));
+    assert!(xml.contains("content=\"Open\""));
+    assert!(xml.contains("placeHolderContent=\"Hint\""));
+    assert!(xml.contains("content=\"Send\""));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_toast_xml_with_images_emits_escaped_avatar_and_hero() {
+    let note = Notification::new("n-img", "Alice").body("Sent a photo");
+    let xml = windows::xml_with_images(
+        &note,
+        None,
+        Some("file:///C:/Users/A & B/\"av\"<1>.png"),
+        Some("file:///C:/Users/A & B/pic'2'>.jpg"),
+    );
+    assert!(xml.contains(
+        "<image placement=\"appLogoOverride\" hint-crop=\"circle\" src=\"file:///C:/Users/A &amp; B/&quot;av&quot;&lt;1&gt;.png\"/>"
+    ));
+    assert!(xml.contains(
+        "<image placement=\"hero\" src=\"file:///C:/Users/A &amp; B/pic&apos;2&apos;&gt;.jpg\"/>"
+    ));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_set_click_retention_clamps_and_restores_default() {
+    let _exclusive = exclusive();
+    assert_eq!(set_click_retention(0), 1);
+    assert_eq!(set_click_retention(128), 128);
+    assert_eq!(set_click_retention(usize::MAX), MAX_CLICK_RETENTION);
+    assert_eq!(set_click_retention(DEFAULT_CLICK_RETENTION), DEFAULT_CLICK_RETENTION);
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn non_windows_set_click_retention_is_noop() {
+    assert_eq!(set_click_retention(128), 0);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn windows_notification_setting_maps_to_permission() {
-    use ::windows::UI::Notifications::NotificationSetting;
-    assert_eq!(windows::permission_from_setting(NotificationSetting::Enabled), Permission::Allowed);
-    assert_eq!(windows::permission_from_setting(NotificationSetting::DisabledForApplication), Permission::Denied);
-    assert_eq!(windows::permission_from_setting(NotificationSetting::DisabledForUser), Permission::Denied);
-    assert_eq!(windows::permission_from_setting(NotificationSetting::DisabledByGroupPolicy), Permission::Denied);
-    assert_eq!(windows::permission_from_setting(NotificationSetting::DisabledByManifest), Permission::Denied);
+    use windows::NotificationSetting;
+    assert_eq!(windows::permission_from_setting(NotificationSetting::ENABLED), Permission::Allowed);
+    assert_eq!(windows::permission_from_setting(NotificationSetting::DISABLED_FOR_APPLICATION), Permission::Denied);
+    assert_eq!(windows::permission_from_setting(NotificationSetting::DISABLED_FOR_USER), Permission::Denied);
+    assert_eq!(windows::permission_from_setting(NotificationSetting::DISABLED_BY_GROUP_POLICY), Permission::Denied);
+    assert_eq!(windows::permission_from_setting(NotificationSetting::DISABLED_BY_MANIFEST), Permission::Denied);
     assert_eq!(windows::permission_from_setting(NotificationSetting(99)), Permission::Unavailable);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_setting_error_maps_error_not_found_to_allowed() {
+    use rune_core::com::HResult;
+    use rune_win32::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
+
+    assert_eq!(
+        windows::permission_from_setting_error(HResult::from_win32(ERROR_NOT_FOUND)),
+        Permission::Allowed
+    );
+    assert_eq!(
+        windows::permission_from_setting_error(HResult::from_win32(ERROR_FILE_NOT_FOUND)),
+        Permission::Unavailable
+    );
+    assert_eq!(windows::permission_from_setting_error(HResult::E_ACCESSDENIED), Permission::Unavailable);
+    assert_eq!(windows::permission_from_setting_error(HResult::E_FAIL), Permission::Unavailable);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_enter_winrt_apartment_balances_fresh_mta_and_sta_threads() {
+    use std::ptr;
+    use rune_win32::Win32::Foundation::{S_FALSE, S_OK};
+    use rune_win32::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+    };
+
+    // 1. Fresh worker thread: enters MTA and tears it down cleanly on drop.
+    std::thread::spawn(|| {
+        let guard = windows::enter_winrt_apartment().expect("fresh thread enters WinRT MTA");
+        assert!(guard.needs_uninit());
+        drop(guard);
+        // SAFETY: dedicated thread whose MTA guard already dropped; verified STA init is balanced
+        // immediately below.
+        unsafe {
+            assert_eq!(
+                CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32),
+                S_OK,
+                "dropping guard on a fresh thread must balance RoUninitialize"
+            );
+            CoUninitialize();
+        }
+    })
+    .join()
+    .expect("fresh thread panicked");
+
+    // 2. Already-MTA thread: S_FALSE is balanced without tearing down or leaking the outer MTA.
+    std::thread::spawn(|| {
+        // SAFETY: dedicated thread with no prior COM init; every successful call is balanced below.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32), S_OK);
+        }
+        {
+            let guard = windows::enter_winrt_apartment().expect("MTA thread increments refcount");
+            assert!(guard.needs_uninit());
+        }
+        // SAFETY: verifies the outer MTA reference remains alive (S_FALSE) and no extra ref leaked.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32), S_FALSE);
+            CoUninitialize();
+            CoUninitialize();
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_OK);
+            CoUninitialize();
+        }
+    })
+    .join()
+    .expect("MTA thread panicked");
+
+    // 3. Already-STA thread: RPC_E_CHANGED_MODE reuses STA without calling RoUninitialize.
+    std::thread::spawn(|| {
+        // SAFETY: dedicated thread with no prior COM init; every successful call is balanced below.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_OK);
+        }
+        {
+            let guard = windows::enter_winrt_apartment().expect("STA thread reuses existing apartment");
+            assert!(!guard.needs_uninit());
+        }
+        // SAFETY: verifies STA was neither uninitialized nor leaked on RPC_E_CHANGED_MODE.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_FALSE);
+            CoUninitialize();
+            CoUninitialize();
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32), S_OK);
+            CoUninitialize();
+        }
+    })
+    .join()
+    .expect("STA thread panicked");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_mta_worker_isolates_caller_sta_and_uninitialized_threads() {
+    use std::ptr;
+    use rune_win32::Win32::Foundation::{S_FALSE, S_OK};
+    use rune_win32::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+    };
+
+    // 1. Fresh uninitialized thread (like startup before WebView2/wry OLE/STA init):
+    let worker_tid_1 = std::thread::spawn(|| {
+        let caller_tid = std::thread::current().id();
+        let worker_tid = windows::run_in_winrt_mta(move || {
+            let tid = std::thread::current().id();
+            assert_ne!(tid, caller_tid, "WinRT work must run on the dedicated MTA worker");
+            // SAFETY: verifies the dedicated worker thread already belongs to the MTA (`S_FALSE`)
+            // and immediately balances the temporary reference.
+            unsafe {
+                assert_eq!(
+                    CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32),
+                    S_FALSE,
+                    "dedicated WinRT worker thread must hold a live MTA apartment"
+                );
+                CoUninitialize();
+            }
+            tid
+        })
+        .expect("WinRT MTA worker must execute task");
+
+        // SAFETY: dedicated fresh caller thread whose apartment must remain untouched so
+        // STA/OLE consumers can initialize STA cleanly (`S_OK`).
+        unsafe {
+            assert_eq!(
+                CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32),
+                S_OK,
+                "caller thread must not have been forced into MTA"
+            );
+            CoUninitialize();
+        }
+        worker_tid
+    })
+    .join()
+    .expect("fresh caller thread panicked");
+
+    // 2. Already-STA thread (like an active UI thread): WinRT work runs on the same persistent
+    // MTA worker thread without perturbing or uninitializing the caller's STA apartment.
+    let worker_tid_2 = std::thread::spawn(|| {
+        let caller_tid = std::thread::current().id();
+        // SAFETY: dedicated thread with no prior COM init; balanced below.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_OK);
+        }
+        let worker_tid = windows::run_in_winrt_mta(move || {
+            let tid = std::thread::current().id();
+            assert_ne!(tid, caller_tid);
+            tid
+        })
+        .expect("WinRT MTA worker must execute task from STA caller");
+
+        // SAFETY: verifies the caller's STA apartment is still active (`S_FALSE`) and has no
+        // leaked reference after balancing both STA refs.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_FALSE);
+            CoUninitialize();
+            CoUninitialize();
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32), S_OK);
+            CoUninitialize();
+        }
+        worker_tid
+    })
+    .join()
+    .expect("STA caller thread panicked");
+
+    assert_eq!(
+        worker_tid_1, worker_tid_2,
+        "all WinRT calls must share the single persistent MTA worker thread"
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_mta_worker_keeps_retained_winrt_toast_objects_valid_across_calls() {
+    use rune_core::com::{ComPtr, ComResult};
+    use std::ptr;
+    use windows::IToastNotification;
+    use rune_win32::Win32::Foundation::{S_FALSE, S_OK};
+    use rune_win32::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+    };
+
+    let (toast, token) = std::thread::spawn(|| {
+        windows::run_in_winrt_mta(|| -> ComResult<(ComPtr<IToastNotification>, i64)> {
+            let doc = windows::new_xml_document()?;
+            windows::load_xml(
+                &doc,
+                "<toast><visual><binding template=\"ToastGeneric\"><text>Hello</text></binding></visual></toast>",
+            )?;
+            let toast = windows::create_toast_notification(&doc)?;
+            windows::set_toast_tag(&toast, "retained-tag")?;
+            windows::set_toast_group(&toast, "rune")?;
+            let token = windows::on_toast_activated(&toast, move |_args| Ok(()))?;
+            Ok((toast, token))
+        })
+        .expect("WinRT MTA worker must execute")
+        .expect("creating WinRT ToastNotification inside persistent MTA must succeed")
+    })
+    .join()
+    .expect("producer thread panicked");
+
+    std::thread::spawn(move || {
+        // SAFETY: dedicated thread entering STA; balanced below.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_OK);
+        }
+        let (tag, group) = windows::run_in_winrt_mta(move || -> ComResult<(String, String)> {
+            let tag = windows::toast_tag(&toast)?;
+            let group = windows::toast_group(&toast)?;
+            windows::remove_toast_activated(&toast, token)?;
+            drop(toast);
+            Ok((tag, group))
+        })
+        .expect("WinRT MTA worker must execute")
+        .expect("retained ToastNotification must remain valid across calls");
+        assert_eq!(tag, "retained-tag");
+        assert_eq!(group, "rune");
+
+        // SAFETY: verifies STA remains active (`S_FALSE`) and balances both refs cleanly.
+        unsafe {
+            assert_eq!(CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32), S_FALSE);
+            CoUninitialize();
+            CoUninitialize();
+        }
+    })
+    .join()
+    .expect("consumer STA thread panicked");
 }
 
 #[cfg(target_os = "macos")]
@@ -147,36 +459,35 @@ fn macos_auth_options_include_sound_only_when_requested() {
 #[test]
 fn a_click_reaches_the_handler_and_completes() {
     let _exclusive = exclusive();
-    use block2::RcBlock;
-    use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
-    use objc2::{class, msg_send, sel};
+    use rune_objc::{AnyObject, ClassBuilder, Imp, RcBlock, Sel, autoreleasepool, class, lookup_class, msg_send, sel};
+    type GetterImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
 
-    extern "C" fn this(this: *mut AnyObject, _: Sel) -> *mut AnyObject {
+    unsafe extern "C-unwind" fn this(this: *mut AnyObject, _: Sel) -> *mut AnyObject {
         this
     }
-    extern "C" fn identifier(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
+    unsafe extern "C-unwind" fn identifier(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
         // SAFETY: invoked inside `did_receive`'s autorelease pool, so `mac::ns` returns an autoreleased `NSString`.
         unsafe { mac::ns("n-7") }
     }
-    extern "C" fn user_info(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
+    unsafe extern "C-unwind" fn user_info(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
         // SAFETY: invoked inside `did_receive`'s autorelease pool, so `mac::dictionary` returns an autoreleased `NSDictionary`.
         unsafe { mac::dictionary(&[("session".into(), "ses_7".into()), ("server".into(), "http://127.0.0.1:4096".into())]) }
     }
-    extern "C" fn action_identifier(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
+    unsafe extern "C-unwind" fn action_identifier(_: *mut AnyObject, _: Sel) -> *mut AnyObject {
         // SAFETY: invoked inside `did_receive`'s autorelease pool, so `mac::ns` returns an autoreleased `NSString`.
         unsafe { mac::ns("com.apple.UNNotificationDefaultActionIdentifier") }
     }
 
-    let fake = AnyClass::get(c"RuneMacFakeResponse").unwrap_or_else(|| {
-        let mut b = ClassBuilder::new(c"RuneMacFakeResponse", class!(NSObject)).unwrap();
+    let fake = lookup_class(c"RuneMacFakeResponse").unwrap_or_else(|| {
+        let mut b = ClassBuilder::new(class!(NSObject), c"RuneMacFakeResponse").unwrap();
         // SAFETY: each function matches the Objective-C ABI for a zero-argument getter returning an object pointer.
         unsafe {
-            b.add_method(sel!(notification), this as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(request), this as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(content), this as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(identifier), identifier as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(userInfo), user_info as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(actionIdentifier), action_identifier as extern "C" fn(_, _) -> _);
+            b.add_method(sel!(notification), std::mem::transmute::<GetterImp, Imp>(this), c"@@:");
+            b.add_method(sel!(request), std::mem::transmute::<GetterImp, Imp>(this), c"@@:");
+            b.add_method(sel!(content), std::mem::transmute::<GetterImp, Imp>(this), c"@@:");
+            b.add_method(sel!(identifier), std::mem::transmute::<GetterImp, Imp>(identifier), c"@@:");
+            b.add_method(sel!(userInfo), std::mem::transmute::<GetterImp, Imp>(user_info), c"@@:");
+            b.add_method(sel!(actionIdentifier), std::mem::transmute::<GetterImp, Imp>(action_identifier), c"@@:");
         }
         b.register()
     });
@@ -188,8 +499,8 @@ fn a_click_reaches_the_handler_and_completes() {
     let flag = completed.clone();
     let done = RcBlock::new(move || *flag.lock().unwrap() = true);
     // SAFETY: `fake` and `delegate_class()` are registered `NSObject` subclasses; `response`,
-    // `delegate`, and `&*done` match the delegate selector inside this autorelease pool.
-    objc2::rc::autoreleasepool(|_| unsafe {
+    // `delegate`, and `done` match the delegate selector inside this autorelease pool.
+    autoreleasepool(|| unsafe {
         let response: *mut AnyObject = msg_send![fake, new];
         let delegate: *mut AnyObject = msg_send![mac::delegate_class(), new];
         let center: *mut AnyObject = std::ptr::null_mut();
@@ -197,7 +508,7 @@ fn a_click_reaches_the_handler_and_completes() {
             delegate,
             userNotificationCenter: center,
             didReceiveNotificationResponse: response,
-            withCompletionHandler: &*done
+            withCompletionHandler: done.as_ptr()
         ];
     });
     clear();
@@ -216,31 +527,31 @@ fn a_click_reaches_the_handler_and_completes() {
 #[cfg(target_os = "macos")]
 #[test]
 fn authorization_requests_alert_and_badge_without_sound() {
-    use block2::{Block, RcBlock};
-    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
-    use objc2::{class, msg_send, sel};
+    use rune_objc::{AnyObject, BOOL, Block, ClassBuilder, Imp, NO, RcBlock, Sel, autoreleasepool, class, lookup_class, msg_send, sel};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    type AuthImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, usize, &Block<dyn Fn(BOOL, *mut AnyObject)>);
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C" fn request_auth(
+    unsafe extern "C-unwind" fn request_auth(
         _this: *mut AnyObject,
         _cmd: Sel,
         options: usize,
-        done: &Block<dyn Fn(Bool, *mut AnyObject)>,
+        done: &Block<dyn Fn(BOOL, *mut AnyObject)>,
     ) {
         SEEN.store(options, Ordering::SeqCst);
-        done.call((Bool::NO, std::ptr::null_mut()));
+        done.call((NO, std::ptr::null_mut()));
     }
 
-    let fake = AnyClass::get(c"RuneMacFakeCenter").unwrap_or_else(|| {
-        let mut b = ClassBuilder::new(c"RuneMacFakeCenter", class!(NSObject)).unwrap();
+    let fake = lookup_class(c"RuneMacFakeCenter").unwrap_or_else(|| {
+        let mut b = ClassBuilder::new(class!(NSObject), c"RuneMacFakeCenter").unwrap();
         // SAFETY: `request_auth` matches the Objective-C ABI for
         // `requestAuthorizationWithOptions:completionHandler:`.
         unsafe {
             b.add_method(
                 sel!(requestAuthorizationWithOptions:completionHandler:),
-                request_auth as extern "C" fn(_, _, _, _),
+                std::mem::transmute::<AuthImp, Imp>(request_auth),
+                c"v@:Q@?",
             );
         }
         b.register()
@@ -249,12 +560,12 @@ fn authorization_requests_alert_and_badge_without_sound() {
     SEEN.store(0, Ordering::SeqCst);
     let completed = Arc::new(AtomicBool::new(false));
     let flag = completed.clone();
-    let done = RcBlock::new(move |_granted: Bool, _error: *mut AnyObject| {
+    let done = RcBlock::new(move |_granted: BOOL, _error: *mut AnyObject| {
         flag.store(true, Ordering::SeqCst);
     });
-    // SAFETY: `fake` is a registered `NSObject` subclass implementing the selector; `&*done` is a
+    // SAFETY: `fake` is a registered `NSObject` subclass implementing the selector; `&done` is a
     // valid ObjC completion block invoked synchronously inside this autorelease pool.
-    objc2::rc::autoreleasepool(|_| unsafe {
+    autoreleasepool(|| unsafe {
         let center: *mut AnyObject = msg_send![fake, new];
         mac::request_authorization(center, &done);
     });
@@ -273,46 +584,50 @@ fn authorization_requests_alert_and_badge_without_sound() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_permission_reads_authorization_status_from_center() {
-    use block2::Block;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
-    use objc2::{class, msg_send, sel};
+    use rune_objc::{AnyObject, Block, ClassBuilder, Imp, Retained, Sel, autoreleasepool, class, lookup_class, msg_send, sel};
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    type StatusImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> isize;
+    type SettingsImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, &Block<dyn Fn(*mut AnyObject)>);
 
     static STATUS: AtomicIsize = AtomicIsize::new(0);
     static PASS_NULL: AtomicBool = AtomicBool::new(false);
 
-    extern "C" fn authorization_status(_this: *mut AnyObject, _cmd: Sel) -> isize {
+    unsafe extern "C-unwind" fn authorization_status(_this: *mut AnyObject, _cmd: Sel) -> isize {
         STATUS.load(Ordering::SeqCst)
     }
 
-    let _ = AnyClass::get(c"RuneMacFakeNotificationSettings").unwrap_or_else(|| {
-        let mut b = ClassBuilder::new(c"RuneMacFakeNotificationSettings", class!(NSObject)).unwrap();
+    let _ = lookup_class(c"RuneMacFakeNotificationSettings").unwrap_or_else(|| {
+        let mut b = ClassBuilder::new(class!(NSObject), c"RuneMacFakeNotificationSettings").unwrap();
         // SAFETY: `authorization_status` matches `- (UNAuthorizationStatus)authorizationStatus`.
         unsafe {
-            b.add_method(sel!(authorizationStatus), authorization_status as extern "C" fn(_, _) -> _);
+            b.add_method(sel!(authorizationStatus), std::mem::transmute::<StatusImp, Imp>(authorization_status), c"q@:");
         }
         b.register()
     });
 
-    extern "C" fn get_settings(_this: *mut AnyObject, _cmd: Sel, done: &Block<dyn Fn(*mut AnyObject)>) {
+    unsafe extern "C-unwind" fn get_settings(_this: *mut AnyObject, _cmd: Sel, done: &Block<dyn Fn(*mut AnyObject)>) {
         if PASS_NULL.load(Ordering::SeqCst) {
             done.call((std::ptr::null_mut(),));
             return;
         }
-        let cls = AnyClass::get(c"RuneMacFakeNotificationSettings").unwrap();
-        // SAFETY: `cls` is a registered `NSObject` subclass; `new` returns a retained object.
-        let settings: Retained<AnyObject> = unsafe { msg_send![cls, new] };
-        done.call((Retained::as_ptr(&settings).cast_mut(),));
+        let cls = lookup_class(c"RuneMacFakeNotificationSettings").unwrap();
+        // SAFETY: `cls` is a registered `NSObject` subclass; `new` returns a `+1` retained object.
+        let settings = unsafe {
+            let raw: *mut AnyObject = msg_send![cls, new];
+            Retained::from_retained(raw)
+        }
+        .unwrap();
+        done.call((settings.as_ptr(),));
     }
 
-    let center_cls = AnyClass::get(c"RuneMacFakeSettingsCenter").unwrap_or_else(|| {
-        let mut b = ClassBuilder::new(c"RuneMacFakeSettingsCenter", class!(NSObject)).unwrap();
+    let center_cls = lookup_class(c"RuneMacFakeSettingsCenter").unwrap_or_else(|| {
+        let mut b = ClassBuilder::new(class!(NSObject), c"RuneMacFakeSettingsCenter").unwrap();
         // SAFETY: `get_settings` matches `getNotificationSettingsWithCompletionHandler:`.
         unsafe {
             b.add_method(
                 sel!(getNotificationSettingsWithCompletionHandler:),
-                get_settings as extern "C" fn(_, _, _),
+                std::mem::transmute::<SettingsImp, Imp>(get_settings),
+                c"v@:@?",
             );
         }
         b.register()
@@ -332,9 +647,10 @@ fn macos_permission_reads_authorization_status_from_center() {
         let (tx, rx) = std::sync::mpsc::channel();
         // SAFETY: `center_cls` is a registered `NSObject` subclass implementing
         // `getNotificationSettingsWithCompletionHandler:`.
-        objc2::rc::autoreleasepool(|_| unsafe {
-            let center: Retained<AnyObject> = msg_send![center_cls, new];
-            mac::permission_on(Retained::as_ptr(&center).cast_mut(), move |p| {
+        autoreleasepool(|| unsafe {
+            let raw: *mut AnyObject = msg_send![center_cls, new];
+            let center = Retained::from_retained(raw).unwrap();
+            mac::permission_on(center.as_ptr(), move |p| {
                 tx.send(p).ok();
             });
         });
@@ -345,51 +661,271 @@ fn macos_permission_reads_authorization_status_from_center() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_request_permission_requests_alert_and_badge_and_maps_result() {
-    use block2::Block;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
-    use objc2::{class, msg_send, sel};
+    use rune_objc::{AnyObject, BOOL, Block, ClassBuilder, Imp, NO, Retained, Sel, YES, autoreleasepool, class, lookup_class, msg_send, sel};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    type AuthImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, usize, &Block<dyn Fn(BOOL, *mut AnyObject)>);
 
     static SEEN_OPTIONS: AtomicUsize = AtomicUsize::new(0);
     static GRANT: AtomicBool = AtomicBool::new(false);
 
-    extern "C" fn request_auth(
+    unsafe extern "C-unwind" fn request_auth(
         _this: *mut AnyObject,
         _cmd: Sel,
         options: usize,
-        done: &Block<dyn Fn(Bool, *mut AnyObject)>,
+        done: &Block<dyn Fn(BOOL, *mut AnyObject)>,
     ) {
         SEEN_OPTIONS.store(options, Ordering::SeqCst);
-        let granted = if GRANT.load(Ordering::SeqCst) { Bool::YES } else { Bool::NO };
+        let granted = if GRANT.load(Ordering::SeqCst) { YES } else { NO };
         done.call((granted, std::ptr::null_mut()));
     }
 
-    let center_cls = AnyClass::get(c"RuneMacFakeRequestPermCenter").unwrap_or_else(|| {
-        let mut b = ClassBuilder::new(c"RuneMacFakeRequestPermCenter", class!(NSObject)).unwrap();
+    let center_cls = lookup_class(c"RuneMacFakeRequestPermCenter").unwrap_or_else(|| {
+        let mut b = ClassBuilder::new(class!(NSObject), c"RuneMacFakeRequestPermCenter").unwrap();
         // SAFETY: `request_auth` matches `requestAuthorizationWithOptions:completionHandler:`.
         unsafe {
             b.add_method(
                 sel!(requestAuthorizationWithOptions:completionHandler:),
-                request_auth as extern "C" fn(_, _, _, _),
+                std::mem::transmute::<AuthImp, Imp>(request_auth),
+                c"v@:Q@?",
             );
         }
         b.register()
     });
 
-    for (grant, expected) in [(true, Permission::Allowed), (false, Permission::Denied)] {
-        SEEN_OPTIONS.store(0, Ordering::SeqCst);
-        GRANT.store(grant, Ordering::SeqCst);
-        let (tx, rx) = std::sync::mpsc::channel();
-        // SAFETY: `center_cls` is a registered `NSObject` subclass implementing
-        // `requestAuthorizationWithOptions:completionHandler:`.
-        objc2::rc::autoreleasepool(|_| unsafe {
-            let center: Retained<AnyObject> = msg_send![center_cls, new];
-            mac::request_permission_on(Retained::as_ptr(&center).cast_mut(), move |p| {
-                tx.send(p).ok();
+    let cases = [
+        (PermissionOptions::new(), (1usize << 0) | (1usize << 2)),
+        (PermissionOptions::new().sound(true), (1usize << 0) | (1usize << 1) | (1usize << 2)),
+    ];
+    for (opts, expected_options) in cases {
+        for (grant, expected) in [(true, Permission::Allowed), (false, Permission::Denied)] {
+            SEEN_OPTIONS.store(0, Ordering::SeqCst);
+            GRANT.store(grant, Ordering::SeqCst);
+            let (tx, rx) = std::sync::mpsc::channel();
+            // SAFETY: `center_cls` is a registered `NSObject` subclass implementing
+            // `requestAuthorizationWithOptions:completionHandler:`.
+            autoreleasepool(|| unsafe {
+                let raw: *mut AnyObject = msg_send![center_cls, new];
+                let center = Retained::from_retained(raw).unwrap();
+                mac::request_permission_on(center.as_ptr(), opts, move |p| {
+                    tx.send(p).ok();
+                });
             });
-        });
-        assert_eq!(rx.recv(), Ok(expected));
-        assert_eq!(SEEN_OPTIONS.load(Ordering::SeqCst), mac::auth_options(false));
+            assert_eq!(rx.recv(), Ok(expected));
+            assert_eq!(SEEN_OPTIONS.load(Ordering::SeqCst), expected_options);
+            assert_eq!(SEEN_OPTIONS.load(Ordering::SeqCst), mac::auth_options(opts.has_sound()));
+        }
     }
+}
+
+#[test]
+fn pending_generations_remove_cancels_inflight_post() {
+    let mut pending = dispatch::PendingGenerations::default();
+    let seq_a = pending.post("notif-a");
+    let seq_b = pending.post("notif-b");
+    assert!(pending.is_current("notif-a", seq_a));
+    assert!(pending.is_current("notif-b", seq_b));
+
+    pending.remove("notif-a");
+    assert!(!pending.is_current("notif-a", seq_a));
+    assert!(!pending.complete("notif-a", seq_a));
+    assert!(pending.is_current("notif-b", seq_b));
+    assert!(pending.complete("notif-b", seq_b));
+    assert_eq!(pending.len(), 0);
+}
+
+#[test]
+fn pending_generations_newer_post_supersedes_earlier_for_same_id() {
+    let mut pending = dispatch::PendingGenerations::default();
+    let seq1 = pending.post("notif-1");
+    let seq2 = pending.post("notif-1");
+    assert_ne!(seq1, seq2);
+    assert!(!pending.is_current("notif-1", seq1));
+    assert!(pending.is_current("notif-1", seq2));
+
+    // Stale callback #1 is rejected without disturbing #2.
+    assert!(!pending.complete("notif-1", seq1));
+    assert!(pending.is_current("notif-1", seq2));
+    // Newer callback #2 is admitted once and then cleared.
+    assert!(pending.complete("notif-1", seq2));
+    assert!(!pending.is_current("notif-1", seq2));
+    assert!(!pending.complete("notif-1", seq2));
+    assert_eq!(pending.len(), 0);
+}
+
+#[test]
+fn pending_generations_post_after_remove_allows_new_while_old_stays_cancelled() {
+    let mut pending = dispatch::PendingGenerations::default();
+    let seq1 = pending.post("notif-repost");
+    pending.remove("notif-repost");
+    let seq3 = pending.post("notif-repost");
+
+    assert_ne!(seq1, seq3);
+    assert!(!pending.is_current("notif-repost", seq1));
+    assert!(!pending.complete("notif-repost", seq1));
+    assert!(pending.is_current("notif-repost", seq3));
+    assert!(pending.complete("notif-repost", seq3));
+    assert_eq!(pending.len(), 0);
+}
+
+#[test]
+fn pending_generations_stays_bounded_under_many_unique_and_repeated_ids() {
+    let mut pending = dispatch::PendingGenerations::default();
+    let total = dispatch::PENDING_GENERATIONS_MAX * 8;
+    let mut seqs = Vec::with_capacity(total);
+    for i in 0..total {
+        let id = format!("unique-{i}");
+        let seq = pending.post(&id);
+        seqs.push((id, seq));
+        assert!(pending.len() <= dispatch::PENDING_GENERATIONS_MAX);
+    }
+    assert_eq!(pending.len(), dispatch::PENDING_GENERATIONS_MAX);
+
+    let evicted = total - dispatch::PENDING_GENERATIONS_MAX;
+    for (id, seq) in &seqs[..evicted] {
+        assert!(!pending.is_current(id, *seq), "evicted generation {id} must not be current");
+    }
+    for (id, seq) in &seqs[evicted..] {
+        assert!(pending.is_current(id, *seq), "recent generation {id} must stay current");
+    }
+
+    // Repeated posts for a single ID never grow the tracker past one entry.
+    let mut single = dispatch::PendingGenerations::new(4);
+    let mut last = 0;
+    for _ in 0..2048 {
+        last = single.post("same-id");
+        assert_eq!(single.len(), 1);
+    }
+    assert!(single.is_current("same-id", last));
+    assert!(single.complete("same-id", last));
+    assert_eq!(single.len(), 0);
+}
+
+#[test]
+fn notification_group_and_urgency_defaults_and_builder_methods() {
+    let default_note = Notification::new("n-1", "Hello");
+    assert_eq!(default_note.group, None);
+    assert_eq!(default_note.urgency, Urgency::Normal);
+
+    let grouped = default_note
+        .clone()
+        .group("channel:builds")
+        .urgency(Urgency::TimeSensitive);
+    assert_eq!(grouped.group.as_deref(), Some("channel:builds"));
+    assert_eq!(grouped.urgency, Urgency::TimeSensitive);
+
+    // Passing an empty group string clears the group.
+    let cleared = grouped.group("").urgency(Urgency::Low);
+    assert_eq!(cleared.group, None);
+    assert_eq!(cleared.urgency, Urgency::Low);
+
+    let critical = Notification::new("n-2", "Outage").urgency(Urgency::Critical);
+    assert_eq!(critical.urgency, Urgency::Critical);
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos", test))]
+#[test]
+fn apple_interruption_level_maps_all_urgency_variants() {
+    assert_eq!(model::un_interruption_level(Urgency::Low), 0);
+    assert_eq!(model::un_interruption_level(Urgency::Normal), 1);
+    assert_eq!(model::un_interruption_level(Urgency::TimeSensitive), 2);
+    assert_eq!(model::un_interruption_level(Urgency::Critical), 3);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn unavailable_process_returns_empty_delivered_and_ignores_remove_group() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    delivered(move |list| {
+        tx.send(list).ok();
+    });
+    assert_eq!(rx.recv(), Ok(Vec::new()));
+    remove_group("chat-1");
+    remove_group("");
+}
+
+#[test]
+fn click_from_url_with_scheme_validates_before_adoption() {
+    // Works cross-platform before any `register`/`adopt` call seeds `SCHEME`.
+    let click = click_from_url_with_scheme(
+        "opencode://notification/run-1?session=ses_1&server=sidecar",
+        "opencode",
+    )
+    .expect("valid protocol link");
+    assert_eq!(click.id, "run-1");
+    assert_eq!(click.get("session"), Some("ses_1"));
+    assert_eq!(click.get("server"), Some("sidecar"));
+
+    let mixed = click_from_url_with_scheme("OpenCode://Notification/run-2/?k=v", "OPENCODE")
+        .expect("mixed-case scheme/host and single trailing slash");
+    assert_eq!(mixed.id, "run-2");
+    assert_eq!(mixed.get("k"), Some("v"));
+
+    let encoded = click_from_url_with_scheme("opencode://notification/run%201%3A2", "opencode")
+        .expect("percent-encoded non-separator id");
+    assert_eq!(encoded.id, "run 1:2");
+
+    for bad_scheme in [
+        "",
+        "   ",
+        " opencode",
+        "opencode ",
+        "open code",
+        "open\tcode",
+        "a",
+        "1bad",
+    ] {
+        assert!(
+            click_from_url_with_scheme("opencode://notification/1", bad_scheme).is_none(),
+            "must reject invalid scheme {bad_scheme:?}"
+        );
+    }
+    for disallowed in [
+        "http",
+        "https",
+        "HTTPS",
+        "file",
+        "javascript",
+        "data",
+        "mailto",
+    ] {
+        let url = format!("{disallowed}://notification/1");
+        assert!(
+            click_from_url_with_scheme(&url, "opencode").is_none(),
+            "must reject {url} against opencode"
+        );
+        assert!(
+            click_from_url_with_scheme(&url, disallowed).is_none(),
+            "must reject disallowed scheme {disallowed}"
+        );
+    }
+    for bad_url in [
+        "evil://notification/1",
+        "opencode://other/1",
+        "opencode://notification",
+        "opencode://notification/",
+        "opencode://notification/?k=v",
+        "opencode://notification/a/b",
+        "opencode://notification//1",
+        "opencode://notification/1//",
+        "opencode://notification/.",
+        "opencode://notification/..",
+        "opencode://notification/%2e%2e",
+        "opencode://notification/a%2fb",
+        "opencode://notification/a%2Fb",
+        "opencode://notification/a\\b",
+        "opencode://notification/a%5cb",
+        "opencode://notification/1#frag",
+        "opencode://notification/1?k=v#frag",
+        "opencode://notification/1\0",
+        "opencode://notification/1%00",
+        "opencode://notification/1%0a",
+    ] {
+        assert!(
+            click_from_url_with_scheme(bad_url, "opencode").is_none(),
+            "must reject {bad_url:?}"
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    assert!(click_from_url("opencode://notification/1").is_none());
 }

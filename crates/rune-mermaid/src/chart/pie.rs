@@ -4,6 +4,7 @@
 use rune::Align;
 
 use super::{bold, hue, ink, small, solid};
+use crate::canvas::model::sanitize_font;
 use crate::canvas::{Canvas, Measured, Scene, arc, measure, room, rounded_rect};
 use crate::error::{ParseFail, Skipped, SourceLine};
 use crate::{DiagramStyle, clean_quoted, statements};
@@ -36,7 +37,7 @@ pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: 
                 skipped.record(line.line, stmt);
                 continue;
             };
-            let Ok(v) = value.trim().parse::<f64>() else {
+            let Some(v) = crate::syntax::parse_f64(value.trim()) else {
                 skipped.record(line.line, stmt);
                 continue;
             };
@@ -58,23 +59,35 @@ pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: 
 
 /// `386`, `12.5`, `0.33`.
 pub(crate) fn number(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        return format!("{v:.0}");
-    }
-    let s = format!("{v:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    let mut s = String::new();
+    crate::syntax::push_trimmed_fixed(&mut s, v, 2);
+    s
 }
 
 const R: f32 = 100.0;
 const SWATCH: f32 = 12.0;
 
 pub(crate) fn draw(p: &Pie, paint: &DiagramStyle) -> Option<Scene> {
+    let base_font = sanitize_font(paint.font);
     let small = small(paint);
     let pct_font = bold(small);
-    let total: f64 = p.slices.iter().map(|s| s.1).sum();
-    let names: Vec<Measured> = p.slices.iter().map(|s| measure(&s.0, paint.font)).collect();
-    let values: Vec<Option<Measured>> = p.slices.iter().map(|s| p.show_data.then(|| measure(&number(s.1), paint.font))).collect();
-    let row_h = paint.font.line_height.max(SWATCH) + 6.0;
+    let max_v = p.slices.iter().map(|s| s.1).fold(0.0_f64, f64::max);
+    if !max_v.is_finite() || max_v <= 0.0 {
+        return None;
+    }
+    let norm_total: f64 = p.slices.iter().map(|s| s.1 / max_v).sum();
+    if !norm_total.is_finite() || norm_total <= 0.0 {
+        return None;
+    }
+    let names: Vec<Measured> = p.slices.iter().map(|s| measure(&s.0, base_font)).collect();
+    let values: Vec<Option<Measured>> = p.slices.iter().map(|s| p.show_data.then(|| measure(&number(s.1), base_font))).collect();
+    let label_h = names
+        .iter()
+        .zip(&values)
+        .map(|(n, v)| n.size[1].max(v.as_ref().map_or(0.0, |v| v.size[1])))
+        .fold(0.0_f32, f32::max);
+    let line_h = if base_font.line_height > 0.0 { base_font.line_height } else { base_font.size * 1.25 };
+    let row_h = label_h.max(line_h).max(SWATCH) + 6.0;
     let legend_w = names
         .iter()
         .zip(&values)
@@ -91,9 +104,10 @@ pub(crate) fn draw(p: &Pie, paint: &DiagramStyle) -> Option<Scene> {
 
     let mut c = Canvas::default();
     let mut a = -90.0f32;
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(p.slices.len());
     for (i, s) in p.slices.iter().enumerate() {
-        let sweep = (s.1 / total) as f32 * 360.0;
+        let frac = (s.1 / max_v) / norm_total;
+        let sweep = frac as f32 * 360.0;
         let steps = ((sweep / 4.0).ceil() as usize).max(2);
         let mut pts = arc(centre, R, R, a, a + sweep, steps);
         if p.slices.len() > 1 {
@@ -105,20 +119,28 @@ pub(crate) fn draw(p: &Pie, paint: &DiagramStyle) -> Option<Scene> {
     }
     if p.slices.len() > 1 {
         for a in edges {
-            let r = a.to_radians();
-            c.stroke(vec![centre, [centre[0] + R * r.cos(), centre[1] + R * r.sin()]], false, 2.0, paint.surface);
+            let (sin, cos) = a.to_radians().sin_cos();
+            c.stroke(vec![centre, [centre[0] + R * cos, centre[1] + R * sin]], false, 2.0, paint.surface);
         }
     }
     let mut a = -90.0f32;
+    let mut pct = String::with_capacity(4);
     for (i, s) in p.slices.iter().enumerate() {
-        let frac = s.1 / total;
+        let frac = (s.1 / max_v) / norm_total;
         let sweep = frac as f32 * 360.0;
-        let m = measure(&format!("{:.0}%", frac * 100.0), pct_font);
+        pct.clear();
+        crate::syntax::push_trimmed_fixed(&mut pct, frac * 100.0, 0);
+        pct.push('%');
+        let m = measure(&pct, pct_font);
         // Only where the slice is wide enough at that radius to hold it.
         let room_across = 2.0 * R * 0.66 * (sweep / 2.0).min(90.0).to_radians().sin();
         if p.slices.len() == 1 || m.size[0] + 6.0 <= room_across {
-            let mid = (a + sweep / 2.0).to_radians();
-            let at = if p.slices.len() == 1 { centre } else { [centre[0] + R * 0.66 * mid.cos(), centre[1] + R * 0.66 * mid.sin()] };
+            let at = if p.slices.len() == 1 {
+                centre
+            } else {
+                let (sin, cos) = (a + sweep / 2.0).to_radians().sin_cos();
+                [centre[0] + R * 0.66 * cos, centre[1] + R * 0.66 * sin]
+            };
             c.label(&m, at, pct_font, ink(solid(paint, hue(i))), Align::Center);
         }
         a += sweep;
@@ -128,9 +150,9 @@ pub(crate) fn draw(p: &Pie, paint: &DiagramStyle) -> Option<Scene> {
         let mid = y + (row_h - 6.0) / 2.0;
         let x = legend[0];
         c.fill(rounded_rect(x, mid - SWATCH / 2.0, x + SWATCH, mid + SWATCH / 2.0, 3.0), solid(paint, hue(i)));
-        c.label_at(n, [x + SWATCH + 8.0, mid - n.size[1] / 2.0], paint.font, paint.text, Align::Start);
+        c.label_at(n, [x + SWATCH + 8.0, mid - n.size[1] / 2.0], base_font, paint.text, Align::Start);
         if let Some(v) = v {
-            c.label_at(v, [x + SWATCH + 16.0 + n.size[0], mid - v.size[1] / 2.0], paint.font, paint.muted, Align::Start);
+            c.label_at(v, [x + SWATCH + 16.0 + n.size[0], mid - v.size[1] / 2.0], base_font, paint.muted, Align::Start);
         }
     }
     c.finish(1.0, paint)

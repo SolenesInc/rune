@@ -1,17 +1,17 @@
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceId, MouseScrollDelta, TouchPhase};
+use winit::event::{DeviceId, MouseScrollDelta, MouseScrollSource, TouchPhase};
 
 use super::*;
 use crate::tooling::{Kind, Pos, load_script};
 
-fn script(events: serde_json::Value) -> WindowScript { WindowScript::new(load_script(&events), crate::time::now()) }
+fn script(events: rune_json::Value) -> WindowScript { WindowScript::new(load_script(&events), crate::time::now()) }
 fn secs(s: f64) -> Duration { Duration::from_secs_f64(s) }
 fn times(due: &[Ev]) -> Vec<f64> { due.iter().map(|e| e.t).collect() }
 
 #[test]
 fn events_fire_at_their_wall_clock_time_from_the_first_frame() {
     let t0 = crate::time::now();
-    let mut s = WindowScript::new(load_script(&serde_json::json!([
+    let mut s = WindowScript::new(load_script(&rune_json::json!([
         {"t": 0.0, "type": "move", "x": 10, "y": 20},
         {"t": 0.5, "type": "move", "x": 30, "y": 40},
         {"t": 1.25, "type": "mark", "name": "end"},
@@ -36,7 +36,7 @@ fn events_fire_at_their_wall_clock_time_from_the_first_frame() {
 fn an_idle_gap_asks_for_nothing_until_the_next_event() {
     // The window sleeps across the gap: no event is due, and the loop's only wake from the
     // replay is the next event's time.
-    let mut s = script(serde_json::json!([
+    let mut s = script(rune_json::json!([
         {"t": 0.0, "type": "move", "x": 1, "y": 1},
         {"t": 6.2, "type": "move", "x": 2, "y": 2},
     ]));
@@ -53,7 +53,7 @@ fn an_idle_gap_asks_for_nothing_until_the_next_event() {
 
 #[test]
 fn a_stopped_replay_runs_nothing_more_and_is_never_done() {
-    let mut s = script(serde_json::json!([
+    let mut s = script(rune_json::json!([
         {"t": 0.0, "type": "move", "key": "missing"},
         {"t": 0.1, "type": "move", "x": 1, "y": 1},
     ]));
@@ -69,7 +69,7 @@ fn a_stopped_replay_runs_nothing_more_and_is_never_done() {
 
 #[test]
 fn a_tap_replays_as_its_move_down_and_up() {
-    let mut s = script(serde_json::json!([{"t": 0.0, "type": "tap", "x": 5, "y": 6}]));
+    let mut s = script(rune_json::json!([{"t": 0.0, "type": "tap", "x": 5, "y": 6}]));
     let t0 = crate::time::now();
     s.start(t0);
     let kinds: Vec<_> = s.take_due(t0 + secs(1.0)).into_iter().map(|e| e.kind).collect();
@@ -78,13 +78,13 @@ fn a_tap_replays_as_its_move_down_and_up() {
 
 #[test]
 fn only_the_flag_turns_it_on_and_the_run_keeps_its_window() {
-    let off = crate::tooling::Args::parse_from(vec!["--size".into(), "1280x800".into(), "--theme".into(), "light".into()]);
+    let off = crate::app::Args::parse_from(vec!["--size".into(), "1280x800".into(), "--theme".into(), "light".into()]);
     assert!(off.window_script.is_none());
     assert!(crate::tooling::read_window_script(&off).is_none(), "no flag, no script");
     // The file is read and parsed with the arguments, before any window opens.
     let file = std::env::temp_dir().join(format!("rune-window-script-{}.json", std::process::id()));
     std::fs::write(&file, r#"[{"t": 0.5, "type": "move", "x": 1, "y": 2}]"#).unwrap();
-    let on = crate::tooling::Args::parse_from(vec!["--window-script".into(), file.to_string_lossy().into_owned()]);
+    let on = crate::app::Args::parse_from(vec!["--window-script".into(), file.to_string_lossy().into_owned()]);
     assert_eq!(on.window_script.as_deref(), Some(file.as_path()));
     assert!(!on.headless(), "a real window replays it: it is not a headless run");
     assert_eq!(crate::tooling::read_window_script(&on).map(|events| times(&events)), Some(vec![0.5]));
@@ -107,15 +107,15 @@ fn an_event_no_clock_can_reach_ends_the_replay_instead_of_panicking() {
 #[test]
 fn a_relaunch_takes_the_real_pointer_again() {
     let os = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
-    let strip = |a: &[&str]| crate::tooling::without_relaunch_drops(os(a));
+    let strip = |a: &[&str]| crate::app::without_relaunch_drops(os(a));
     let kept = os(&["--server", "http://127.0.0.1:1", "--size", "1280x800"]);
     assert_eq!(strip(&["--server", "http://127.0.0.1:1", "--window-script", "s.json", "--size", "1280x800"]), kept);
     assert_eq!(strip(&["--window-script=s.json", "--server", "http://127.0.0.1:1", "--size", "1280x800"]), kept);
     assert_eq!(strip(&["--server", "http://127.0.0.1:1", "--size", "1280x800", "--window-script"]), kept, "a flag with no value");
     assert_eq!(strip(&["--window", "main", "--window-scripts", "x"]), os(&["--window", "main", "--window-scripts", "x"]), "other flags stay");
     assert_eq!(strip(&["--harness-writes", "--dirs-root", "r", "--trace", "t.json"]), os(&["--harness-writes", "--dirs-root", "r", "--trace", "t.json"]), "isolating and trace flags stay");
-    assert!(crate::tooling::RELAUNCH_DROPS.contains(&"--window-script"));
-    for flag in crate::tooling::RELAUNCH_DROPS {
+    assert!(crate::app::RELAUNCH_DROPS.contains(&"--window-script"));
+    for flag in crate::app::RELAUNCH_DROPS {
         assert_eq!(strip(&["--size", "1280x800", *flag, "v"]), os(&["--size", "1280x800"]), "{flag} VALUE");
         assert_eq!(strip(&[format!("{flag}=v").as_str(), "--size", "1280x800"]), os(&["--size", "1280x800"]), "{flag}=VALUE");
         assert_eq!(strip(&["--", *flag, "v"]), os(&["--"]), "{flag} after a bare --");
@@ -127,13 +127,15 @@ fn the_system_pointer_passes_without_a_script_and_is_dropped_with_one() {
     let left = WindowEvent::CursorLeft { device_id: DeviceId::dummy() };
     assert!(!drops(false, &left), "no script: the system's pointer reaches the app as today");
     assert!(drops(true, &left), "a script replays: the hidden desktop's instant leave cannot clear its hover");
+    assert!(!drops(false, &WindowEvent::CaptureLost), "no script: capture loss cancels normally");
+    assert!(drops(true, &WindowEvent::CaptureLost), "a script replays: physical capture loss cannot cancel scripted input");
     assert!(!drops(true, &WindowEvent::Focused(true)), "focus, keys and the rest still come from the system");
 }
 
 #[test]
 fn a_window_that_never_draws_says_so_instead_of_staying_silent() {
     let t0 = crate::time::now();
-    let mut s = WindowScript::new(load_script(&serde_json::json!([{"t": 0.0, "type": "move", "x": 1, "y": 1}])), t0);
+    let mut s = WindowScript::new(load_script(&rune_json::json!([{"t": 0.0, "type": "move", "x": 1, "y": 1}])), t0);
     let mut fed = 0;
     assert_eq!(s.replay(t0 + secs(9.9), |_, _, _| { fed += 1; Ok(((0.0, 0.0), true)) }), Turn::default(), "still waiting for a frame");
     let turn = s.replay(t0 + secs(10.0), |_, _, _| { fed += 1; Ok(((0.0, 0.0), true)) });
@@ -171,7 +173,7 @@ fn a_hover_the_script_set_survives_the_system_s_leave() {
 
 #[test]
 fn a_turn_prints_marks_done_and_errors_with_both_times() {
-    let mut s = script(serde_json::json!([
+    let mut s = script(rune_json::json!([
         {"t": 0.0, "type": "move", "x": 4, "y": 4},
         {"t": 0.0, "type": "mark", "name": "moved"},
         {"t": 0.2, "type": "move", "x": 6, "y": 6},
@@ -184,13 +186,13 @@ fn a_turn_prints_marks_done_and_errors_with_both_times() {
     assert_eq!(s.replay(t0 + secs(0.25), &mut step), Turn { lines: vec!["rune-script-done 0.2 0.250".into()], ran: true });
     assert_eq!(fed, vec![0.0, 0.2], "the mark feeds nothing");
 
-    let mut s = script(serde_json::json!([{"t": 0.0, "type": "move", "key": "gone"}, {"t": 0.1, "type": "move", "x": 1, "y": 1}]));
+    let mut s = script(rune_json::json!([{"t": 0.0, "type": "move", "key": "gone"}, {"t": 0.1, "type": "move", "x": 1, "y": 1}]));
     s.start(t0);
     let turn = s.replay(t0 + secs(1.0), |_, _, _| Err("no element with key \"gone\"".into()));
     assert_eq!(turn, Turn { lines: vec!["rune-script-error 0 1.000 no element with key \"gone\"".into()], ran: false });
     assert_eq!(s.next_at(), None, "an error ends the replay");
 
-    let mut s = script(serde_json::json!([{"t": 0.0, "menu": "Edit/Copy"}]));
+    let mut s = script(rune_json::json!([{"t": 0.0, "menu": "Edit/Copy"}]));
     s.start(t0);
     let turn = s.replay(t0, |_, _, _| Ok(((0.0, 0.0), false)));
     assert!(turn.lines[0].starts_with("rune-script-error 0 0.000 a window does not replay Menu("), "{:?}", turn.lines);
@@ -267,7 +269,7 @@ fn the_system_pointer_is_dropped_and_everything_else_passes() {
         WindowEvent::CursorLeft { device_id: device },
         WindowEvent::CursorEntered { device_id: device },
         WindowEvent::CursorMoved { device_id: device, position: (1.0, 2.0).into() },
-        WindowEvent::MouseWheel { device_id: device, delta: MouseScrollDelta::LineDelta(0.0, 1.0), phase: TouchPhase::Moved },
+        WindowEvent::MouseWheel { device_id: device, delta: MouseScrollDelta::LineDelta(0.0, 1.0), phase: TouchPhase::Moved, source: MouseScrollSource::Unknown },
         WindowEvent::MouseInput { device_id: device, state: winit::event::ElementState::Pressed, button: winit::event::MouseButton::Left },
     ] {
         assert!(is_system_pointer(&pointer), "{pointer:?}");
@@ -279,7 +281,7 @@ fn the_system_pointer_is_dropped_and_everything_else_passes() {
 #[test]
 fn window_script_ignores_await_key_and_replays_following_event() {
     let t0 = crate::time::now();
-    let mut s = WindowScript::new(load_script(&serde_json::json!([
+    let mut s = WindowScript::new(load_script(&rune_json::json!([
         {"t": 0.1, "type": "move", "key": "btn", "wait_s": 5.0}
     ])), t0);
     s.start(t0);
@@ -307,7 +309,7 @@ fn window_script_replays_drag_toward_and_resets_cached_target_between_drags() {
     rt.frame(0.0);
     let t0 = crate::time::now();
     let mut s = WindowScript::new(
-        load_script(&serde_json::json!([
+        load_script(&rune_json::json!([
             {"t": 0.0, "type": "drag", "key": "a", "to": "b", "dur": 0.02},
             {"t": 0.1, "type": "drag", "key": "b", "to": "c", "dur": 0.02},
         ])),
@@ -323,4 +325,151 @@ fn window_script_replays_drag_toward_and_resets_cached_target_between_drags() {
     assert!(turn.ran);
     assert!(turn.lines.iter().any(|l| l.starts_with("rune-script-done")), "{:?}", turn.lines);
     assert_eq!(ups, vec![(110.0, 50.0), (50.0, 130.0)]);
+}
+
+#[test]
+fn window_script_replays_wheel_momentum_and_stamps_scheduled_event_times() {
+    use crate::{Cx, El, GesturePhase, Key, WheelEvent, el};
+
+    #[derive(Default)]
+    struct Seen {
+        wheels: Vec<(WheelEvent, Option<Instant>)>,
+        keys: Vec<(Key, Option<Instant>)>,
+    }
+
+    fn view(_: &Seen, _: &mut Cx<Seen>) -> El {
+        el().key("reader").size(200.0, 200.0).on_wheel(|s: &mut Seen, ev: WheelEvent, tx| {
+            s.wheels.push((ev, tx.input_time()));
+            true
+        })
+    }
+
+    let wall_start = crate::time::now();
+    // Simulate a 250 ms gap between Host::new (`wall_start`) and the first drawn frame (`script_start`).
+    let script_start = wall_start + secs(0.25);
+
+    let mut rt = crate::runtime::Runtime::new(Seen::default(), view, (200.0, 200.0), crate::runtime::Env::new(true, 1.0));
+    rt.wall_start = Some(wall_start);
+    rt.on_key = Some(|s, e, tx| { s.keys.push((e.key.clone(), tx.input_time())); true });
+    rt.frame(0.0);
+
+    let mut s = WindowScript::new(
+        load_script(&rune_json::json!([
+            {"t": 0.050, "focus": false},
+            {"t": 0.060, "prefer": {"reduce_motion": true}},
+            {"t": 0.080, "type": "key", "name": "Down"},
+            {"t": 0.100, "type": "wheel", "x": 50, "y": 50, "dy": -40, "precise": false},
+            {"t": 0.150, "type": "wheel", "dy": -40, "precise": false},
+            {"t": 0.400, "type": "wheel", "dy": -40, "precise": false},
+            {"t": 0.420, "type": "wheel", "dy": -12, "phase": "began", "momentum": true, "precise": true},
+            {"t": 0.436, "type": "wheel", "dy": -6, "phase": "moved", "momentum": true, "precise": true, "time": 42.5},
+            {"t": 0.452, "type": "wheel", "dy": 0, "phase": "ended", "momentum": true, "precise": true},
+        ])),
+        wall_start,
+    );
+    s.start(script_start);
+
+    // Deliver the entire burst in a single slow frame 500 ms after the first frame (> 160 ms debounce).
+    let mut non_input_scopes = Vec::new();
+    let turn = s.replay(script_start + secs(0.500), |e, last_down, drag_target| {
+        if matches!(e.kind, Kind::Focus(_) | Kind::Prefer(_)) {
+            non_input_scopes.push(crate::input::time::current());
+        }
+        let at = crate::tooling::script_point(rt.core(), e, last_down, drag_target)?;
+        let (core, mut driver) = rt.split_mut();
+        let handled = crate::tooling::script_input_at(core, &mut driver, &e.kind, at, Some(e.t));
+        Ok((at, handled))
+    });
+    assert!(turn.ran);
+    assert_eq!(crate::input::time::current(), None, "replay must restore thread-local input time scope");
+    assert_eq!(non_input_scopes, vec![None, None], "Focus and Prefer must stay unstamped like WindowEvent::Focused");
+
+    rt.frame(0.0);
+
+    assert_eq!(rt.state.keys, vec![(Key::Down, Some(script_start + secs(0.080)))]);
+    let wheels = &rt.state.wheels;
+    assert_eq!(wheels.len(), 6);
+    let expected = [
+        (GesturePhase::Moved, false, 0.350, 0.100),
+        (GesturePhase::Moved, false, 0.400, 0.150),
+        (GesturePhase::Moved, false, 0.650, 0.400),
+        (GesturePhase::Began, true, 0.670, 0.420),
+        (GesturePhase::Moved, true, 42.5, 0.436),
+        (GesturePhase::Ended, true, 0.702, 0.452),
+    ];
+    for (idx, (phase, momentum, expected_time, script_t)) in expected.into_iter().enumerate() {
+        let (ev, input_time) = wheels[idx];
+        assert_eq!(ev.phase, phase, "wheel {idx} phase");
+        assert_eq!(ev.momentum, momentum, "wheel {idx} momentum");
+        assert_eq!(input_time, Some(script_start + secs(script_t)), "wheel {idx} input_time");
+        let got = ev.time.expect("dispatched wheel must carry time");
+        assert!((got - expected_time).abs() <= 1e-6, "wheel {idx}: expected {expected_time}, got {got}");
+    }
+    // Event gaps match the script (50 ms within burst, 250 ms across bursts) despite the 500 ms frame stall.
+    let within = wheels[1].0.time.unwrap() - wheels[0].0.time.unwrap();
+    let across = wheels[2].0.time.unwrap() - wheels[1].0.time.unwrap();
+    assert!((within - 0.050).abs() <= 1e-6, "within={within}");
+    assert!((across - 0.250).abs() <= 1e-6, "across={across}");
+    let instant_within = wheels[1].1.unwrap().duration_since(wheels[0].1.unwrap()).as_secs_f64();
+    let instant_across = wheels[2].1.unwrap().duration_since(wheels[1].1.unwrap()).as_secs_f64();
+    assert!((instant_within - 0.050).abs() <= 1e-6, "instant_within={instant_within}");
+    assert!((instant_across - 0.250).abs() <= 1e-6, "instant_across={instant_across}");
+}
+
+#[test]
+fn window_script_stamps_coalesced_drag_times_from_scheduled_instants() {
+    use crate::{Cx, Drag, El, Phase, el};
+
+    #[derive(Default)]
+    struct Seen {
+        drags: Vec<(Phase, f64, Option<Instant>)>,
+    }
+
+    fn view(_: &Seen, _: &mut Cx<Seen>) -> El {
+        el().key("pad").size(200.0, 200.0).on_drag(|s: &mut Seen, d: &mut Drag, tx| {
+            s.drags.push((d.phase, d.time(), tx.input_time()));
+        })
+    }
+
+    let wall_start = crate::time::now();
+    let script_start = wall_start + secs(0.100);
+    let mut rt = crate::runtime::Runtime::new(Seen::default(), view, (200.0, 200.0), crate::runtime::Env::new(true, 1.0));
+    rt.wall_start = Some(wall_start);
+    rt.frame(0.0);
+
+    let mut s = WindowScript::new(
+        load_script(&rune_json::json!([
+            {"t": 0.000, "type": "down", "x": 20, "y": 20},
+            {"t": 0.020, "type": "move", "x": 50, "y": 20},
+            {"t": 0.050, "type": "move", "x": 90, "y": 20},
+            {"t": 0.080, "type": "up", "x": 90, "y": 20},
+        ])),
+        wall_start,
+    );
+    s.start(script_start);
+    let turn = s.replay(script_start + secs(0.500), |e, last_down, drag_target| {
+        let at = crate::tooling::script_point(rt.core(), e, last_down, drag_target)?;
+        let (core, mut driver) = rt.split_mut();
+        let handled = crate::tooling::script_input_at(core, &mut driver, &e.kind, at, Some(e.t));
+        Ok((at, handled))
+    });
+    assert!(turn.ran);
+    assert_eq!(crate::input::time::current(), None);
+    rt.frame(0.0);
+
+    let expected = [
+        (Phase::Down, 0.100, 0.000),
+        (Phase::Move, 0.120, 0.020),
+        (Phase::Move, 0.150, 0.050),
+        (Phase::Up, 0.180, 0.080),
+    ];
+    assert_eq!(rt.state.drags.len(), expected.len());
+    for (idx, (phase, expected_s, script_t)) in expected.into_iter().enumerate() {
+        let (got_phase, got_s, got_instant) = rt.state.drags[idx];
+        assert_eq!(got_phase, phase, "drag {idx} phase");
+        assert!((got_s - expected_s).abs() <= 1e-6, "drag {idx}: expected {expected_s}, got {got_s}");
+        assert_eq!(got_instant, Some(script_start + secs(script_t)), "drag {idx} input_time");
+    }
+    assert_eq!(std::mem::size_of::<El>(), 160);
+    assert!(std::mem::size_of::<crate::Tx>() <= 400);
 }

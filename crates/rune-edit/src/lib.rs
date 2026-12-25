@@ -5,22 +5,30 @@
 //!
 //! Invariants: `anchor` and `focus` are byte offsets on char boundaries of `text`; preedit text
 //! is never part of `text` until committed; inline `marks` are non-empty char-boundary byte
-//! ranges sorted by start; `blocks` has one entry per `\n`-separated line of `text`.
+//! ranges sorted by start; `blocks()` exposes one entry per `\n`-separated line of `text` (stored sparsely).
 
 use std::ops::Range;
 use std::sync::Arc;
-use zeroize::{Zeroize, Zeroizing};
 
 use rune_core::color::Color;
-use rune_text::Link;
+#[cfg(feature = "json")]
+use rune_core::zeroize::Zeroizing;
+use rune_text_types::Link;
 
+mod amend;
+mod blocks;
+mod budget;
 mod caret_motion;
+mod commands;
 mod direction_keys;
 mod display;
+mod drag;
 mod display_map;
-mod field_height;
+mod document;
 mod format;
 mod history;
+#[cfg(feature = "json")]
+mod history_json;
 mod html;
 mod ime;
 mod input;
@@ -28,93 +36,61 @@ mod keys;
 mod marks;
 mod model;
 mod multi_caret;
-mod platform_default;
 mod pills;
 mod replace;
 mod rules;
+mod secret;
 mod secure;
+mod substitutions;
 mod typing;
 
+pub use budget::{BudgetScope, InputBudget, LengthUnit};
 #[doc(hidden)]
-pub use caret_motion::Arrow as CaretArrow;
+pub use caret_motion::{
+    Arrow as CaretArrow, CaretMove, Landing as CaretLanding, classify_caret_key, classify_caret_key_on, collapse_edge,
+    home_end_is_doc, next_word_in, next_word_in_on, prev_word_in, space_ahead, visual_in,
+};
 #[doc(hidden)]
-pub use caret_motion::CaretMove;
+pub use commands::{EditCmd, KeyCommands};
 #[doc(hidden)]
-pub use caret_motion::Landing as CaretLanding;
+pub use direction_keys::{DirChord, step_dir_chord};
 #[doc(hidden)]
-pub use caret_motion::classify_caret_key;
-#[doc(hidden)]
-pub use caret_motion::collapse_edge;
-#[doc(hidden)]
-pub use caret_motion::home_end_is_doc;
-#[doc(hidden)]
-pub use caret_motion::next_word_in;
-#[doc(hidden)]
-pub use caret_motion::prev_word_in;
-#[doc(hidden)]
-pub use caret_motion::space_ahead;
-#[doc(hidden)]
-pub use caret_motion::visual_in;
-#[doc(hidden)]
-pub use direction_keys::DirChord;
-#[doc(hidden)]
-pub use direction_keys::step_dir_chord;
-pub use display_map::DisplayMap;
-pub use display_map::DisplaySpan;
+pub use display::PreeditDisplay;
+pub use display_map::{DisplayMap, DisplaySpan};
+pub use drag::DraggedSlice;
 #[doc(hidden)]
 pub use history::History;
-pub use ime::Clause;
-pub use ime::Ime;
+pub use html::{HtmlImage, HtmlOptions, HtmlPill, IMAGE_FALLBACK_LABEL};
+pub use ime::{Clause, Ime, ImeText};
 #[doc(hidden)]
-pub use ime::ImeText;
+pub use ime::IME_WINDOW_BYTES;
+pub use keys::{Key, KeyEvent, KeyModifierState, KeyPlatform, KeySide, MediaKey, Modifier, Mods};
 #[doc(hidden)]
-pub use keys::ALT;
+pub use keys::{ALT, CTRL, HYPER, PRIMARY, SHIFT, SUPER, fold, held};
+pub use model::{
+    Block, CodeBlockStyle, MAX_HEADING_LEVEL, MAX_LIST_LEVEL, Mark, MarkRange, ParagraphInfo,
+    RichStyle,
+};
+pub use multi_caret::{Caret, SavedCaret};
 #[doc(hidden)]
-pub use keys::CTRL;
+pub use multi_caret::CaretStamp;
 #[doc(hidden)]
-pub use keys::HYPER;
-pub use keys::Key;
-pub use keys::KeyEvent;
-pub use keys::KeyModifierState;
-pub use keys::KeyPlatform;
-pub use keys::KeySide;
-pub use keys::MediaKey;
-pub use keys::Modifier;
-pub use keys::Mods;
+pub use replace::{next_char, prev_backspace, prev_char};
+pub use rune_core::Affinity;
+pub use secret::{SecretInput, SecretString, SecretVisibility};
 #[doc(hidden)]
-pub use keys::PRIMARY;
-#[doc(hidden)]
-pub use keys::SHIFT;
-#[doc(hidden)]
-pub use keys::SUPER;
-#[doc(hidden)]
-pub use keys::fold;
-#[doc(hidden)]
-pub use keys::held;
-pub use model::Block;
-pub use model::CodeBlockStyle;
-pub use model::MAX_HEADING_LEVEL;
-pub use model::MAX_LIST_LEVEL;
-pub use model::Mark;
-pub use model::MarkRange;
-pub use model::ParagraphInfo;
-pub use model::RichStyle;
-pub use multi_caret::Caret;
-#[doc(hidden)]
-pub use replace::next_char;
-#[doc(hidden)]
-pub use replace::prev_char;
-#[doc(hidden)]
-pub use secure::MULTILINE_SECURE_MASK;
-#[doc(hidden)]
-pub use secure::Masking;
+pub use secure::{LastEdit, MULTILINE_SECURE_MASK, Masking};
+pub use substitutions::{QuoteStyle, TextReplacement, TextSubstitutions};
 
+use blocks::{BlockStore, SharedSlice, SparseBlocks};
+use budget::EditOrigin;
 use caret_motion::Column;
 use direction_keys::FieldDir;
+use display_map::PlainMapCache;
 use history::{EditKind, EditedTag, Group};
 use multi_caret::SecondaryCaret;
-use replace::{count_newlines, prev_backspace};
-use secure::LineMode;
+use replace::{count_newlines, flat_offset, flat_runs, flatten_line};
+use secure::{EditRevision, LineMode};
 use typing::Typing;
 
 #[derive(Clone, Default, PartialEq)]
@@ -128,27 +104,30 @@ pub struct TextEdit {
     /// The input method's composition (`TextEdit::preedit`).
     composition: ime::Composition,
     pub focused: bool,
-    marks: Vec<MarkRange>,
-    blocks: Vec<Block>,
+    marks: SharedSlice<MarkRange>,
+    blocks: BlockStore,
     /// Line indices (`> 0`) created by `Shift+Return` (`<br>`): indented with their block,
     /// without starting a new list marker or incrementing list numbering.
-    pub(crate) soft_breaks: Vec<u32>,
+    pub(crate) soft_breaks: SharedSlice<u32>,
     /// The style the next typed text takes: a mark toggled on an empty selection arms it.
     typing: Typing,
     history: Arc<History>,
+    /// Stable per-model identity preserved across `clone()` and `view_snapshot()` without
+    /// coupling focus routing to `Arc<History>`.
+    identity: secure::ModelIdentity,
     /// Set inside [`TextEdit::undo_group`]: edits record nothing until the outermost group ends.
     group: Group,
     secure: bool,
     revealed: bool,
     /// Mirrors the field's `El::single_line()`; the runtime sets it before each edit.
     line_mode: LineMode,
-    /// Mirrors the field's `El::return_breaks_line()`; the runtime sets it before each edit.
-    return_breaks_line: bool,
-    /// Mirrors the field's `El::max_len`: the most characters the text may hold (`replace`).
-    max_len: Option<usize>,
+    /// Length budget (`El::max_len` / `El::input_budget` / `TextEdit::set_input_budget`).
+    input_budget: Option<InputBudget>,
     /// Opt-in macOS code-editor mode: plain `Home`/`End` move to the current visual line's edges
     /// instead of the document's ends. Off by default.
     line_home_end: bool,
+    /// Multi-line document-editor mode: plain `Return` inserts a newline and primary+`Return` submits.
+    return_inserts_newline: bool,
     /// Formatting keys and rich paste are on (see [`TextEdit::rich`]).
     rich: bool,
     /// The mark kinds this field keeps, one bit per [`Mark::kind_order`]; `None` keeps
@@ -158,23 +137,35 @@ pub struct TextEdit {
     allowed_blocks: Option<u16>,
     /// Whether a user has edited the value since `replace_text`.
     edited_tag: EditedTag,
+    content_rev: EditRevision,
     /// The column a run of Up and Down keeps.
     column: Column,
     /// Which side of `focus` the caret is drawn on where two runs of different direction meet:
     /// a byte there has a place at the end of one run and at the start of the other. Arrows
     /// and presses set it; anything else puts it before the byte that follows.
     #[doc(hidden)]
-    pub affinity: parley::Affinity,
+    pub affinity: Affinity,
     /// The direction Ctrl+Left Shift or Ctrl+Right Shift set (`direction_keys`).
     dir: FieldDir,
     /// Sorted, disjoint byte ranges of `text` concealed from layout, caret stops and a11y.
     concealed: Vec<Range<usize>>,
     /// Sorted, disjoint `(model_range, replacement)` ranges drawn in place of `text` bytes.
     replacements: Vec<(Range<usize>, String)>,
+    /// The display map those transforms draw, built on first use and dropped when they change.
+    /// Derived state, so `PartialEq` compares the transforms rather than the cache.
+    plain_map: PlainMapCache,
     /// Strict left-to-right byte-order drawing, bypassing UAX #9 bidi reordering.
     byte_order: bool,
-    /// The height a person dragged the field to ([`TextEdit::dragged_height`]).
-    dragged_height: Option<f32>,
+    /// Automatic text substitutions (`smart_quotes`, `smart_dashes`, `text_replacement`).
+    substitutions: TextSubstitutions,
+    /// User-defined text replacements consulted when `substitutions.text_replacement` is on.
+    text_replacements: Option<Arc<[TextReplacement]>>,
+    /// Optional locale/user typographic quote pair used by Smart Quotes.
+    quote_style: Option<Arc<QuoteStyle>>,
+    /// Active pointer-drag anchor and additive caret baseline paired with the runtime's current
+    /// gesture so `amend_text` remaps them alongside carets. Excluded from `PartialEq`, `Hash`,
+    /// `Debug`, and detached view snapshots; preserved across `Clone`.
+    drag_anchor: amend::DragAnchorSlot,
 }
 
 impl std::fmt::Debug for TextEdit {
@@ -249,62 +240,20 @@ impl std::hash::Hash for TextEdit {
         if self.byte_order {
             self.byte_order.hash(h);
         }
-        self.dragged_height.map(f32::to_bits).hash(h);
     }
 }
 
 impl Drop for TextEdit {
+    #[inline(never)]
     fn drop(&mut self) {
         wipe(&mut self.text);
-        self.cancel_composition();
+        self.composition.clear_for_drop();
     }
 }
 
-/// Overwrites every byte `s` holds, its spare capacity too, with zeros the compiler can't leave
-/// out (volatile writes and a fence, as `zeroize`), then empties it. Eight bytes a write, not
-/// one: a 1.7 MB draft's copy goes in a tenth of a millisecond, where a byte at a time was most
-/// of one on every frame a long draft's field was built.
-#[allow(unsafe_code)]
-pub(crate) fn wipe(s: &mut String) {
-    // SAFETY: only zeros are written, inside the allocation (`capacity` bytes from its start),
-    // each at an address aligned for what's written there; the length is reset to 0 after.
-    unsafe {
-        let v = s.as_mut_vec();
-        let (p, cap) = (v.as_mut_ptr(), v.capacity());
-        let head = p.align_offset(8).min(cap);
-        let mut i = 0;
-        while i < head { std::ptr::write_volatile(p.add(i), 0u8); i += 1; }
-        while i + 8 <= cap { std::ptr::write_volatile(p.add(i).cast::<u64>(), 0); i += 8; }
-        while i < cap { std::ptr::write_volatile(p.add(i), 0u8); i += 1; }
-        v.set_len(0);
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Document text kept aside (an undo step's, a snapshot's): wiped when it goes, as the field's
-/// own text is.
+pub(crate) use rune_core::wipe;
 #[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Wiped(pub String);
-
-impl std::ops::Deref for Wiped {
-    type Target = String;
-    fn deref(&self) -> &String {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Wiped {
-    fn deref_mut(&mut self) -> &mut String {
-        &mut self.0
-    }
-}
-
-impl Drop for Wiped {
-    fn drop(&mut self) {
-        wipe(&mut self.0);
-    }
-}
+pub use rune_core::Wiped;
 
 /// What an edit asks of the host.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -314,108 +263,432 @@ pub struct EditOutcome {
     pub blur: bool,
 }
 
+const LARGE_SNAPSHOT_SLACK_MIN_LEN: usize = 64 * 1024;
+const LARGE_SNAPSHOT_SLACK_MIN_BYTES: usize = 16 * 1024;
+const LARGE_SNAPSHOT_SLACK_MAX_BYTES: usize = 256 * 1024;
+const LARGE_SNAPSHOT_CAP_ALIGN: usize = 4096;
+
+/// Target `String` capacity for an edited non-secure view snapshot of `len` bytes.
+///
+/// Below `64 KiB`, returns exact-fit `len`. At or above `64 KiB`, adds `len / 16` clamped to
+/// `[16 KiB, 256 KiB]` and rounded up to a `4 KiB` page boundary so large drafts reserve bounded
+/// editing headroom (`+256 KiB` on a `10 MiB` note) instead of doubling to `20 MiB`.
+#[inline]
+pub(crate) fn non_secure_snapshot_capacity(len: usize) -> usize {
+    if len < LARGE_SNAPSHOT_SLACK_MIN_LEN {
+        return len;
+    }
+    let slack = (len >> 4).clamp(LARGE_SNAPSHOT_SLACK_MIN_BYTES, LARGE_SNAPSHOT_SLACK_MAX_BYTES);
+    let target = len.saturating_add(slack);
+    target.checked_next_multiple_of(LARGE_SNAPSHOT_CAP_ALIGN).unwrap_or(target)
+}
+
+/// Copies `src` into empty `dst` (which already has `capacity() >= src.len()`) while computing its
+/// seed-0 `XXH64` fingerprint. Above 32 KiB, interleaves 16 KiB UTF-8-aligned copies and hash
+/// updates so each chunk stays hot in L1d instead of scanning a multi-megabyte snapshot twice.
+fn copy_and_hash_str(src: &str, dst: &mut String) -> u64 {
+    const CHUNK_BYTES: usize = 16 * 1024;
+    debug_assert!(dst.is_empty());
+    debug_assert!(dst.capacity() >= src.len());
+    if src.len() <= CHUNK_BYTES * 2 {
+        dst.push_str(src);
+        return secure::fx_hash_bytes(src.as_bytes());
+    }
+    let mut hasher = secure::TextHasher::new();
+    let mut pos = 0;
+    while pos < src.len() {
+        let end = src.floor_char_boundary((pos + CHUNK_BYTES).min(src.len()));
+        let chunk = &src[pos..end];
+        dst.push_str(chunk);
+        hasher.update(chunk.as_bytes());
+        pos = end;
+    }
+    hasher.finish()
+}
+
 impl TextEdit {
-    pub fn new(text: impl Into<String>) -> TextEdit {
-        let text = text.into();
-        let n = text.len();
-        let line_count = 1 + count_newlines(text.as_bytes());
+    /// Recommended `String` capacity (in bytes) for a non-secure [`TextEdit`] holding `len` UTF-8
+    /// bytes of text.
+    ///
+    /// Below `64 KiB`, returns exact-fit `len`. At or above `64 KiB`, adds `max(len / 8, 16 KiB)`
+    /// and rounds up to a `4 KiB` page boundary using checked arithmetic. Whenever `len` fits in
+    /// `isize::MAX` (`String::with_capacity`'s allocation ceiling), the result is clamped to
+    /// `isize::MAX as usize` so spare headroom never recommends an unallocatable capacity; inputs
+    /// above `isize::MAX as usize` saturate at `usize::MAX` without wrapping or panicking.
+    ///
+    /// Callers loading a large document of known length can pre-size their `String` **before**
+    /// reading and pass it to [`TextEdit::new`] or [`TextEdit::replace_text`] with zero-copy
+    /// ownership transfer, avoiding a first-edit reallocation while keeping drop-time wiping
+    /// proportional to the document (`+1.25 MiB` on a `10 MiB` note instead of doubling to
+    /// `20 MiB`). Non-secure edits, undo/redo, and multi-caret rebuilds that must allocate use
+    /// the same sizing rule; secure models ([`Self::secure`]) and full-capacity wiping on
+    /// [`Drop`] are unchanged.
+    ///
+    /// ```
+    /// use rune_edit::TextEdit;
+    /// let cap = TextEdit::editing_capacity(128 * 1024);
+    /// let mut buf = String::with_capacity(cap);
+    /// buf.push_str(&"a".repeat(128 * 1024));
+    /// let edit = TextEdit::new(buf);
+    /// assert_eq!(edit.text.capacity(), cap);
+    /// ```
+    #[inline]
+    pub const fn editing_capacity(len: usize) -> usize {
+        if len < LARGE_SNAPSHOT_SLACK_MIN_LEN {
+            return len;
+        }
+        let eighth = len >> 3;
+        let slack = if eighth > LARGE_SNAPSHOT_SLACK_MIN_BYTES {
+            eighth
+        } else {
+            LARGE_SNAPSHOT_SLACK_MIN_BYTES
+        };
+        let target = len.saturating_add(slack);
+        let cap = match target.checked_next_multiple_of(LARGE_SNAPSHOT_CAP_ALIGN) {
+            Some(aligned) => aligned,
+            None => target,
+        };
+        if len <= isize::MAX as usize && cap > isize::MAX as usize {
+            isize::MAX as usize
+        } else {
+            cap
+        }
+    }
+
+    /// Internal alias for [`Self::editing_capacity`], which already clamps headroom to
+    /// `isize::MAX as usize` whenever `len` fits.
+    #[inline]
+    pub(crate) const fn bounded_editing_capacity(len: usize) -> usize {
+        Self::editing_capacity(len)
+    }
+
+    /// Target allocation capacity for a freshly allocated `self.text` buffer of `len` bytes:
+    /// exact-fit `len` for secure models, [`Self::bounded_editing_capacity`] for non-secure models.
+    #[inline]
+    pub(crate) fn text_alloc_capacity(&self, len: usize) -> usize {
+        if self.secure { len } else { Self::bounded_editing_capacity(len) }
+    }
+
+    /// Reserves proportional `1/8` editing headroom before growing a large non-secure `self.text`
+    /// buffer in place, leaving secure models and already-sufficient capacities untouched.
+    #[inline]
+    pub(crate) fn reserve_for_text_len(&mut self, new_len: usize) {
+        if !self.secure
+            && new_len > self.text.capacity()
+            && new_len >= LARGE_SNAPSHOT_SLACK_MIN_LEN
+            && new_len <= isize::MAX as usize
+        {
+            let target = Self::bounded_editing_capacity(new_len);
+            self.text.reserve_exact(target - self.text.len());
+        }
+    }
+
+    /// Builds a read-only view snapshot for `InputSpec` / kit builders, cloning display and
+    /// selection state while detaching `history` so `Arc::strong_count(&self.history)` stays `1`
+    /// and subsequent edits mutate undo history in place with zero allocations.
+    #[doc(hidden)]
+    pub fn view_snapshot(&self) -> TextEdit {
+        self.view_snapshot_inner(false)
+    }
+
+    /// Like [`Self::view_snapshot`], and when this field is a non-empty plain direct-display
+    /// field, fingerprints the live copied bytes during the copy so downstream view sync skips a
+    /// second full-text pass while still catching out-of-band `pub TextEdit.text` writes.
+    #[doc(hidden)]
+    pub fn view_snapshot_certified(&self) -> TextEdit {
+        self.view_snapshot_inner(true)
+    }
+
+    fn view_snapshot_inner(&self, certify: bool) -> TextEdit {
+        let should_certify = certify && self.is_direct_display() && !self.text.is_empty();
+        let (text, certified_hash) = if should_certify {
+            let cap = if !self.content_rev.reserve_slack()
+                || self.text.len() < LARGE_SNAPSHOT_SLACK_MIN_LEN
+            {
+                self.text.len()
+            } else {
+                non_secure_snapshot_capacity(self.text.len())
+            };
+            let mut buf = String::with_capacity(cap);
+            let hash = copy_and_hash_str(&self.text, &mut buf);
+            (buf, Some(hash))
+        } else if self.secure
+            || !self.content_rev.reserve_slack()
+            || self.text.len() < LARGE_SNAPSHOT_SLACK_MIN_LEN
+        {
+            (self.text.clone(), None)
+        } else {
+            let mut buf = String::with_capacity(non_secure_snapshot_capacity(self.text.len()));
+            buf.push_str(&self.text);
+            (buf, None)
+        };
+        let mut content_rev = self.content_rev.detached();
+        if let Some(hash) = certified_hash {
+            content_rev.set_certified_hash(text.as_ptr().addr(), text.capacity(), text.len(), hash);
+        }
         TextEdit {
             text,
-            anchor: n,
-            focus: n,
-            secondary: Vec::new(),
-            composition: ime::Composition::Idle,
-            focused: false,
-            marks: Vec::new(),
-            blocks: vec![Block::Paragraph; line_count],
-            soft_breaks: Vec::new(),
-            typing: Typing::Inherited,
-            history: Arc::default(),
+            anchor: self.anchor,
+            focus: self.focus,
+            secondary: self.secondary.clone(),
+            composition: self.composition.clone(),
+            focused: self.focused,
+            marks: self.marks.clone(),
+            blocks: self.blocks.clone(),
+            soft_breaks: self.soft_breaks.clone(),
+            typing: self.typing.clone(),
+            history: history::empty_history(),
+            identity: self.identity.clone(),
             group: Group::Closed,
-            secure: false,
-            revealed: false,
-            line_mode: LineMode::Default,
-            return_breaks_line: false,
-            max_len: None,
-            line_home_end: false,
-            rich: false,
-            allowed_marks: None,
-            allowed_blocks: None,
-            edited_tag: EditedTag::default(),
-            column: Column::Free,
-            affinity: parley::Affinity::Downstream,
-            dir: FieldDir::Natural,
-            concealed: Vec::new(),
-            replacements: Vec::new(),
-            byte_order: false,
-            dragged_height: None,
+            secure: self.secure,
+            revealed: self.revealed,
+            line_mode: self.line_mode,
+            input_budget: self.input_budget,
+            line_home_end: self.line_home_end,
+            return_inserts_newline: self.return_inserts_newline,
+            rich: self.rich,
+            allowed_marks: self.allowed_marks,
+            allowed_blocks: self.allowed_blocks,
+            edited_tag: self.edited_tag,
+            content_rev,
+            column: self.column,
+            affinity: self.affinity,
+            dir: self.dir,
+            concealed: self.concealed.clone(),
+            replacements: self.replacements.clone(),
+            plain_map: self.plain_map.clone(),
+            byte_order: self.byte_order,
+            substitutions: self.substitutions,
+            text_replacements: self.text_replacements.clone(),
+            quote_style: self.quote_style.clone(),
+            drag_anchor: amend::DragAnchorSlot::default(),
         }
     }
 
-    /// The seven inline mark kinds allowed on a [`TextEdit`] by default (`Bold`, `Italic`,
-    /// `Underline`, `Strike`, `Code`, `Link`, and `Pill`), excluding [`Mark::Color`] so pasted
-    /// browser or editor ink colours never enter a rich field unless the app opts in.
-    pub(crate) const DEFAULT_ALLOWED_MARKS: u16 =
-        (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6);
-
-    pub(crate) fn effective_allowed_marks(&self) -> u16 {
-        self.allowed_marks.unwrap_or(Self::DEFAULT_ALLOWED_MARKS)
+    /// Refreshes `dst` into a detached view snapshot of `self`, reusing `dst.text`'s heap
+    /// capacity (and secondary/transform buffers) strictly when neither `self` nor `dst` is
+    /// secure.
+    ///
+    /// When either `self` or `dst` is secure, replaces `*dst` with a fresh `view_snapshot()` so
+    /// `TextEdit::drop` runs full-capacity volatile zeroization on `dst`'s previous allocation.
+    #[doc(hidden)]
+    pub fn refresh_view_snapshot_into(&self, dst: &mut TextEdit) {
+        self.refresh_view_snapshot_inner(dst, false);
     }
 
-    /// Construct a [`TextEdit`] from plain text, inline [`MarkRange`]s, and per-line [`Block`]s.
-    /// Caret starts at the end of `text`. Ranges are clamped to char boundaries and canonicalized,
-    /// and `blocks` is padded or truncated to match the number of `\n`-separated lines in `text`.
-    /// Passing any [`Mark::Color`] in `marks` enables text colours on the returned field.
-    pub fn from_parts(text: impl Into<String>, marks: Vec<MarkRange>, blocks: Vec<Block>) -> TextEdit {
-        let mut edit = Self::new(text).rich();
-        if marks.iter().any(|m| matches!(m.mark, Mark::Color(_))) {
-            edit.allowed_marks = Some(Self::DEFAULT_ALLOWED_MARKS | (1 << Mark::Color(String::new()).kind_order()));
+    /// Like [`Self::refresh_view_snapshot_into`], and when this field is a non-empty plain
+    /// direct-display field (and `dst` is non-secure), fingerprints the live bytes during the
+    /// copy (or during a fused read-only equality check when `dst.text` already equals
+    /// `self.text`, skipping clearing and rewriting) while catching out-of-band `text` writes.
+    #[doc(hidden)]
+    pub fn refresh_view_snapshot_certified_into(&self, dst: &mut TextEdit) {
+        self.refresh_view_snapshot_inner(dst, true);
+    }
+
+    fn refresh_view_snapshot_inner(&self, dst: &mut TextEdit, certify: bool) {
+        if self.secure || dst.secure {
+            *dst = self.view_snapshot();
+            return;
         }
-        edit.marks = marks;
-        edit.blocks = blocks;
-        edit.clamp_list_levels();
-        edit.sync_invariants();
-        edit.snap_off_rules(false);
-        edit
-    }
-
-    /// Internal constructor for `html::parse_html` that keeps parsed [`Mark::Color`] marks until
-    /// [`from_html`](Self::from_html), [`from_html_with_color`](Self::from_html_with_color), or
-    /// [`paste_html`](Self::paste_html) applies the target field's allowed-mark mask.
-    pub(crate) fn from_parsed_html(
-        text: String,
-        marks: Vec<MarkRange>,
-        blocks: Vec<Block>,
-        soft_breaks: Vec<u32>,
-    ) -> TextEdit {
-        let mut edit = Self::new(text).rich();
-        edit.allowed_marks = Some(Self::DEFAULT_ALLOWED_MARKS | (1 << Mark::Color(String::new()).kind_order()));
-        edit.marks = marks;
-        edit.blocks = blocks;
-        edit.soft_breaks = soft_breaks;
-        edit.clamp_list_levels();
-        edit.sync_invariants();
-        edit.snap_off_rules(false);
-        edit
-    }
-
-    fn clamp_list_levels(&mut self) {
-        for b in &mut self.blocks {
-            *b = b.normalize();
+        let should_certify = certify && self.is_direct_display() && !self.text.is_empty();
+        let Self {
+            text,
+            anchor,
+            focus,
+            secondary,
+            composition,
+            focused,
+            marks,
+            blocks,
+            soft_breaks,
+            typing,
+            history: _,
+            identity,
+            group: _,
+            secure: _,
+            revealed,
+            line_mode,
+            input_budget,
+            line_home_end,
+            return_inserts_newline,
+            rich,
+            allowed_marks,
+            allowed_blocks,
+            edited_tag,
+            content_rev,
+            column,
+            affinity,
+            dir,
+            concealed,
+            replacements,
+            plain_map,
+            byte_order,
+            substitutions,
+            text_replacements,
+            quote_style,
+            drag_anchor: _,
+        } = self;
+        let old_cap = dst.text.capacity();
+        let should_shrink = old_cap > 65_536 && old_cap > text.len().saturating_mul(4);
+        let should_grow = old_cap < text.len();
+        let certified_hash = if should_shrink || should_grow {
+            let grow_wiped = secure::can_grow_wiped_snapshot(should_grow, dst.text.is_empty() || dst.content_rev.is_pooled(), old_cap, text.len());
+            wipe(&mut dst.text);
+            let next_cap = if text.is_empty() {
+                0
+            } else if text.len() >= LARGE_SNAPSHOT_SLACK_MIN_LEN {
+                non_secure_snapshot_capacity(text.len())
+            } else if should_shrink {
+                text.len().saturating_mul(2).max(4096)
+            } else {
+                text.len().saturating_mul(2).max(64)
+            };
+            if grow_wiped {
+                dst.text.reserve_exact(next_cap);
+                if should_certify { Some(copy_and_hash_str(text, &mut dst.text)) } else { dst.text.push_str(text); None }
+            } else {
+                let mut next = String::with_capacity(next_cap);
+                let hash = if should_certify { Some(copy_and_hash_str(text, &mut next)) } else { next.push_str(text); None };
+                dst.text = next;
+                hash
+            }
+        } else if should_certify && let Some(hash) = secure::eq_and_hash_bytes(text.as_bytes(), dst.text.as_bytes()) {
+            Some(hash)
+        } else if !should_certify && dst.text.as_bytes() == text.as_bytes() {
+            None
+        } else {
+            dst.text.clear();
+            if should_certify {
+                Some(copy_and_hash_str(text, &mut dst.text))
+            } else {
+                dst.text.push_str(text);
+                None
+            }
+        };
+        dst.anchor = *anchor;
+        dst.focus = *focus;
+        dst.secondary.clone_from(secondary);
+        dst.composition.clone_from(composition);
+        dst.focused = *focused;
+        dst.marks = marks.clone();
+        dst.blocks.clone_from(blocks);
+        dst.soft_breaks = soft_breaks.clone();
+        dst.typing.clone_from(typing);
+        dst.history = history::empty_history();
+        dst.identity.clone_from_identity(identity);
+        dst.group = Group::Closed;
+        dst.secure = false;
+        dst.revealed = *revealed;
+        dst.line_mode = *line_mode;
+        dst.input_budget = *input_budget;
+        dst.line_home_end = *line_home_end;
+        dst.return_inserts_newline = *return_inserts_newline;
+        dst.rich = *rich;
+        dst.allowed_marks = *allowed_marks;
+        dst.allowed_blocks = *allowed_blocks;
+        dst.edited_tag = *edited_tag;
+        dst.content_rev = content_rev.detached();
+        if let Some(hash) = certified_hash {
+            dst.content_rev.set_certified_hash(
+                dst.text.as_ptr().addr(),
+                dst.text.capacity(),
+                dst.text.len(),
+                hash,
+            );
         }
+        dst.column = *column;
+        dst.affinity = *affinity;
+        dst.dir = *dir;
+        dst.concealed.clone_from(concealed);
+        dst.replacements.clone_from(replacements);
+        dst.plain_map.clone_from(plain_map);
+        dst.byte_order = *byte_order;
+        dst.substitutions = *substitutions;
+        dst.text_replacements = text_replacements.clone();
+        dst.quote_style = quote_style.clone();
+        dst.drag_anchor.clear();
     }
 
-    /// Rich editing: `⌘B` / `⌘I` / `⌘U` toggle marks, `Shift+Return` inserts a soft break and
-    /// [`paste_html`](Self::paste_html) keeps formatting. Off by default, so a plain field leaves
-    /// those keys to the app and pastes plain text. [`from_html`](Self::from_html) and
-    /// [`from_parts`](Self::from_parts) turn it on. The mark and block methods work either way.
-    pub fn rich(mut self) -> Self {
-        self.rich = true;
-        self
-    }
-
-    pub fn is_rich(&self) -> bool {
-        self.rich
+    /// Clears every non-text field of a non-secure detached snapshot (including any cached or
+    /// certified hash) while keeping `self.text` bytes, heap capacity, and `self.identity`.
+    /// Returns `false` unchanged if `self.secure` is set so the caller drops and zeroizes it.
+    #[doc(hidden)]
+    pub fn reset_for_non_secure_pool(&mut self) -> bool {
+        if self.secure {
+            return false;
+        }
+        self.cancel_composition();
+        let Self {
+            text: _,
+            anchor,
+            focus,
+            secondary,
+            composition,
+            focused,
+            marks,
+            blocks,
+            soft_breaks,
+            typing,
+            history,
+            identity: _,
+            group,
+            secure: _,
+            revealed,
+            line_mode,
+            input_budget,
+            line_home_end,
+            return_inserts_newline,
+            rich,
+            allowed_marks,
+            allowed_blocks,
+            edited_tag,
+            content_rev,
+            column,
+            affinity,
+            dir,
+            concealed,
+            replacements,
+            plain_map,
+            byte_order,
+            substitutions,
+            text_replacements,
+            quote_style,
+            drag_anchor,
+        } = self;
+        // Keep `text` intact so matching refreshes skip clear/copy; drop and resize still wipe.
+        *anchor = 0;
+        *focus = 0;
+        *secondary = Vec::new();
+        *composition = Default::default();
+        *focused = false;
+        marks.clear();
+        blocks.clear();
+        soft_breaks.clear();
+        *typing = Typing::Inherited;
+        *history = history::empty_history();
+        *group = Group::Closed;
+        *revealed = false;
+        *line_mode = LineMode::Default;
+        *input_budget = None;
+        *line_home_end = false;
+        *return_inserts_newline = false;
+        *rich = false;
+        *allowed_marks = None;
+        *allowed_blocks = None;
+        *edited_tag = EditedTag(false);
+        content_rev.reset_for_pool();
+        *column = Column::Free;
+        *affinity = Affinity::Downstream;
+        *dir = FieldDir::default();
+        *concealed = Vec::new();
+        *replacements = Vec::new();
+        *plain_map = PlainMapCache::default();
+        *byte_order = false;
+        *substitutions = TextSubstitutions::default();
+        *text_replacements = None;
+        *quote_style = None;
+        drag_anchor.clear();
+        true
     }
 
     /// Whether plain `Home` and `End` (and `Shift+Home` / `Shift+End`) move to the current visual
@@ -451,262 +724,6 @@ impl TextEdit {
         self
     }
 
-    /// Parse an HTML fragment (`<b>`, `<strong>`, `<i>`, `<em>`, `<u>`, `<s>`, `<del>`, `<strike>`,
-    /// `<a href>`, `<code>`, `<pre>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<h1>`–`<h6>`,
-    /// `<hr>`, `<p>`, `<div>`, `<br>`, and inline `style` for `font-weight`, `font-style`,
-    /// `text-decoration`) into a
-    /// [`TextEdit`].
-    /// Unknown tags keep their text and strip the wrapper; `<script>` and `<style>` are dropped.
-    /// Text colours (`style="color:..."`, `<font color>`) are stripped by default; use
-    /// [`from_html_with_color`](Self::from_html_with_color) to load saved coloured HTML.
-    pub fn from_html(html_str: &str) -> TextEdit {
-        let mut edit = html::parse_html(html_str).rich();
-        edit.allowed_marks = None;
-        edit.sync_invariants();
-        edit
-    }
-
-    /// Like [`from_html`](Self::from_html), but opts the returned field into [`Mark::Color`]
-    /// (as if built with [`allow_color(true)`](Self::allow_color)) and keeps CSS `style="color:..."`
-    /// and `<font color>` text colours.
-    ///
-    /// ```
-    /// use rune_edit::TextEdit;
-    /// let edit = TextEdit::from_html_with_color(r#"<p><span style="color:#d93025">red</span></p>"#);
-    /// assert_eq!(edit.active_color(), Some("#d93025"));
-    /// ```
-    pub fn from_html_with_color(html_str: &str) -> TextEdit {
-        html::parse_html(html_str).rich().allow_color(true)
-    }
-
-    /// Serialize the entire document's text, inline marks, and paragraph blocks to safe HTML.
-    pub fn to_html(&self) -> String {
-        let e = self.synced();
-        html::serialize_html(&e, 0..e.text.len())
-    }
-
-    /// `self` with marks, blocks and caret fitted to `text`, which an app may have assigned
-    /// directly.
-    fn synced(&self) -> TextEdit {
-        let mut e = self.clone();
-        e.sync_invariants();
-        e
-    }
-
-    /// Serialize the current selection (`self.range()`) to HTML, or `""` when the selection is empty.
-    pub fn selected_html(&self) -> String {
-        let (a, b) = self.range();
-        if a == b || self.secure {
-            return String::new();
-        }
-        html::serialize_html(&self.synced(), a..b)
-    }
-
-    /// Inline [`MarkRange`]s on `self.text`, sorted by start byte.
-    pub fn marks(&self) -> &[MarkRange] {
-        &self.marks
-    }
-
-    /// Paragraph [`Block`] attributes, one per `\n`-delimited line of `self.text`.
-    pub fn blocks(&self) -> &[Block] {
-        if self.blocks.is_empty() {
-            &[Block::Paragraph]
-        } else {
-            &self.blocks
-        }
-    }
-
-    /// Replace the inline [`MarkRange`]s on `self.text` and canonicalize them.
-    pub fn set_marks(&mut self, marks: Vec<MarkRange>) {
-        self.marks = marks;
-        self.sync_invariants();
-    }
-
-    /// Replace the per-line [`Block`] list on `self.text`.
-    pub fn set_blocks(&mut self, blocks: Vec<Block>) {
-        self.blocks = blocks;
-        self.clamp_list_levels();
-        self.sync_invariants();
-    }
-
-    /// Line indices (`> 0`) created by `Shift+Return` (`<br>`) rather than a hard paragraph break.
-    pub fn soft_breaks(&self) -> &[u32] {
-        &self.soft_breaks
-    }
-
-    /// `self` with soft breaks before lines `lines` (indices into `\n`-delimited lines, as
-    /// [`soft_breaks`](Self::soft_breaks) returns them): each of those lines continues the
-    /// paragraph, list item or quote above it, as `Shift+Return` makes, so a draft rebuilt with
-    /// [`from_parts`](Self::from_parts) keeps them. Line 0 and lines past the end are dropped.
-    ///
-    /// ```
-    /// # use rune_edit::{Block, TextEdit};
-    /// // "one" then "two" on a new line of the same bullet.
-    /// # let _ =
-    /// TextEdit::from_parts("one\ntwo", vec![], vec![Block::Bullet(0); 2]).with_soft_breaks(vec![1])
-    /// # ;
-    /// ```
-    pub fn with_soft_breaks(mut self, lines: Vec<u32>) -> Self {
-        self.set_soft_breaks(lines);
-        self
-    }
-
-    /// Replace the soft breaks (see [`with_soft_breaks`](Self::with_soft_breaks)). Like
-    /// `set_marks` and `set_blocks`, this isn't an undo step.
-    pub fn set_soft_breaks(&mut self, lines: Vec<u32>) {
-        self.soft_breaks = lines;
-        self.sync_invariants();
-    }
-
-    /// Iterate the `\n`-delimited paragraphs of `self.text` with their byte range and [`Block`].
-    pub fn paragraphs(&self) -> Vec<ParagraphInfo> {
-        let mut out = Vec::new();
-        let mut line_start = 0;
-        let mut idx = 0;
-        for (i, b) in self.text.bytes().enumerate() {
-            if b == b'\n' {
-                let block = self.blocks.get(idx).copied().unwrap_or(Block::Paragraph);
-                let soft_break = self.soft_breaks.binary_search(&(idx as u32)).is_ok();
-                out.push(ParagraphInfo { index: idx, range: line_start..i, block, soft_break });
-                line_start = i + 1;
-                idx += 1;
-            }
-        }
-        let block = self.blocks.get(idx).copied().unwrap_or(Block::Paragraph);
-        let soft_break = self.soft_breaks.binary_search(&(idx as u32)).is_ok();
-        out.push(ParagraphInfo { index: idx, range: line_start..self.text.len(), block, soft_break });
-        out
-    }
-
-    /// The input method's composition, drawn at the caret and not yet part of `text`, with the
-    /// byte range of its cursor or selection in it.
-    pub fn preedit(&self) -> Option<(&str, Option<(usize, usize)>)> {
-        self.composition.preedit()
-    }
-
-    /// An input method is composing in this field.
-    pub fn is_composing(&self) -> bool {
-        self.composition != ime::Composition::Idle
-    }
-
-    /// The clause the input method is converting, a byte range of the preedit, when it marks
-    /// one.
-    pub fn preedit_target(&self) -> Option<(usize, usize)> {
-        self.composition.target()
-    }
-
-    /// The composition's clauses, each a byte range of the preedit, the one being converted
-    /// marked (one clause over the whole preedit when the input method gives none). Empty when
-    /// not composing.
-    pub fn preedit_clauses(&self) -> Vec<Clause> {
-        self.composition.clauses()
-    }
-
-    /// The text around the selection for the platform's input method to read (reconversion,
-    /// document feed); none for a secret or mid-composition.
-    #[doc(hidden)]
-    pub fn ime_text(&self) -> Option<ImeText> {
-        if self.secure || self.is_composing() { return None; }
-        let (a, b) = self.range();
-        let t = &self.text;
-        let mut start = t[..a].rfind('\n').map_or(0, |i| i + 1).max(a.saturating_sub(1024));
-        while !t.is_char_boundary(start) { start += 1; }
-        let mut end = t[b..].find('\n').map_or(t.len(), |i| b + i).min(b + 1024);
-        while !t.is_char_boundary(end) { end -= 1; }
-        Some(ImeText { text: t[start..end].to_owned(), start, selection: a - start..b - start })
-    }
-
-    /// Ends the input method's composition without writing it, as an edit replacing the text
-    /// under it does.
-    pub fn cancel_composition(&mut self) {
-        let _ = ime::step(&mut self.composition, ime::Event::Cancel);
-    }
-
-    /// Writes what the composition shows into the text and ends it, as a field that loses
-    /// focus or the window mid-composition keeps it (a browser's field and an `NSTextView`
-    /// do). True when there was one. The runtime tells the platform's input method to drop its
-    /// own copy.
-    pub fn finish_composition(&mut self) -> bool {
-        if self.secure { self.cancel_composition(); return false; }
-        let mut finished = false;
-        for effect in ime::step(&mut self.composition, ime::Event::Finish) {
-            if let ime::Effect::Commit(mut s) = effect {
-                self.commit_composed(&s);
-                s.zeroize();
-                finished = true;
-            }
-        }
-        finished
-    }
-
-    #[doc(hidden)]
-    pub fn clear_typing_style(&mut self) {
-        self.typing = Typing::Inherited;
-    }
-
-    /// Replace the whole draft and discard its history, preserving focus and password mode.
-    pub fn replace_text(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        wipe(&mut self.text);
-        let line_count = if self.secure { 0 } else { 1 + count_newlines(text.as_bytes()) };
-        self.text = text;
-        self.anchor = self.text.len();
-        self.focus = self.anchor;
-        self.secondary.clear();
-        self.marks.clear();
-        self.blocks = vec![Block::Paragraph; line_count];
-        self.soft_breaks.clear();
-        self.concealed.clear();
-        self.replacements.clear();
-        self.typing = Typing::Inherited;
-        self.cancel_composition();
-        self.edited_tag = EditedTag(false);
-        self.history = Arc::default();
-        if self.group.is_open() {
-            self.group = self.group_from_here();
-        }
-    }
-
-    /// Whether `self.text` is non-empty and still holds the value the app last set, with no user
-    /// edit since [`TextEdit::new`] or [`Self::replace_text`]. An empty field is never pristine.
-    /// Use `replace_text` for app replacements, even with the same value. Direct mutation of
-    /// the public `text` string cannot reset this state and does not zeroize its old allocation.
-    ///
-    /// While a hidden multi-line [`secure`](Self::secure) field is pristine, the first insertion
-    /// replaces the entire value with the new text and the first deletion empties it, regardless
-    /// of caret or selection.
-    pub fn is_pristine(&self) -> bool {
-        !self.text.is_empty() && !self.edited_tag.0
-    }
-
-    /// Mark the current `self.text` as user-edited (`!self.is_pristine()`).
-    pub fn mark_edited(&mut self) {
-        self.edited_tag.0 = true;
-    }
-
-    #[doc(hidden)]
-    pub fn has_history(&self) -> bool { !self.history.undo.is_empty() || !self.history.redo.is_empty() }
-
-    #[doc(hidden)]
-    pub fn same_model(&self, other: &TextEdit) -> bool {
-        Arc::ptr_eq(&self.history, &other.history)
-    }
-
-    #[doc(hidden)]
-    pub fn weak_history(&self) -> std::sync::Weak<History> {
-        Arc::downgrade(&self.history)
-    }
-
-    #[doc(hidden)]
-    pub fn matches_history(&self, weak: &std::sync::Weak<History>) -> bool {
-        weak.ptr_eq(&Arc::downgrade(&self.history))
-    }
-
-    /// Clears the draft and its history after submission, preserving keyboard focus.
-    pub fn clear(&mut self) {
-        self.replace_text("");
-    }
-
     /// The selection as ordered byte offsets, clamped to character boundaries of `text` (an app
     /// may have replaced `text` without moving the caret).
     pub fn range(&self) -> (usize, usize) {
@@ -736,7 +753,7 @@ impl TextEdit {
         self.snap_off_rules(forward);
         self.typing = Typing::Inherited;
         self.column = Column::Free;
-        self.affinity = parley::Affinity::Downstream;
+        self.affinity = Affinity::Downstream;
     }
 
     pub fn selected(&self) -> &str {
@@ -745,11 +762,7 @@ impl TextEdit {
     }
 
     pub fn insert(&mut self, s: &str) {
-        if !self.secondary.is_empty() && !self.secure {
-            self.multi_insert(s, EditKind::Other);
-            return;
-        }
-        self.replace(self.range(), s, EditKind::Other);
+        self.insert_with(s, EditKind::Other, EditOrigin::Programmatic);
     }
 
     /// Line index (`0..line_count`) containing `byte`.
@@ -787,6 +800,8 @@ impl TextEdit {
 mod color_tests;
 #[cfg(test)]
 mod heading_rule_tests;
+#[cfg(test)]
+mod html_image_tests;
 #[cfg(test)]
 mod max_len_tests;
 #[cfg(test)]

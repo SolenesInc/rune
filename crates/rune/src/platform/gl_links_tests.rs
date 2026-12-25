@@ -451,31 +451,29 @@ fn sync_submit_failure_falls_back_or_fails_with_zero_scheduled_polls() {
 }
 
 #[test]
-fn vendored_gles_backend_drops_eager_compile_status_and_supports_deferred_links() {
-    // Structural check on the vendored GLES backend: compile_shader must not synchronously query
-    // COMPILE_STATUS or shader info logs (those run only inside finalize_program when LINK_STATUS
-    // fails), eliminating 4 synchronous status/log queries per 2-stage program on every driver
-    // (and all synchronous queries during submission when deferred linking is enabled).
-    let device_rs = include_str!("../../../../vendor/wgpu-hal/src/gles/device.rs");
-    let compile_fn_start = device_rs
-        .find("unsafe fn compile_shader(")
-        .expect("compile_shader present in vendored gles/device.rs");
-    let create_shader_start = device_rs[compile_fn_start..]
-        .find("fn create_shader(")
-        .expect("create_shader follows compile_shader");
-    let compile_body = &device_rs[compile_fn_start..compile_fn_start + create_shader_start];
+fn web_deferred_build_bypasses_pipeline_cache_and_marks_windfoil_unavailable() {
+    let pipelines_rs = include_str!("web/pipelines.rs");
+    let build_start = pipelines_rs
+        .find("fn build_deferred(")
+        .expect("build_deferred present in platform/web/pipelines.rs");
+    let warm_start = pipelines_rs[build_start..]
+        .find("pub(super) async fn warm_webgl2(")
+        .expect("warm_webgl2 follows build_deferred");
+    let build_body = &pipelines_rs[build_start..build_start + warm_start];
     assert!(
-        !compile_body.contains("get_shader_compile_status"),
-        "compile_shader must not eagerly query GL_COMPILE_STATUS"
+        build_body.contains("without_pipeline_cache("),
+        "build_deferred must bypass DevicePipelineCache while deferred program linking is active",
     );
+
+    let classic_start = pipelines_rs
+        .find("GlLinkEffect::BuildClassic =>")
+        .expect("GlLinkEffect::BuildClassic arm present in platform/web/pipelines.rs");
+    let deliver_start = pipelines_rs[classic_start..]
+        .find("GlLinkEffect::Deliver =>")
+        .expect("GlLinkEffect::Deliver follows BuildClassic");
+    let classic_arm = &pipelines_rs[classic_start..classic_start + deliver_start];
     assert!(
-        !compile_body.contains("get_shader_info_log"),
-        "compile_shader must not eagerly query shader info logs"
-    );
-    assert!(
-        device_rs.contains("pub fn poll_deferred_links(")
-            && device_rs.contains("get_program_completion_status")
-            && device_rs.contains("is_context_lost()"),
-        "vendored gles/device.rs must expose non-blocking poll_deferred_links with context-loss guard"
+        classic_arm.contains("mark_windfoil_unavailable()"),
+        "GlLinkEffect::BuildClassic must mark Windfoil Uber::Unavailable after deferred rejection",
     );
 }

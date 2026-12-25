@@ -2,12 +2,12 @@
 //! (`t1193`): two primitives in the same box keep the same centre and drawn size whether still,
 //! scaled, anchored, gliding on a spring, or swapping between `canvas` and `icon`.
 use crate::el::{Align, Side};
-use crate::render::{Gpu, KIND_GLYPH, KIND_RECT, Offscreen, Renderer};
+use crate::render::{Gpu, Offscreen, Renderer};
 use crate::shape::Shape;
 use crate::{Color, Cx, El, Env, Icon, Runtime, TextStyle, canvas, col, el, icon, text};
 use rune_motion::Spring;
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const FORMAT: rune_gpu::TextureFormat = rune_gpu::TextureFormat::Rgba8Unorm;
 const RED: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 const GREEN: Color = Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
 const BLUE: Color = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
@@ -168,7 +168,7 @@ fn concentric_icon_and_shape_share_centre_and_size_at_scaled_rest() {
                 let fills: Vec<[f32; 4]> = rt
                     .instances
                     .iter()
-                    .filter(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0)
+                    .filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0)
                     .map(|i| i.rect)
                     .collect();
                 assert!(!fills.is_empty());
@@ -405,7 +405,27 @@ fn large_heading_glides_horizontally_within_a_phase() {
     let ink_x = |rt: &Runtime<HeadingCard>| {
         let size = crate::text::ATLAS_SIZE as usize;
         let (mut sum, mut sx) = (0.0f64, 0.0f64);
-        for i in rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH) {
+        for i in rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)) {
+            if i.radii[3] > 0.0 {
+                let z = i.radii[3];
+                let (rec, hint, radius) = (i.border[0] as u32, i.border[1] as u32, i.border[2]);
+                let hw = 0.5 / z;
+                let (x0, y0) = (i.rect[0].floor() as i32, i.rect[1].floor() as i32);
+                let (x1, y1) = ((i.rect[0] + i.rect[2]).ceil() as i32, (i.rect[1] + i.rect[3]).ceil() as i32);
+                for y in y0..y1 {
+                    let py = y as f32 + 0.5;
+                    for x in x0..x1 {
+                        let px = x as f32 + 0.5;
+                        let local = [(px - i.radii[0]) / z, (i.radii[1] - py) / z];
+                        let c = crate::text::outline::coverage(&rt.text.atlas.outlines, rec, hint, local, i.radii[2], radius, hw) as f64;
+                        if c > 0.0 {
+                            sum += c;
+                            sx += c * px as f64;
+                        }
+                    }
+                }
+                continue;
+            }
             let data = rt.text.atlas.page_data(i.params[2] as usize).unwrap();
             let (u, v) = (i.uv[0] as usize, i.uv[1] as usize);
             for y in 0..i.rect[3] as usize {
@@ -421,7 +441,7 @@ fn large_heading_glides_horizontally_within_a_phase() {
 
     let mut rt = Runtime::new(HeadingCard { x: 0.0 }, view, (280.0, 100.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    let glyphs = rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH).count();
+    let glyphs = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)).count();
     let masks0 = rt.text.atlas.glyph_entries();
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for k in 1..=180 {
@@ -429,7 +449,7 @@ fn large_heading_glides_horizontally_within_a_phase() {
         let d = 2.5 * (0.5 - 0.5 * (std::f32::consts::TAU * t / 3.0).cos());
         rt.update(|s, _| s.x = d);
         rt.frame(1.0 / 60.0);
-        let card_x = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).unwrap().rect[0];
+        let card_x = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect[0];
         let off = ink_x(&rt) - card_x;
         (lo, hi) = (lo.min(off), hi.max(off));
     }

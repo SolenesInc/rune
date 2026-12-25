@@ -22,8 +22,10 @@ use crate::runtime::selectable::phase::Phase;
 use crate::runtime::selectable::Unit;
 use crate::{Key, KeyEvent, Mods, PhysicalInput, TextStyle, text};
 
-/// Sequences of up to this many letters.
-const LENGTH: usize = 5;
+/// Default walk depth: keeps `-O0` unit runs fast while covering multi-step sequences.
+const LENGTH: usize = 4;
+/// Exhaustive walk depth: run with `cargo test -p rune --lib -- --ignored`.
+const DEEP: usize = 5;
 /// The double-click interval both sides run with.
 const INTERVAL: f64 = 0.3;
 /// `CLICK_SLOP`, as the reference transcribes it.
@@ -32,8 +34,8 @@ const SLOP: f32 = 4.0;
 const ROW: f32 = 24.0;
 const LEFT: f32 = 2.0;
 const RIGHT: f32 = 296.0;
-/// `secondary_selects_word`, transcribed.
-fn menu_selects_word() -> bool { crate::KeyPlatform::current() == crate::KeyPlatform::Mac }
+/// `SECONDARY_SELECTS_WORD`, transcribed.
+const MENU_SELECTS_WORD: bool = cfg!(target_os = "macos");
 
 /// The window's selectable texts, top to bottom: A, M and B in a selection group, C on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,7 +425,7 @@ impl Dev {
     /// `selection_menu` on A's start.
     fn menu(&mut self, doc: &Doc) {
         let at = 0;
-        if menu_selects_word() && self.ranges(doc).iter().find(|r| r.0 == T::A).is_none_or(|r| at < r.1 || at >= r.2) {
+        if MENU_SELECTS_WORD && self.ranges(doc).iter().find(|r| r.0 == T::A).is_none_or(|r| at < r.1 || at >= r.2) {
             let content = doc.content(T::A);
             let (a, b) = unit_at(&content, at, U::Word);
             *self = Dev { path: Some(doc.path(T::A)), content, anchor: a, focus: b, far: None, between: Vec::new(), unit: U::Word,
@@ -514,6 +516,7 @@ impl Walk {
     fn new() -> Self {
         let mut rt = Runtime::new(Doc::default(), view, (320.0, 240.0), Env::new(true, 1.0));
         rt.double_click_interval = INTERVAL;
+        rt.set_text_drag_and_drop(false);
         rt.frame(0.0);
         Self { rt, dev: Dev::new(), doc: Doc::default(), now: 0.0, at: Spot::Blank }
     }
@@ -583,6 +586,7 @@ impl Walk {
             Letter::Lost => {
                 self.rt.cancel_pointer();
                 self.dev.dragging = false;
+                self.dev.presses = None;
             }
             Letter::Shift => {
                 let shift = !self.dev.shift;
@@ -665,18 +669,30 @@ impl Walker for Walk {
     fn step(&mut self, letter: Letter) -> Result<(), String> { self.play(letter) }
 }
 
-fn walk_all(alphabet: &[Letter]) {
-    walk_support::walk_all(Walk::new, &[()], alphabet, LENGTH, Prefixes::Covered);
+fn walk_all(alphabet: &[Letter], depth: usize) {
+    walk_support::walk_all(Walk::new, &[()], alphabet, depth, Prefixes::Covered);
 }
 
 #[test]
 fn every_short_sequence_of_presses_drags_and_releases_leaves_what_dev_left() {
-    walk_all(&POINTER);
+    walk_all(&POINTER, LENGTH);
 }
 
 #[test]
 fn every_short_sequence_of_edits_under_a_selection_leaves_what_dev_left() {
-    walk_all(&HELD);
+    walk_all(&HELD, LENGTH);
+}
+
+#[ignore = "exhaustive walk; run with --ignored"]
+#[test]
+fn every_deeper_sequence_of_presses_drags_and_releases_leaves_what_dev_left() {
+    walk_all(&POINTER, DEEP);
+}
+
+#[ignore = "exhaustive walk; run with --ignored"]
+#[test]
+fn every_deeper_sequence_of_edits_under_a_selection_leaves_what_dev_left() {
+    walk_all(&HELD, DEEP);
 }
 
 /// The facts the reference takes as constants: where a press on each spot lands, and what a
@@ -708,8 +724,8 @@ fn the_reference_knows_where_each_spot_lands() {
     walk.rt.frame(0.0);
     for t in [T::A, T::M, T::B, T::C] {
         let doc = Doc { remounted: true, ..Doc::default() };
-        assert!(walk.rt.tree.nodes.iter().any(|n| n.path == doc.path(t)), "{t:?} at {}", doc.path(t));
+        assert!(walk.rt.tree.find_slot(|n| n.path == doc.path(t)).is_some(), "{t:?} at {}", doc.path(t));
     }
-    assert!(walk.rt.tree.nodes.iter().any(|n| n.path == "root/#1" && n.selection_group));
+    assert!(walk.rt.tree.find_slot(|n| n.path == "root/#1" && n.selection_group()).is_some());
 }
 

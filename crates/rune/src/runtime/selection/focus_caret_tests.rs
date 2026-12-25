@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::runtime::web_ext::*;
 use crate::{
     Cx, Direction, El, Env, GrowthSpec, Ime, Key, KeyEvent, Mods, Runtime, ScrollSpec, TextEdit,
     TextStyle, col, el, text_input,
@@ -54,12 +56,12 @@ fn focus_view(s: &FocusState, cx: &mut Cx<FocusState>) -> El {
 }
 
 fn scroll_y<S: 'static>(rt: &Runtime<S>, key: &str) -> f64 {
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).expect(key).id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some(key)).expect(key).id;
     rt.scroll.scrolls[&id].offset
 }
 
 fn scroll_x<S: 'static>(rt: &Runtime<S>, key: &str) -> f64 {
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).expect(key).id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some(key)).expect(key).id;
     rt.scroll.scrolls[&id].x.offset
 }
 
@@ -88,7 +90,7 @@ fn assert_caret_in_y(rt: &Runtime<FocusState>, margin: f32, step: &str) {
     if margin > 0.0 {
         let y = scroll_y(rt, "viewport");
         let max = {
-            let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("viewport")).unwrap().id;
+            let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("viewport")).unwrap().id;
             rt.scroll.scrolls[&id].max
         };
         if y > 0.5 && y < max - 0.5 {
@@ -147,7 +149,7 @@ fn default_off_focus_gain_leaves_scroll_unchanged() {
 
     rt.update(|_, tx| tx.blur());
     rt.frame(1.0 / 120.0);
-    assert!(rt.accessibility_action("field", accesskit::Action::Focus, None));
+    assert!(rt.accessibility_action("field", rune_a11y::Action::Focus, None));
     rt.frame(1.0 / 120.0);
     assert!(rt.state.edit.focused);
     assert_eq!(scroll_y(&rt, "viewport"), 0.0, "default-off AccessKit Focus does not scroll");
@@ -181,7 +183,7 @@ fn tab_tx_focus_model_focus_and_a11y_reveal_offscreen_caret() {
         .iter()
         .find(|(_, n)| n.author_id() == Some("field"))
         .expect("a11y field");
-    assert_eq!(field_node.role(), accesskit::Role::MultilineTextInput);
+    assert_eq!(field_node.role(), rune_a11y::Role::MultilineTextInput);
     assert_eq!(tree.focus, *field_id);
 
     // 2. Tx::focus reveals offscreen caret in the middle (respecting scroll_margin).
@@ -221,7 +223,7 @@ fn tab_tx_focus_model_focus_and_a11y_reveal_offscreen_caret() {
     });
     rt.frame(1.0 / 120.0);
     assert_eq!(scroll_y(&rt, "viewport"), 0.0);
-    assert!(rt.accessibility_action("field", accesskit::Action::Focus, None));
+    assert!(rt.accessibility_action("field", rune_a11y::Action::Focus, None));
     rt.frame(1.0 / 120.0);
     assert!(rt.state.edit.focused);
     assert_caret_in_y(&rt, 16.0, "AccessKit Focus");

@@ -4,7 +4,6 @@
 use super::*;
 use crate::color::Color;
 use crate::el::{col, el, text};
-use crate::render::KIND_GLYPH;
 use crate::render::cpu_boot::{self, Scene, Target};
 use crate::window::damage::{Damage, GlyphAtlas, Plan};
 use crate::{Env, TextShadow, TextStyle};
@@ -15,13 +14,13 @@ const BLUE: Color = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
 fn render_cpu<S: 'static>(rt: &Runtime<S>, w: u32, h: u32) -> Vec<u8> {
     let mut px = vec![0u8; (w * h * 4) as usize];
     let clear = [0.0, 0.0, 0.0, 1.0];
-    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), clear).srgb_blend(true);
+    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), clear).srgb_blend(true).spatial_nodes(rt.spatial_nodes());
     cpu_boot::paint(&scene, &mut Target::new(&mut px, w, h), 1).expect("cpu_boot paints");
     px
 }
 
 fn glyph_instances<S: 'static>(rt: &Runtime<S>) -> Vec<&crate::render::Instance> {
-    rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH).collect()
+    rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)).collect()
 }
 
 #[test]
@@ -127,7 +126,7 @@ fn cpu_boot_renders_crisp_stroke_hard_shadow_and_blurred_shadow_pixels() {
     let px = render_cpu(&rt, 160, 140);
     let (mut red_only, mut white_px) = (0usize, 0usize);
     // BGRA8 layout in cpu_boot: [B, G, R, A].
-    for chunk in px.chunks_exact(4) {
+    for chunk in px.as_chunks::<4>().0 {
         let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
         if r > 180 && g < 40 && b < 40 {
             red_only += 1;
@@ -157,7 +156,7 @@ fn cpu_boot_renders_crisp_stroke_hard_shadow_and_blurred_shadow_pixels() {
     let soft_px = make_shadow(10.0);
     let count_blue = |buf: &[u8]| -> (usize, usize) {
         let (mut total, mut mid) = (0usize, 0usize);
-        for chunk in buf.chunks_exact(4) {
+        for chunk in buf.as_chunks::<4>().0 {
             let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
             if b > 10 && r < 40 && g < 40 {
                 total += 1;
@@ -203,7 +202,8 @@ fn damage_plan_expands_to_cover_stroke_and_blurred_shadow_and_paint_keep_reuses(
     let plain_max_y = plain_glyphs.iter().map(|g| g.rect[1] + g.rect[3]).fold(0.0f32, f32::max);
 
     let mut damage = Damage::default();
-    let _ = damage.plan(&rt.instances, size, clear, 1, GlyphAtlas::of(&rt.text.atlas), true);
+    let _ = damage.plan(None, &rt.instances, size, clear, 1, GlyphAtlas::of(&rt.text.atlas), rt.fade_stops(), true);
+    let prev = rt.instances.clone();
 
     // Enable offset + blurred shadow and stroke; damage rect must expand to cover the full shadow.
     rt.state.stroke = true;
@@ -211,7 +211,7 @@ fn damage_plan_expands_to_cover_stroke_and_blurred_shadow_and_paint_keep_reuses(
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
-    let plan = damage.plan(&rt.instances, size, clear, 1, GlyphAtlas::of(&rt.text.atlas), true);
+    let plan = damage.plan(Some(&prev), &rt.instances, size, clear, 1, GlyphAtlas::of(&rt.text.atlas), rt.fade_stops(), true);
     let Plan::Part { draw, .. } = plan else {
         panic!("expected partial damage plan on toggling text effects, got {plan:?}");
     };
@@ -248,7 +248,7 @@ fn shadow_bleed_prevents_premature_viewport_culling_and_exports_css() {
     let mut rt = Runtime::new((), view, (120.0, 80.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let px = render_cpu(&rt, 120, 80);
-    let blue_px = px.chunks_exact(4).filter(|c| c[0] > 20 && c[2] < 40).count();
+    let blue_px = px.as_chunks::<4>().0.iter().filter(|c| c[0] > 20 && c[2] < 40).count();
     assert!(blue_px > 30, "downward shadow of offscreen-top text must still paint inside viewport (blue_px={blue_px})");
 
     let mut export_rt = Runtime::new((), view, (120.0, 80.0), Env::default());

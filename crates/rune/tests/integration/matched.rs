@@ -1,4 +1,4 @@
-use rune::{Color, Cx, El, Env, Live, Runtime, ScrollSpec, Spring, Transition, col, el, row};
+use rune::{Color, Cx, El, Env, Live, Runtime, ScrollSpec, Spring, Transition, col, el, row, text};
 
 /// A tile that lives in the left box (40 pt) or, zoomed, in the right box (160 pt).
 fn view(zoomed: &bool, _: &mut Cx<bool>) -> El {
@@ -106,6 +106,72 @@ fn children_scale_with_the_flight() {
     assert!(t[2] > 50.0 && t[2] < 150.0, "mid-flight: {t:?}");
     assert!((d[0] - t[0]).abs() < 1.0 && (d[1] - t[1]).abs() < 1.0, "rides the tile's origin: {t:?} {d:?}");
     assert!((d[2] - t[2] / 4.0).abs() < 1.0 && (d[3] - t[3] / 4.0).abs() < 1.0, "a quarter of the tile: {t:?} {d:?}");
+}
+
+fn crop_view(compact: &bool, _: &mut Cx<bool>) -> El {
+    let card = if *compact {
+        el().key("compact").absolute(240.0, 148.0).size(80.0, 28.0)
+    } else {
+        el().key("wide").absolute(20.0, 16.0).size(160.0, 64.0)
+    };
+    el().key("root").size(360.0, 220.0).child(
+        card.matched("card").matched_crop_centered().fill(Color::WHITE).center()
+            .child(el().key("label").size(52.0, 12.0).fill(Color::BLACK)),
+    )
+}
+
+fn record_centered_crop() -> rune::motion_gate::Recording {
+    let mut rt = Runtime::new(false, crop_view, (360.0, 220.0), Env::new(true, 2.0));
+    rt.set_paint_keep_strict(true);
+    let mut run = rune::motion_gate::Run::new(rt, 120.0);
+    run.step();
+    for (compact, key) in [(true, "compact"), (false, "wide")] {
+        run.act(key, |rt| rt.update(|s, _| *s = compact));
+        let mut flying = 0;
+        for frame in 0..120 {
+            if frame != 0 { run.step(); }
+            let rt = &mut run.rt;
+            let [x, y, w, h] = rt.presented(key).unwrap().0;
+            let expected = [x + w / 2.0 - 26.0, y + h / 2.0 - 6.0, 52.0, 12.0];
+            let label = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("label") && !e.exiting).unwrap();
+            assert!(jump(label.rect, expected) <= 0.5, "{key} frame {frame}: {:?} vs {expected:?}", label.rect);
+            if moving_key(rt, key) {
+                flying += 1;
+                let scaled = rt.paint_at_scale(3.0).unwrap();
+                let ink = scaled.instances.iter().find(|q| q.params[1] == rune::render::KIND_RECT && q.fill[0] == 0.0 && q.fill[3] > 0.0).unwrap();
+                assert!(jump(ink.rect.map(|p| p / 3.0), expected) <= 0.5, "{key} frame {frame}: {:?} at 3x vs {expected:?}", ink.rect);
+            }
+        }
+        assert!(flying > 10 && !moving_key(&run.rt, key));
+    }
+    run.rec
+}
+
+#[test]
+fn matched_crop_centered_motion_gate() {
+    rune::motion_gate::gate_rows(vec![("matched-crop/centered".into(), Box::new(record_centered_crop))], &[]);
+}
+
+#[test]
+fn matched_crop_keeps_the_leading_edge() {
+    fn view(moved: &bool, _: &mut Cx<bool>) -> El {
+        let card = if *moved {
+            el().key("small").absolute(200.0, 100.0).size(80.0, 24.0)
+        } else {
+            el().key("large").size(160.0, 48.0)
+        };
+        el().size(300.0, 200.0).child(
+            card.matched("card").matched_crop().child(el().key("mark").absolute(8.0, 6.0).size(12.0, 12.0).fill(Color::BLACK)),
+        )
+    }
+    let mut rt = Runtime::new(false, view, (300.0, 200.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.update(|m, _| *m = true);
+    rt.frame(1.0 / 120.0);
+    let [x, y, w, h] = rt.presented("small").unwrap().0;
+    assert!(w > 140.0);
+    let mark = rt.presented("mark").unwrap().0;
+    assert!(jump(mark, [x + 8.0, y + h / 2.0 - 6.0, 12.0, 12.0]) <= 0.5, "{mark:?}");
 }
 
 #[test]
@@ -668,4 +734,160 @@ fn matched_own_live_scale_and_rotated_source_offset() {
     let (first, rest, _) = fly_offset(&mut rt, "b");
     assert!(jump(first, src) < 1.0, "rotated source keeps own offset and rotation: src={src:?}, first={first:?}");
     assert_eq!(rest, [200.0, 100.0, 40.0, 40.0]);
+}
+
+#[test]
+fn element_info_flying_tracks_matched_launch_and_text_flights() {
+    fn flying_of<S>(rt: &Runtime<S>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing element {key:?}"))
+            .flying
+    }
+
+    struct MatchedState {
+        zoomed: bool,
+        in_place: bool,
+    }
+    fn matched_view(s: &MatchedState, _: &mut Cx<MatchedState>) -> El {
+        let tile = |size: f32| {
+            let t = el().key("tile").matched("tile").size(size, size).fill(Color::WHITE);
+            if s.in_place { t.matched_in_place() } else { t }
+        };
+        let mut left = el().key("left").size(100.0, 200.0);
+        let mut right = el().key("right").size(200.0, 200.0);
+        if s.zoomed { right = right.child(tile(160.0)); } else { left = left.child(tile(40.0)); }
+        row().size(300.0, 200.0).child(left).child(right)
+    }
+
+    for (in_place, unclipped, label) in [
+        (false, false, "matched"),
+        (true, false, "matched_in_place"),
+        (false, true, "unclipped_flights"),
+    ] {
+        for reduced in [false, true] {
+            let mut rt = Runtime::new(
+                MatchedState { zoomed: false, in_place },
+                matched_view,
+                (300.0, 200.0),
+                Env::new(true, 1.0),
+            );
+            if reduced { rt.set_system_reduced_motion(true); }
+            rt.frame(0.0);
+            assert!(!flying_of(&rt, "tile"), "{label} (reduced={reduced}) starts at rest");
+            rt.update(|s, tx| {
+                s.zoomed = true;
+                if unclipped { tx.unclipped_flights(); }
+            });
+            let mut airborne = 0usize;
+            for _ in 0..300 {
+                rt.frame(1.0 / 120.0);
+                if flying_of(&rt, "tile") { airborne += 1; }
+                assert!(!flying_of(&rt, "right"), "{label} parent must not report flying");
+            }
+            if reduced {
+                assert_eq!(airborne, 0, "{label} must not report flying under reduced motion");
+            } else {
+                assert!(airborne > 5, "{label} must report flying while airborne (got {airborne})");
+            }
+            assert!(!flying_of(&rt, "tile"), "{label} (reduced={reduced}) clears flying at rest");
+        }
+    }
+
+    fn send_view(sent: &bool, _: &mut Cx<bool>) -> El {
+        let top = col().key("top").w_full().h(80.0).child(
+            if *sent { col().key("dst").child(text("hello").key("body")) } else { el().size(120.0, 24.0) },
+        );
+        let bottom = col().key("bottom").mt(80.0).child(
+            if *sent { el().size(120.0, 24.0) } else { text("hello").key("src") },
+        );
+        col().size(320.0, 260.0).child(top).child(bottom)
+    }
+
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(false, send_view, (320.0, 260.0), Env::new(true, 1.0));
+        if reduced { rt.set_system_reduced_motion(true); }
+        rt.frame(0.0);
+        rt.update(|sent, tx| {
+            *sent = true;
+            tx.launch("src", "dst");
+        });
+        let mut airborne = 0usize;
+        for _ in 0..300 {
+            rt.frame(1.0 / 120.0);
+            if flying_of(&rt, "dst") { airborne += 1; }
+        }
+        if reduced {
+            assert_eq!(airborne, 0, "launch must not report flying under reduced motion");
+        } else {
+            assert!(airborne > 5, "launch must report flying while airborne (got {airborne})");
+        }
+        assert!(!flying_of(&rt, "dst"), "launch (reduced={reduced}) clears flying at rest");
+    }
+
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(false, send_view, (320.0, 260.0), Env::new(true, 1.0));
+        if reduced { rt.set_system_reduced_motion(true); }
+        rt.frame(0.0);
+        rt.update(|sent, tx| {
+            *sent = true;
+            tx.fly_text("src", "body");
+        });
+        let mut airborne = 0usize;
+        let mut saw_synthetic = false;
+        for _ in 0..300 {
+            rt.frame(1.0 / 120.0);
+            if flying_of(&rt, "body") { airborne += 1; }
+            if let Some(src) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("flight-source/body")) {
+                saw_synthetic = true;
+                assert!(src.flying, "fly_text (reduced={reduced}) synthetic flight-source/<key> retains flying=true");
+            }
+        }
+        assert!(saw_synthetic, "fly_text (reduced={reduced}) should run its source entry");
+        if reduced {
+            assert_eq!(airborne, 0, "fly_text destination must not report flying under reduced motion");
+        } else {
+            assert!(airborne > 5, "fly_text destination must report flying while airborne (got {airborne})");
+        }
+        assert!(!flying_of(&rt, "body"), "fly_text (reduced={reduced}) clears flying at rest");
+        assert!(
+            !rt.elements().iter().any(|e| e.key.as_deref() == Some("flight-source/body")),
+            "fly_text (reduced={reduced}) removes synthetic entry after landing"
+        );
+    }
+
+    // Toggling Reduce Motion on mid-flight immediately clears `flying` on airborne destinations.
+    {
+        let mut rt = Runtime::new(
+            MatchedState { zoomed: false, in_place: false },
+            matched_view,
+            (300.0, 200.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|s, _| s.zoomed = true);
+        for _ in 0..5 { rt.frame(1.0 / 120.0); }
+        assert!(flying_of(&rt, "tile"), "matched tile must be flying before toggling reduced motion");
+        rt.set_system_reduced_motion(true);
+        for _ in 0..10 {
+            rt.frame(1.0 / 120.0);
+            assert!(!flying_of(&rt, "tile"), "matched tile must stop reporting flying once reduced motion is enabled");
+        }
+    }
+    {
+        let mut rt = Runtime::new(false, send_view, (320.0, 260.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|sent, tx| {
+            *sent = true;
+            tx.launch("src", "dst");
+        });
+        for _ in 0..5 { rt.frame(1.0 / 120.0); }
+        assert!(flying_of(&rt, "dst"), "launched dst must be flying before toggling reduced motion");
+        rt.set_system_reduced_motion(true);
+        for _ in 0..10 {
+            rt.frame(1.0 / 120.0);
+            assert!(!flying_of(&rt, "dst"), "launched dst must stop reporting flying once reduced motion is enabled");
+        }
+    }
 }

@@ -20,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use rune::tok::{self, radius, space, type_};
@@ -49,13 +50,19 @@ struct State {
     dialog_note: Option<String>,
 }
 
-fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+fn display_name(path: &Path) -> Cow<'_, str> {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
 }
 
 fn names(files: &[PathBuf]) -> String {
-    files.iter().map(|f| display_name(f)).collect::<Vec<_>>().join(", ")
+    let mut out = String::new();
+    for (i, f) in files.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&display_name(f));
+    }
+    out
 }
 
 fn dropped(s: &mut State, target: &'static str, files: &[PathBuf]) {
@@ -116,7 +123,7 @@ fn action_button(key: String, label: &str, accessible: String, path: PathBuf, ac
         .px(space::S2).py(space::S1).radius(radius::SM)
         .fill(t.card).border(1.0, t.card_border)
         .child(text(label).font(type_::LABEL).color(t.text))
-        .on_press_tx(move |s: &mut State, tx| trigger_path(s, tx, &path, action))
+        .on_press(move |s: &mut State, tx: &mut Tx| trigger_path(s, tx, &path, action))
 }
 
 fn file_row(index: usize, path: &Path) -> El {
@@ -124,7 +131,7 @@ fn file_row(index: usize, path: &Path) -> El {
     let name = display_name(path);
     row().key(format!("file-{index}")).w(594.0).items_center().gap(space::S2)
         .px(space::S2).py(space::S1).radius(radius::MD).fill(t.card).border(1.0, t.card_border)
-        .child(text(&name).font(type_::LABEL).color(t.text).grow(1.0))
+        .child(text(name.as_ref()).font(type_::LABEL).color(t.text).grow(1.0))
         .child(action_button(format!("open-{index}"), "Open", format!("Open {name}"), path.to_path_buf(), PathAction::Open))
         .child(action_button(format!("reveal-{index}"), "Reveal", format!("Reveal {name}"), path.to_path_buf(), PathAction::Reveal))
 }
@@ -161,7 +168,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_drop_hover_within(|s: &mut State, over, tx| {
             s.strip_over = over;
             if over {
-                s.dragging = tx.drag_paths().map(<[PathBuf]>::to_vec).unwrap_or_default();
+                // Refills the preview in place, reusing its buffers across hover events.
+                match tx.drag_paths() {
+                    Some(paths) => paths.clone_into(&mut s.dragging),
+                    None => s.dragging.clear(),
+                }
             } else {
                 s.dragging.clear();
                 s.strip_point = None;
@@ -170,7 +181,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_drop_move_within(|s: &mut State, p, tx| {
             s.strip_point = Some((p.x, p.y));
             if let Some(paths) = tx.drag_paths() {
-                s.dragging = paths.to_vec();
+                paths.clone_into(&mut s.dragging);
             }
         })
         .child(zone(s, accent, "pictures", "Pictures", "PNG, JPEG, GIF or HEIC", false)
@@ -198,7 +209,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(space::S3).py(space::S2).radius(radius::MD)
         .fill(t.card).border(1.0, t.card_border).hover(t.hover).press(t.press).cursor(Cursor::Pointer)
         .child(text("Open multiple files").font(type_::LABEL).color(t.text))
-        .on_press_tx(|_: &mut State, tx: &mut Tx| {
+        .on_press(|_: &mut State, tx: &mut Tx| {
             let options = FileDialogOptions { title: "Open files".into(), ..Default::default() };
             tx.open_files(options, |s: &mut State, result, _| match result {
                 Ok(Some(files)) => picked(s, files),
@@ -321,7 +332,7 @@ mod tests {
 
         let tree = rt.accessibility_tree();
         let has_button = |name: &str| tree.nodes.iter().any(|(_, node)| {
-            node.role() == rune::accesskit::Role::Button && node.label() == Some(name)
+            node.role() == rune::a11y::Role::Button && node.label() == Some(name)
         });
         assert!(has_button("Open report.pdf"), "Open button must appear in accessibility tree");
         assert!(has_button("Reveal report.pdf"), "Reveal button must appear in accessibility tree");
@@ -352,7 +363,7 @@ mod tests {
         let mut rt = run();
         let tree = rt.accessibility_tree();
         let (_, btn) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("open-files")).expect("open-files in a11y tree");
-        assert_eq!(btn.role(), rune::accesskit::Role::Button);
+        assert_eq!(btn.role(), rune::a11y::Role::Button);
         assert_eq!(btn.label(), Some("Open multiple files"));
 
         // Keyboard activation (Tab past read-only switch, then Space) opens the multi-file dialog.
@@ -395,7 +406,7 @@ mod tests {
         });
         assert!(has_status, "status must report files opened with the app");
         let has_open_btn = tree.nodes.iter().any(|(_, n)| {
-            n.role() == rune::accesskit::Role::Button && n.label() == Some("Open archive.torrent")
+            n.role() == rune::a11y::Role::Button && n.label() == Some("Open archive.torrent")
         });
         assert!(has_open_btn, "Open button for app-opened file must appear in accessibility tree");
     }

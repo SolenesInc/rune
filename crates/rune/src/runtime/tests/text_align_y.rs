@@ -1,5 +1,7 @@
 //! Headless Runtime and CPU-boot pixel tests for `El::align_y` and `El::set_align_y`.
 
+#[allow(unused_imports)]
+use crate::runtime::web_ext::*;
 use std::cell::RefCell;
 
 use super::*;
@@ -10,7 +12,7 @@ use crate::{Align, Direction, Env, Ime, Link, TextEdit, TextStyle};
 
 fn render_cpu<S: 'static>(rt: &Runtime<S>, w: u32, h: u32) -> Vec<u8> {
     let mut px = vec![0u8; (w * h * 4) as usize];
-    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), [0.0; 4]);
+    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), [0.0; 4]).spatial_nodes(rt.spatial_nodes());
     cpu_boot::paint(&scene, &mut Target::new(&mut px, w, h), 1).expect("cpu_boot paints");
     px
 }
@@ -212,11 +214,11 @@ fn single_line_input_align_y_centres_glyphs_caret_ime_selection_and_hit_test() {
 
         // Auto-height and manual-.py() fields get 0 extra shift (origin == top + inset_top).
         let origin_of = |key: &str| -> [f32; 2] {
-            let i = rt.tree.nodes.iter().position(|n| n.key.as_deref() == Some(key)).unwrap();
-            let n = &rt.tree.nodes[i];
-            let spec = n.text.as_ref().unwrap();
-            let flow = n.text_layout.as_ref().unwrap().view();
-            links::origin(n, spec, flow, rt.drawn_box(i), dpi, 1.0)
+            let i = rt.tree.find_slot(|n| n.key.as_deref() == Some(key)).unwrap();
+            let n = rt.tree.node(i);
+            let spec = n.text().unwrap();
+            let flow = n.text_layout().unwrap().view();
+            links::origin(rt.node_inset(n), spec, flow, rt.drawn_box(i), dpi, 1.0)
         };
         assert!((origin_of("auto")[1] - ar[1]).abs() < 0.5, "auto-height field has 0 shift");
         assert!((origin_of("manual-py")[1] - (mr[1] + 18.0)).abs() < 0.5, "manual .py(18) field has 0 extra shift");
@@ -380,13 +382,13 @@ fn rtl_secure_disabled_pills_and_static_text_honour_align_y() {
 
     // Pill hit-testing aligns with the centred line: hits middle band, misses empty top margin.
     let pr = rect_of(&rt, "pilled");
-    let pi = rt.tree.nodes.iter().position(|n| n.key.as_deref() == Some("pilled")).unwrap();
+    let pi = rt.tree.find_slot(|n| n.key.as_deref() == Some("pilled")).unwrap();
     assert_eq!(rt.core().input_pill_at(pi, pr[0] + 24.0, pr[1] + 28.0).as_deref(), Some("u:ada"));
     assert_eq!(rt.core().input_pill_at(pi, pr[0] + 24.0, pr[1] + 4.0), None);
 
     // Static text with inline link: clicking top margin misses, clicking centred band activates link.
     let lr = rect_of(&rt, "static-link");
-    let li = rt.tree.nodes.iter().position(|n| n.key.as_deref() == Some("static-link")).unwrap();
+    let li = rt.tree.find_slot(|n| n.key.as_deref() == Some("static-link")).unwrap();
     let link_box = rt.core().link_boxes(li, [lr[0], lr[1], lr[0] + lr[2], lr[1] + lr[3]])[0].1;
     let lx = (link_box[0] + link_box[2]) * 0.5;
     let ly = (link_box[1] + link_box[3]) * 0.5;
@@ -441,7 +443,7 @@ fn accessibility_tree_web_mirror_html_export_and_idle_frame_respect_align_y() {
     let tree = rt.accessibility_tree();
     let run_y = |prefix: &str| -> f64 {
         tree.nodes.iter()
-            .find(|(_, n)| n.role() == accesskit::Role::TextRun && n.value().is_some_and(|v| v.starts_with(prefix)))
+            .find(|(_, n)| n.role() == rune_a11y::Role::TextRun && n.value().is_some_and(|v| v.starts_with(prefix)))
             .and_then(|(_, n)| n.bounds())
             .expect("TextRun bounds")
             .y0

@@ -188,14 +188,14 @@ fn cache_draws_live_while_subtree_animates_and_recaches_when_settled() {
     rt.frame(0.0);
     for _ in 0..3 {
         rt.frame(0.05);
-        assert!(rt.instances.iter().all(|i| i.params[1] != KIND_LAYER), "must draw live while animating");
+        assert!(rt.instances.iter().all(|i| i.kind() != Some(crate::render::Kind::Layer)), "must draw live while animating");
         renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
         assert_eq!(renderer.layer_stats().extra_passes, 0, "no offscreen pass thrash while animating");
     }
 
     // Advance past animation duration so it settles: re-caches once at the new position, then hits cache.
     rt.frame(2.0);
-    assert!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[3] == 1.0), "re-cached once settled");
+    assert!(rt.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Layer) && i.params[3] == 1.0), "re-cached once settled");
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 24));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "rasterize once on settle");
     let out = pixels(&gpu, &renderer, &target);
@@ -229,7 +229,7 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
     rt.frame(0.0);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1);
-    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8);
+    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 4);
     let _ = pixels(&gpu, &renderer, &target);
 
     // Frame 2: during scale gesture to 2.0x (dt = 0.016 < STATIC_SCALE_SETTLE), composites scaled without re-rasterizing.
@@ -237,13 +237,13 @@ fn cache_rerasterizes_at_new_resolution_after_ancestor_scale_settles() {
     rt.frame(0.016);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 0, "composite existing texture during scale gesture");
-    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8, "still 1x texture before settle");
+    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 4, "still 1x texture before settle");
 
     // Frame 3: after scale settles (dt = 0.15 >= STATIC_SCALE_SETTLE), re-rasterizes at 2.0x (96x96 -> 128x128 bucket).
     rt.frame(0.15);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 200));
     assert_eq!(renderer.layer_stats().extra_passes, 1, "re-rasterize at new resolution once settled");
-    assert_eq!(renderer.layer_stats().bytes, 128 * 128 * 8, "upgraded to 2x texture bucket");
+    assert_eq!(renderer.layer_stats().bytes, 128 * 128 * 4, "upgraded to 2x texture bucket");
     let out = pixels(&gpu, &renderer, &target);
     assert_eq!(out[(100 * 200 + 100) * 4 + 3], 255);
 
@@ -274,7 +274,7 @@ fn cache_lru_eviction_under_small_budget_evicts_oldest_and_recaches_cleanly() {
     }
     let Some(gpu) = Gpu::test_headless() else { return };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let one_bucket = 64 * 64 * 8;
+    let one_bucket = 64 * 64 * 4;
     // Budget fits at most 2 cached 64x64 textures.
     renderer.set_cache_budget(one_bucket * 2);
     assert_eq!(renderer.cache_budget(), one_bucket * 2);
@@ -361,7 +361,7 @@ fn same_as_uncached<T: Clone + 'static>(state: T, view: fn(&(bool, T), &mut Cx<(
             stats.push((format!("{name}/{f}"), runs[1].1.layer_stats()));
         }
     }
-    assert!(runs[1].0.instances.iter().any(|i| i.params[1] == KIND_LAYER && i.params[3] == 1.0), "the subtree stays cached");
+    assert!(runs[1].0.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Layer) && i.params[3] == 1.0), "the subtree stays cached");
     Some(stats)
 }
 
@@ -677,7 +677,7 @@ fn over_budget_cache_falls_back_to_a_viewport_sized_target() {
     let target = Offscreen::new(&gpu.device, 32, 32);
     let mut want = None;
     // In budget it caches a 320 px bucket; the fallback draws the same group through the 32 px it shows.
-    for budget in [DEFAULT_CACHE_BUDGET, 64 * 64 * 8] {
+    for budget in [DEFAULT_CACHE_BUDGET, 64 * 64 * 4] {
         let mut rt = Runtime::new((), view, (32.0, 32.0), Env { scale: 1.0, system_dark: true });
         let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
         renderer.set_cache_budget(budget);
@@ -690,7 +690,7 @@ fn over_budget_cache_falls_back_to_a_viewport_sized_target() {
         match &want {
             None => want = Some(out),
             Some(w) => {
-                assert!(renderer.layer_stats().bytes <= 64 * 64 * 8, "over-budget fallback stays viewport-sized: {:?}", renderer.layer_stats());
+                assert!(renderer.layer_stats().bytes <= 64 * 64 * 4, "over-budget fallback stays viewport-sized: {:?}", renderer.layer_stats());
                 assert!(out.iter().zip(w).all(|(a, b)| a.abs_diff(*b) <= 1), "fallback draws like the cache");
             }
         }
@@ -779,7 +779,7 @@ fn glyph_atlas_survives_four_hundred_scales_and_renders_fresh_and_cached_text() 
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (360, 120));
     let out = pixels(&gpu, &renderer, &target);
 
-    let glyphs: Vec<_> = rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).collect();
+    let glyphs: Vec<_> = rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)).collect();
     let expected = rt.state.banner.chars().filter(|c| !c.is_whitespace()).count()
         + rt.state.card_text.chars().filter(|c| !c.is_whitespace()).count();
     assert_eq!(glyphs.len(), expected, "every glyph in both fresh and cached text must be emitted");
@@ -823,8 +823,8 @@ fn single_frame_spanning_multiple_glyph_atlas_pages_draws_all_pages() {
     rt.frame(0.0);
     assert!(rt.text.atlas.page_count() >= 2, "single frame must allocate >= 2 pages (got {})", rt.text.atlas.page_count());
     assert_eq!(rt.text.atlas.resets(), 0, "single frame must not reset a live page mid-frame");
-    assert!(rt.instances.iter().any(|i| i.params[1] == KIND_GLYPH && i.params[2] == 0.0), "has page 0 glyphs");
-    assert!(rt.instances.iter().any(|i| i.params[1] == KIND_GLYPH && i.params[2] >= 1.0), "has page 1+ glyphs");
+    assert!(rt.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Glyph) && i.params[2] == 0.0), "has page 0 glyphs");
+    assert!(rt.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Glyph) && i.params[2] >= 1.0), "has page 1+ glyphs");
 
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (512, 512));
     let out = pixels(&gpu, &renderer, &target);
@@ -832,7 +832,7 @@ fn single_frame_spanning_multiple_glyph_atlas_pages_draws_all_pages() {
         let g = rt
             .instances
             .iter()
-            .find(|i| i.params[1] == KIND_GLYPH && i.params[2] == page && i.rect[0] >= 0.0 && i.rect[1] >= 0.0 && i.rect[0] + i.rect[2] <= 512.0 && i.rect[1] + i.rect[3] <= 512.0)
+            .find(|i| i.kind() == Some(crate::render::Kind::Glyph) && i.params[2] == page && i.rect[0] >= 0.0 && i.rect[1] >= 0.0 && i.rect[0] + i.rect[2] <= 512.0 && i.rect[1] + i.rect[3] <= 512.0)
             .unwrap_or_else(|| panic!("expected in-viewport glyph on page {page}"));
         let (x0, y0) = (g.rect[0].floor() as u32, g.rect[1].floor() as u32);
         let (x1, y1) = ((g.rect[0] + g.rect[2]).ceil() as u32, (g.rect[1] + g.rect[3]).ceil() as u32);
@@ -879,14 +879,14 @@ fn live_scale_zoom_sweep_buckets_during_motion_and_settles_crisp() {
     zoom.set(1.13);
     rt.frame(1.0 / 120.0);
     assert!(
-        rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).any(|q| q.uv[2] > 0.0 || q.radii[3] > 0.0),
+        rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)).any(|q| q.uv[2] > 0.0 || q.radii[3] > 0.0),
         "filtered atlas masks or live outlines while moving"
     );
     for _ in 0..20 {
         rt.frame(1.0 / 120.0);
     }
     assert!(
-        rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).all(|q| q.uv[2] == 0.0 && q.radii[3] == 0.0),
+        rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)).all(|q| q.uv[2] == 0.0 && q.radii[3] == 0.0),
         "crisp 1:1 glyphs once live_scale settles at 1.13"
     );
     assert!(!rt.frame(1.0 / 120.0), "nothing keeps animating after live_scale settles");
@@ -949,7 +949,7 @@ fn pill_styles_follow_captured_state_through_a_cached_subtree() {
     assert_eq!(step(&mut rt).1, 0, "steady frame hits the cached layer");
     rt.invalidate();
     assert_eq!(step(&mut rt).1, 0, "rebuilding with unchanged pill styles keeps the cached layer");
-    let icons = |rt: &Runtime<S>| rt.tree.nodes.iter().find_map(|n| n.text.as_ref().filter(|t| !t.cold.pills.is_empty())).unwrap().cold.pills.iter().map(|p| p.icon.unwrap().name).collect::<Vec<_>>();
+    let icons = |rt: &Runtime<S>| rt.tree.iter_nodes().find_map(|n| n.text().filter(|t| !t.cold.pills.is_empty())).unwrap().cold.pills.iter().map(|p| p.icon.unwrap().name).collect::<Vec<_>>();
     assert_eq!(icons(&rt), ["a", "b"]);
     calls.set(0);
     rt.state.1 = true;

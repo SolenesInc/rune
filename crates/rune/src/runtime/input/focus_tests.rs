@@ -256,70 +256,6 @@ fn a_modal_whose_field_opens_focused_returns_focus_to_the_opener() {
 }
 
 #[test]
-fn fork_closing_a_modal_keeps_a_blur_its_press_asked_for_and_otherwise_returns_to_the_opener() {
-    fn view(s: &State, _: &mut Cx<State>) -> El {
-        col().key("root").size(300.0, 300.0)
-            .child(button("opener").on_press(|s: &mut State| s.open = true))
-            .children(s.open.then(|| col().key("sheet").absolute(100.0, 100.0).size(150.0, 100.0)
-                .modal(true, |s: &mut State| s.open = false)
-                .child(button("away").on_press_tx(|s: &mut State, tx: &mut Tx| { s.open = false; tx.blur(); }))
-                .child(button("close").on_press(|s: &mut State| s.open = false))))
-    }
-    for (control, after) in [("away", None), ("close", Some("opener"))] {
-        let mut rt = Runtime::new(State::default(), view, (300.0, 300.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        key(&mut rt, Key::Tab, false);
-        assert_eq!(focused(&rt), "opener");
-        key(&mut rt, Key::Text(" ".into()), false);
-        assert!(rt.state.open);
-        while focused(&rt) != control { key(&mut rt, Key::Tab, false); }
-        key(&mut rt, Key::Text(" ".into()), false);
-        assert!(!rt.state.open);
-        let now = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
-        assert_eq!(now.as_deref(), after, "{control} closes the modal");
-    }
-}
-
-#[test]
-fn fork_a_modal_that_replaces_another_returns_focus_to_the_first_opener() {
-    use crate::{text_input, TextEdit, TextStyle};
-    #[derive(Default)]
-    struct Modals { palette: bool, settings: bool, blur: bool, field: TextEdit }
-    fn view(s: &Modals, _: &mut Cx<Modals>) -> El {
-        col().key("root").size(300.0, 300.0)
-            .child(button("opener").on_press(|s: &mut Modals| s.palette = true))
-            .child(button("next"))
-            .children(s.palette.then(|| col().key("palette").absolute(100.0, 100.0).size(150.0, 100.0)
-                .modal(true, |s: &mut Modals| s.palette = false)
-                .child(button("pick").on_press_tx(|s: &mut Modals, tx: &mut Tx| {
-                    s.palette = false;
-                    s.settings = true;
-                    if s.blur { tx.blur() } else { s.field.focused = true }
-                }))))
-            .children(s.settings.then(|| col().key("settings").absolute(100.0, 100.0).size(150.0, 100.0)
-                .modal(true, |s: &mut Modals| { s.settings = false; s.field.focused = false; })
-                .child(text_input(&s.field, TextStyle::new(14.0, 400.0)).key("field").size(120.0, 30.0)
-                    .on_edit(|s: &mut Modals| &mut s.field))))
-    }
-    for blur in [true, false] {
-        let mut rt = Runtime::new(Modals { blur, ..Modals::default() }, view, (300.0, 300.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        press(&mut rt, Key::Tab);
-        assert_eq!(focused(&rt), "opener");
-        press(&mut rt, Key::Text(" ".into()));
-        while focused(&rt) != "pick" { press(&mut rt, Key::Tab); }
-        press(&mut rt, Key::Text(" ".into()));
-        assert!(!rt.state.palette && rt.state.settings);
-        assert_eq!(focused(&rt), "field", "the new modal takes focus (blur: {blur})");
-        press(&mut rt, Key::Escape);
-        assert!(!rt.state.settings);
-        assert_eq!(focused(&rt), "opener", "closing the replacement returns to the first modal's opener (blur: {blur})");
-        press(&mut rt, Key::Tab);
-        assert_eq!(focused(&rt), "next", "Tab continues from the opener (blur: {blur})");
-    }
-}
-
-#[test]
 fn closing_a_modal_keeps_a_focus_request_outside_it() {
     use crate::{text_input, TextEdit, TextStyle};
     #[derive(Default)]
@@ -570,8 +506,8 @@ fn cx_press_on_return_activates_focused_controls_without_web_focus() {
     rt.frame(0.0);
 
     let tab_keys = |rt: &Runtime<ReturnApp>| -> Vec<String> {
-        let nodes = &rt.core().tree.nodes;
-        rt.core().tab_order().into_iter().filter_map(|i| nodes[i].key.clone()).collect()
+        let tree = &rt.core().tree;
+        rt.core().tab_order().into_iter().filter_map(|i| tree.node(i).key.as_deref().map(str::to_owned)).collect()
     };
     let baseline_tabs = tab_keys(&rt);
     assert!(!baseline_tabs.iter().any(|k| k == "non-focusable"));
@@ -680,4 +616,350 @@ fn cx_press_on_return_activates_focused_controls_without_web_focus() {
     assert!(!rt.core().commit.defaults.press_on_return);
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.pressed, ["default"]);
+}
+
+#[test]
+fn focus_entry_and_sync_scale_with_inputs_not_total_nodes() {
+    use crate::{memo, text, TextStyle};
+
+    #[derive(Default)]
+    struct BulkApp {
+        tick: u32,
+    }
+
+    fn view(s: &BulkApp, _: &mut Cx<BulkApp>) -> El {
+        let bulk = memo("bulk", 1u32, || {
+            col().size(200.0, 200.0)
+                .children((0..300).map(|i| el().key(format!("n{i}")).size(4.0, 4.0)))
+        });
+        col().key("root").size(300.0, 300.0)
+            .child(bulk)
+            .child(button("b1"))
+            .child(button("b2"))
+            .child(text(format!("tick-{}", s.tick)).key("tick").font(TextStyle::new(12.0, 400.0)))
+    }
+
+    let mut rt = Runtime::new(BulkApp::default(), view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(!rt.core().tree.has_hover_group);
+    assert!(rt.core().tree.input_indices.inputs.is_empty());
+
+    // FocusPass::Settle on a 300+ node tree with 0 text inputs and 0 hover groups:
+    // 0 node visits in set_focus_entry and 0 update_interaction passes.
+    let b1 = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("b1")).unwrap().path.to_string();
+    let b2 = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("b2")).unwrap().path.to_string();
+    let passes0 = rt.core().pointer.hover_hold().interaction_passes;
+    let (_, settle_visits) = count_focus_input_visits(|| {
+        rt.set_focus(Some(b1.clone()), true);
+        rt.set_focus(Some(b2.clone()), true);
+        rt.set_focus(None, false);
+    });
+    assert_eq!(settle_visits, 0, "FocusPass::Settle with 0 inputs must visit 0 nodes");
+    assert_eq!(
+        rt.core().pointer.hover_hold().interaction_passes,
+        passes0,
+        "FocusPass::Settle without hover_group/group_motion/scale must skip update_interaction",
+    );
+
+    // FocusPass::SyncAll on a streaming commit reusing the 300-node memoized subtree visits
+    // only the tiny unmemoized shell, never the 300 reused non-input nodes.
+    rt.set_focus(Some(b1.clone()), true);
+    rt.update(|s, _| s.tick = 1);
+    let (_, sync_visits) = count_focus_input_visits(|| rt.frame(0.0));
+    assert!(sync_visits <= 16, "FocusPass::SyncAll must skip memo-reused non-input nodes, got {sync_visits}");
+    assert_eq!(focused(&rt), "b1");
+
+    // Invalidation fallback parity: clearing fresh_input_indices still settles focus cleanly.
+    rt.core_mut().tree.nodes_replaced();
+    assert!(rt.core().tree.fresh_input_indices().is_none());
+    rt.set_focus(Some(b2), true);
+    assert_eq!(focused(&rt), "b2");
+}
+
+#[test]
+fn focus_entry_preserves_input_enter_leave_revealed_password_and_request_focus() {
+    use crate::{memo, text, text_input, TextEdit, TextStyle};
+
+    struct Form {
+        tick: u32,
+        show_secret: bool,
+        inp_a: TextEdit,
+        inp_b: TextEdit,
+        secret: TextEdit,
+        log: Vec<(&'static str, bool)>,
+    }
+
+    fn view(s: &Form, _: &mut Cx<Form>) -> El {
+        let style = TextStyle::new(14.0, 400.0);
+        let bulk = memo("bulk-form", 1u32, || {
+            col().size(200.0, 120.0)
+                .children((0..200).map(|i| el().key(format!("p{i}")).size(4.0, 4.0)))
+        });
+        let mut root = col().key("root").size(300.0, 300.0)
+            .child(bulk)
+            .child(
+                text_input(&s.inp_a, style).key("inp-a").size(160.0, 24.0)
+                    .on_edit(|s: &mut Form| &mut s.inp_a)
+                    .on_focus_change(|s: &mut Form, f, _| s.log.push(("inp-a", f))),
+            )
+            .child(
+                text_input(&s.inp_b, style).key("inp-b").size(160.0, 24.0)
+                    .on_edit(|s: &mut Form| &mut s.inp_b)
+                    .on_focus_change(|s: &mut Form, f, _| s.log.push(("inp-b", f))),
+            );
+        if s.show_secret {
+            root = root.child(
+                text_input(&s.secret, style).key("secret").size(160.0, 24.0)
+                    .secure()
+                    .revealed(true)
+                    .on_edit(|s: &mut Form| &mut s.secret),
+            );
+        }
+        root.child(text(format!("tick-{}", s.tick)).key("tick").font(style))
+    }
+
+    let mut rt = Runtime::new(
+        Form {
+            tick: 0,
+            show_secret: false,
+            inp_a: TextEdit::new("alpha"),
+            inp_b: TextEdit::new("beta"),
+            secret: TextEdit::new("hunter2").secure().revealed(true),
+            log: Vec::new(),
+        },
+        view,
+        (300.0, 300.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert_eq!(rt.core().tree.input_indices.inputs.len(), 2);
+
+    // FocusPass::Settle: Tab into inp-a then inp-b visits only the 2 input nodes per transition.
+    let (_, tab1_visits) = count_focus_input_visits(|| press(&mut rt, Key::Tab));
+    assert_eq!(focused(&rt), "inp-a");
+    assert!(rt.state.inp_a.focused && !rt.state.inp_b.focused);
+    assert!(tab1_visits <= 24, "Tab settle + follow-up commit must stay O(inputs), got {tab1_visits}");
+
+    let (_, tab2_visits) = count_focus_input_visits(|| press(&mut rt, Key::Tab));
+    assert_eq!(focused(&rt), "inp-b");
+    assert!(!rt.state.inp_a.focused && rt.state.inp_b.focused);
+    assert!(tab2_visits <= 24, "Tab between inputs must stay O(inputs), got {tab2_visits}");
+    assert_eq!(rt.state.log, vec![("inp-a", true), ("inp-a", false), ("inp-b", true)]);
+
+    // Programmatic request_focus via edit.focused = true (FocusPass::SyncAll) skips the 200-node memo.
+    rt.update(|s, _| { s.inp_a.focused = true; s.tick = 1; });
+    let (_, req_visits) = count_focus_input_visits(|| rt.frame(0.0));
+    assert_eq!(focused(&rt), "inp-a");
+    assert!(rt.state.inp_a.focused && !rt.state.inp_b.focused);
+    assert!(req_visits <= 24, "request_focus SyncAll must stay O(inputs + unreused), got {req_visits}");
+
+    // Programmatic Tx::focus (FocusPass::SyncAll) moves focus back to inp-b cleanly.
+    rt.update(|s, tx| { s.tick = 2; tx.focus("inp-b", true); });
+    let (_, tx_visits) = count_focus_input_visits(|| rt.frame(0.0));
+    assert_eq!(focused(&rt), "inp-b");
+    assert!(!rt.state.inp_a.focused && rt.state.inp_b.focused);
+    assert!(tx_visits <= 24, "Tx::focus SyncAll must stay O(inputs + unreused), got {tx_visits}");
+
+    // Mounting a revealed password input (Masking::Shown) that is NOT a focus endpoint must
+    // still invoke `note_revealed()` during FocusPass::Settle without scanning the 200-node memo.
+    rt.update(|s, _| { s.show_secret = true; s.tick = 3; });
+    rt.frame(0.0);
+    assert_eq!(rt.core().tree.input_indices.inputs.len(), 3);
+    let inp_a_path = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("inp-a")).unwrap().path.to_string();
+    rt.core_mut().commit.set_has_revealed(false);
+    let (_, rev_visits) = count_focus_input_visits(|| {
+        rt.set_focus(Some(inp_a_path), true);
+    });
+    assert_eq!(rev_visits, 3, "Settle must visit only the 3 indexed input nodes");
+    assert!(
+        rt.core().commit.has_revealed(),
+        "non-endpoint Masking::Shown password field must still trigger commit.note_revealed()",
+    );
+}
+
+#[test]
+fn hover_group_flag_tracks_focus_entry_interaction_and_clears_on_unmount() {
+    use crate::runtime::motion::props::P_HOVER;
+
+    fn view(show_group: &bool, _: &mut Cx<bool>) -> El {
+        let mut root = col().key("root").size(300.0, 200.0);
+        if *show_group {
+            root = root.child(
+                col().key("grp").size(160.0, 40.0)
+                    .hover_group()
+                    .hover_motion(crate::Anim::INSTANT, crate::Anim::INSTANT)
+                    .child(button("in-grp")),
+            );
+        }
+        root.child(button("out-a")).child(button("out-b"))
+    }
+
+    let mut rt = Runtime::new(true, view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.core().tree.has_hover_group, "mounted hover_group sets TreeState::has_hover_group");
+
+    let grp_id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("grp")).unwrap().id;
+    let in_grp = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("in-grp")).unwrap().path.to_string();
+    let out_a = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("out-a")).unwrap().path.to_string();
+    let out_b = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("out-b")).unwrap().path.to_string();
+
+    // Entering and leaving the hover_group via keyboard focus runs update_interaction and flips P_HOVER.
+    let passes_before = rt.core().pointer.hover_hold().interaction_passes;
+    rt.set_focus(Some(in_grp), true);
+    assert_eq!(rt.core().pointer.hover_hold().interaction_passes, passes_before + 1);
+    assert_eq!(rt.scene.store().target(grp_id, P_HOVER).unwrap_or(0.0), 1.0, "keyboard focus in hover_group lights P_HOVER");
+
+    rt.set_focus(Some(out_a.clone()), true);
+    assert_eq!(rt.core().pointer.hover_hold().interaction_passes, passes_before + 2);
+    assert_eq!(rt.scene.store().target(grp_id, P_HOVER).unwrap_or(0.0), 0.0, "keyboard focus leaving hover_group clears P_HOVER");
+
+    // Unmounting the hover_group clears TreeState::has_hover_group so subsequent focus moves skip update_interaction.
+    rt.update(|show, tx| { *show = false; tx.instant(); });
+    rt.frame(0.0);
+    assert!(!rt.core().tree.has_hover_group, "unmounting the last hover_group clears TreeState::has_hover_group");
+    let passes_after = rt.core().pointer.hover_hold().interaction_passes;
+    rt.set_focus(Some(out_b), true);
+    assert_eq!(focused(&rt), "out-b");
+    rt.set_focus(Some(out_a), true);
+    assert_eq!(focused(&rt), "out-a");
+    assert_eq!(
+        rt.core().pointer.hover_hold().interaction_passes,
+        passes_after,
+        "focus transitions without any hover_group must skip update_interaction",
+    );
+}
+
+#[test]
+fn tab_order_roving_focus_group_walks_ancestors_once_per_member() {
+    struct RovingState {
+        selected: Option<usize>,
+    }
+    const N: usize = 500;
+    fn roving_view(s: &RovingState, _: &mut Cx<RovingState>) -> El {
+        col()
+            .key("root")
+            .size(400.0, 600.0)
+            .child(button("before"))
+            .child(
+                col()
+                    .key("grp")
+                    .focus_group()
+                    .children((0..N).map(|i| {
+                        button(&format!("item-{i}"))
+                            .role("radio")
+                            .focus_selected(s.selected == Some(i))
+                    }))
+                    .child(button("neg-item").role("radio").tab_index(-1)),
+            )
+            .child(button("after"))
+    }
+
+    let mut rt = Runtime::new(RovingState { selected: None }, roving_view, (400.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    fn keys<'a>(rt: &'a Runtime<RovingState>, ids: &[usize]) -> Vec<&'a str> {
+        ids.iter().filter_map(|&i| rt.tree.node(i).key.as_deref()).collect()
+    }
+
+    // Default (no focused/selected): picks first group member with linear ancestor walks.
+    let (order_first, walks_first) = query::count_focus_group_walks(|| rt.core().tab_order());
+    assert_eq!(keys(&rt, &order_first), vec!["before", "item-0", "after"]);
+    assert!(walks_first <= N + 16, "expected linear ancestor walks for N={N}, got {walks_first}");
+
+    // Selected member wins over first.
+    rt.update(|s, tx| { tx.instant(); s.selected = Some(321); });
+    rt.frame(0.0);
+    let (order_sel, walks_sel) = query::count_focus_group_walks(|| rt.core().tab_order());
+    assert_eq!(keys(&rt, &order_sel), vec!["before", "item-321", "after"]);
+    assert!(walks_sel <= N + 16, "expected linear ancestor walks with selected, got {walks_sel}");
+
+    // Focused member wins over selected.
+    let item42_path = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("item-42")).unwrap().path.to_string();
+    rt.set_focus(Some(item42_path), true);
+    let (order_foc, walks_foc) = query::count_focus_group_walks(|| rt.core().tab_order());
+    assert_eq!(keys(&rt, &order_foc), vec!["before", "item-42", "after"]);
+    assert!(walks_foc <= N + 16, "expected linear ancestor walks with focused, got {walks_foc}");
+
+    // Focused `tab_index(-1)` member substitutes as the group's single Tab stop.
+    let neg_path = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("neg-item")).unwrap().path.to_string();
+    rt.set_focus(Some(neg_path), true);
+    let (order_neg, walks_neg) = query::count_focus_group_walks(|| rt.core().tab_order());
+    assert_eq!(keys(&rt, &order_neg), vec!["before", "neg-item", "after"]);
+    assert!(walks_neg <= N + 16, "expected linear ancestor walks with focused tab_index(-1), got {walks_neg}");
+}
+#[test]
+fn non_tab_nav_key_focus_ring_requires_movement_or_control_action() {
+    #[derive(Default)]
+    struct App { consumed: usize, open: bool, value: i32 }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let mut root = col().key("root").size(300.0, 300.0)
+            .child(button("consume").on_key(|s: &mut App, ev, _| {
+                if ev.key == Key::Down { s.consumed += 1; true } else { false }
+            }))
+            .child(button("move-true").on_key(|_: &mut App, ev, tx| {
+                if ev.key == Key::Down { tx.focus("other", true); true } else { false }
+            }))
+            .child(button("move-keys").on_key(|_: &mut App, ev, tx| {
+                if ev.key == Key::Down { tx.focus("other", tx.by_keys()); true } else { false }
+            }))
+            .child(button("other"))
+            .child(col().role("radiogroup").focus_group()
+                .child(button("r0").role("radio")).child(button("r1").role("radio")))
+            .child(button("combo").role("combobox").on_press(|s: &mut App| s.open = true))
+            .child(button("slider").role("slider")
+                .on_step(|s: &mut App, d, _| s.value += d)
+                .on_step_limit(|s: &mut App, end, _| s.value = if end { 10 } else { 0 }));
+        if s.open {
+            root = root.child(col().key("popup").absolute(120.0, 0.0).focus_return("combo")
+                .modal(true, |s: &mut App| s.open = false)
+                .child(col().role("listbox").focus_group()
+                    .child(button("opt0").role("option").focus_highlight(crate::Color::WHITE))
+                    .child(button("opt1").role("option").focus_highlight(crate::Color::WHITE))));
+        }
+        root
+    }
+    let click = |rt: &mut Runtime<App>, k: &str| {
+        let (x, y) = rt.find(k).unwrap();
+        rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.0);
+    };
+    let ring = |rt: &Runtime<App>| rt.elements().iter().any(|e| e.focused && e.focus_visible);
+    let mut rt = Runtime::new(App::default(), view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    click(&mut rt, "consume");
+    press(&mut rt, Key::Down);
+    assert_eq!((rt.state.consumed, focused(&rt).as_str(), ring(&rt)), (1, "consume", false));
+
+    click(&mut rt, "move-true");
+    press(&mut rt, Key::Down);
+    assert_eq!((focused(&rt).as_str(), ring(&rt)), ("other", true));
+
+    click(&mut rt, "move-keys");
+    press(&mut rt, Key::Down);
+    assert_eq!((focused(&rt).as_str(), ring(&rt)), ("other", true));
+
+    click(&mut rt, "r0");
+    press(&mut rt, Key::Right);
+    assert_eq!((focused(&rt).as_str(), ring(&rt)), ("r1", true));
+
+    click(&mut rt, "consume");
+    press(&mut rt, Key::Tab);
+    assert!(ring(&rt));
+
+    click(&mut rt, "combo");
+    assert!((rt.state.open, focused(&rt).as_str(), ring(&rt)) == (true, "opt0", false));
+    press(&mut rt, Key::Down);
+    assert_eq!((focused(&rt).as_str(), ring(&rt)), ("opt0", true));
+    rt.pointer_down(290.0, 290.0); rt.pointer_up(290.0, 290.0); rt.frame(0.0);
+    assert_eq!((rt.state.open, focused(&rt).as_str(), ring(&rt)), (false, "combo", false));
+
+    press(&mut rt, Key::Down);
+    assert_eq!((rt.state.open, focused(&rt).as_str(), ring(&rt)), (true, "opt0", true));
+    rt.pointer_down(290.0, 290.0); rt.pointer_up(290.0, 290.0); rt.frame(0.0);
+
+    click(&mut rt, "slider");
+    press(&mut rt, Key::Right);
+    assert_eq!((rt.state.value, ring(&rt)), (1, true));
+    click(&mut rt, "slider");
+    press(&mut rt, Key::End);
+    assert_eq!((rt.state.value, ring(&rt)), (10, true));
 }

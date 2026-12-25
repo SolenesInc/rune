@@ -1,7 +1,7 @@
 //! Main-thread native test: read installed layouts' data without selecting one or changing
 //! user settings.
-#[path = "../../src/shortcuts/layout_macos.rs"]
-mod layout_macos;
+// `layout_macos::force` is exercised by `rune --lib` unit tests.
+use rune_shell::shortcuts::layout_macos;
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

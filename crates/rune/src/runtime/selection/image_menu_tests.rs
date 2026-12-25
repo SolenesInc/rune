@@ -14,6 +14,7 @@ fn item_summary(menu: &crate::PopupMenu) -> Vec<(&str, &str, bool)> {
             PopupEntry::Item(i) => (i.id(), i.title(), i.is_enabled()),
             PopupEntry::Separator => ("---", "", false),
             PopupEntry::Submenu { title, .. } => ("submenu", title.as_str(), true),
+            _ => unreachable!("unexpected PopupEntry variant"),
         })
         .collect()
 }
@@ -138,6 +139,11 @@ fn filename_sanitization_and_magic_byte_inference_cover_all_formats() {
     assert_eq!(infer_image_ext(b"GIF89a..."), "gif");
     assert_eq!(infer_image_ext(b"\x00\x00\x00\x1cftypavif\x00\x00"), "avif");
     assert_eq!(infer_image_ext(b"\x00\x00\x00\x1cftypavis\x00\x00"), "avif");
+    assert_eq!(infer_image_ext(&[0xFF, 0x0A, 0x08, 0x10]), "jxl");
+    assert_eq!(
+        infer_image_ext(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A]),
+        "jxl"
+    );
     assert_eq!(infer_image_ext(b"\x1F\x8B\x08\x00"), "svgz");
     assert_eq!(infer_image_ext(b"  <svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), "svg");
     assert_eq!(infer_image_ext(b"<?xml version=\"1.0\"?><svg></svg>"), "svg");
@@ -287,7 +293,7 @@ fn runtime_image_menu_copy_save_address_linked_and_overrides() {
     rt.frame(0.0);
     let copied = clip.content().unwrap().image().cloned().expect("copied PNG");
     assert_eq!(copied.size(), (4, 3));
-    assert_eq!(crate::image::png_rgba8(copied.png()).unwrap().into_raw(), rgba);
+    assert_eq!(crate::tooling::test_png::load_from_memory(copied.png()).unwrap().into_raw(), rgba);
     assert!(!rt.frame(1.0 / 60.0), "idle after copy-image");
 
     // 2. Copy Image Address writes the validated URL to clipboard.
@@ -335,7 +341,7 @@ fn runtime_image_menu_copy_save_address_linked_and_overrides() {
     let tree = rt.accessibility_tree();
     assert!(
         tree.nodes.iter().any(|(_, n)| {
-            n.live() == Some(accesskit::Live::Assertive)
+            n.live() == Some(rune_a11y::Live::Assertive)
                 && n.label().is_some_and(|v| v.contains("Couldn't copy image"))
         }),
         "copy image failure must be announced rather than silent",
@@ -460,10 +466,10 @@ fn broken_image_disabled_inert_keyboard_touch_accesskit_and_labels() {
     // 4. AccessKit advertises ShowContextMenu and dispatches it.
     let tree = rt.accessibility_tree();
     let node = tree.nodes.iter().find(|(_, n)| n.label() == Some("Photo")).expect("Photo a11y node");
-    assert!(node.1.supports_action(accesskit::Action::ShowContextMenu));
-    let req = accesskit::ActionRequest {
-        action: accesskit::Action::ShowContextMenu,
-        target_tree: accesskit::TreeId::ROOT,
+    assert!(node.1.supports_action(rune_a11y::Action::ShowContextMenu));
+    let req = rune_a11y::ActionRequest {
+        action: rune_a11y::Action::ShowContextMenu,
+        target_tree: rune_a11y::TreeId::ROOT,
         target_node: node.0,
         data: None,
     };
@@ -625,5 +631,5 @@ fn save_path_active_descendant_64mp_limit_and_linux_popup_fallback() {
     fb.frame(0.0);
     let copied = clip.content().unwrap().image().cloned().expect("copied PNG via fallback");
     assert_eq!(copied.size(), (4, 3));
-    assert_eq!(crate::image::png_rgba8(copied.png()).unwrap().into_raw(), rgba);
+    assert_eq!(crate::tooling::test_png::load_from_memory(copied.png()).unwrap().into_raw(), rgba);
 }

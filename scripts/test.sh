@@ -12,8 +12,12 @@ case "$(uname -s)" in
   *) platform="$(uname -s)" ;;
 esac
 
+# The rows the arguments can run: a unit test's with --lib, an integration test's with --test.
+kind=
+for arg in "$@"; do case "$arg" in --lib | --test) kind="$arg" ;; esac; done
+
 upstream_red() {
-  awk -F'|' -v platform="$platform" '
+  awk -F'|' -v platform="$platform" -v kind="$kind" '
     /^## / { inside = $0 == "## Upstream'"'"'s failing tests"; table = 0; next }
     !inside || !/^\|/ { next }
     /^\|[- |]*$/ { table = 1; next }
@@ -27,6 +31,7 @@ upstream_red() {
       }
       row_platform = $3; gsub(/^ +| +$/, "", row_platform)
       if (row_platform != platform) next
+      if (kind == "--lib" && test ~ /^crates\// || kind == "--test" && test !~ /^crates\//) next
       if (test ~ /^crates\//) {
         name = index(test, "::") ? substr(test, index(test, "::") + 2) : ""
         n = split(substr(test, 1, length(test) - length(name) - (name == "" ? 3 : 5)), part, "/")

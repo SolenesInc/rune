@@ -12,8 +12,7 @@ mod mac {
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
-    use objc2::{class, msg_send, runtime::AnyObject};
-    use objc2_foundation::NSString;
+    use rune_objc::{AnyObject, NSString, class, msg_send};
     use rune::*;
     use crate::macos_support::{activate_helper, app_active, frontmost_pid, on_main, wait};
 
@@ -30,8 +29,8 @@ mod mac {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let window: *mut AnyObject = msg_send![app, keyWindow];
             if window.is_null() { return None }
-            let title: *mut NSString = msg_send![window, title];
-            (!title.is_null()).then(|| (*title).to_string())
+            let title: *const AnyObject = msg_send![window, title];
+            (!title.is_null()).then(|| NSString::read_ptr(title))
         }
     }
 
@@ -73,9 +72,9 @@ mod mac {
             .accessory().windowless();
         let main = app.handle();
         let (_, settings) = app.window(WindowSpec::new("settings", AppSpec::new(SETTINGS_TITLE, (240.0, 120.0), || (), view))
-            .options(WindowOptions { visible: false, ..Default::default() }));
+            .options(WindowOptions::default().visible(false)));
         let (_, launcher) = app.window(WindowSpec::new("launcher", AppSpec::new("open activates launcher", (240.0, 80.0), || (), view))
-            .configured_options(WindowOptions::launcher_panel()));
+            .options(WindowOptions::launcher_panel()));
         let overlay = app.overlay(OverlaySpec::new("open activates overlay", (200.0, 60.0), view), ());
         let result = std::sync::Arc::new(Mutex::new(None));
         let out = result.clone();

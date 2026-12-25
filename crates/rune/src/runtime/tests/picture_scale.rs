@@ -19,7 +19,7 @@ fn text_inside_a_scale_draws_at_that_size() {
     // Device px: the glyphs' bounding box, and whether all of them sample their atlas 1:1
     // (neither filtered atlas masks nor moving outline glyphs).
     fn glyphs(rt: &Runtime<State>) -> ([f32; 4], bool) {
-        let gs: Vec<_> = rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).collect();
+        let gs: Vec<_> = rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)).collect();
         assert!(gs.len() >= 10, "the label draws its glyphs");
         let b = gs.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, q| {
             [b[0].min(q.rect[0]), b[1].min(q.rect[1]), b[2].max(q.rect[0] + q.rect[2]), b[3].max(q.rect[1] + q.rect[3])]
@@ -150,7 +150,7 @@ fn a_changing_static_scale_keeps_the_glyph_atlas_bounded() {
             .child(el().key("card").size(200.0, 80.0).scale(s.k).scale_motion(rune_motion::Curve::Instant)
                 .child(crate::el::text("Hamburgefonstiv")))
     }
-    let crisp = |rt: &Runtime<State>| rt.instances.iter().filter(|q| q.params[1] == KIND_GLYPH).all(|q| q.uv[2] == 0.0 && q.radii[3] == 0.0);
+    let crisp = |rt: &Runtime<State>| rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)).all(|q| q.uv[2] == 0.0 && q.radii[3] == 0.0);
     let mut rt = Runtime::new(State { k: 1.0 }, view, (300.0, 200.0), Env::new(true, 2.0));
     rt.frame(0.0);
     let rest = rt.text.atlas.glyph_entries();
@@ -186,7 +186,7 @@ fn a_held_press_scale_keeps_its_hover_and_a_scroll_cancels_it() {
     }
     let mut rt = Runtime::new(State { pressed: Vec::new() }, view, (200.0, 200.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("b0")).unwrap().id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("b0")).unwrap().id;
     // Held at its right edge, which the shrunk row no longer covers: still hovered.
     rt.pointer_move(199.0, 20.0);
     rt.pointer_down(199.0, 20.0);
@@ -373,7 +373,7 @@ fn press_offset_shifts_subtree_keeps_rest_hits_cancels_on_scroll_and_respects_re
     // 3. Cached subtree invalidates when instant press_offset changes.
     let cache_sig = |rt: &Runtime<State>| -> [u32; 4] {
         rt.instances.iter()
-            .find(|i| i.params[1] == crate::render::KIND_LAYER && i.params[3] == 1.0)
+            .find(|i| i.kind() == Some(crate::render::Kind::Layer) && i.params[3] == 1.0)
             .expect("cached layer marker")
             .uv.map(f32::to_bits)
     };
@@ -410,7 +410,7 @@ fn press_offset_shifts_subtree_keeps_rest_hits_cancels_on_scroll_and_respects_re
     }
     let mut srt = Runtime::new((), scroll_view, (200.0, 200.0), Env::new(true, 1.0));
     srt.frame(0.0);
-    let id = srt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("b0")).unwrap().id;
+    let id = srt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("b0")).unwrap().id;
     srt.pointer_move(100.0, 20.0);
     srt.pointer_down(100.0, 20.0);
     for _ in 0..30 { srt.frame(1.0 / 120.0); }
@@ -560,4 +560,234 @@ fn pictures_in_an_exit_wake_until_it_ends() {
     child.set(1, 1, vec![2; 4]);
     assert_eq!(wakes.load(Relaxed), 2, "gone pictures stay asleep");
     assert!(!rt.live_pending());
+}
+
+#[test]
+fn pixels_fit_source_point_matches_emitted_instances_and_cpu_rasterizer() {
+    use crate::render::cpu_boot::{Scene, Target, paint};
+    use crate::{Align, ImageFilter, Pixels, SurfaceFit, SurfacePlace, Tx};
+
+    assert_eq!(std::mem::size_of::<El>(), 160);
+    assert!(std::mem::size_of::<Tx>() <= 400);
+
+    // 1. Emitted KIND_IMAGE rect matches placement_scaled across scales, modes, anchors, and unscaled.
+    let wide = Pixels::new();
+    wide.set(15, 5, [200, 100, 50, 255].repeat(15 * 5));
+    const ORIGIN: [f32; 2] = [8.0, 12.0];
+    const ELEM: [f32; 2] = [20.0, 20.0];
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        for fit in [SurfaceFit::Fit, SurfaceFit::Fill] {
+            for place in [
+                SurfacePlace::CENTRED,
+                SurfacePlace::anchored(Align::Start, Align::End),
+                SurfacePlace::anchored(Align::End, Align::Start),
+                SurfacePlace::CENTRED.with_unscaled(true),
+            ] {
+                let mut rt = Runtime::new(
+                    (wide.clone(), fit, place),
+                    |(px, fit, place), _| {
+                        el().size(64.0, 64.0).child(
+                            el().absolute(ORIGIN[0], ORIGIN[1])
+                                .size(ELEM[0], ELEM[1])
+                                .pixels_fit(px, *fit)
+                                .surface_anchor(place.anchor[0], place.anchor[1])
+                                .surface_unscaled(place.unscaled)
+                                .image_filter(ImageFilter::Nearest),
+                        )
+                    },
+                    (64.0, 64.0),
+                    Env::new(true, scale),
+                );
+                rt.frame(0.0);
+                let inst = rt
+                    .instances
+                    .iter()
+                    .find(|q| q.kind() == Some(crate::render::Kind::Image))
+                    .expect("expected KIND_IMAGE instance");
+                let (want_rect, _) = fit
+                    .placement_scaled(place, ELEM, wide.size(), scale)
+                    .expect("valid placement");
+                let got_local = [
+                    inst.rect[0] / scale - ORIGIN[0],
+                    inst.rect[1] / scale - ORIGIN[1],
+                    inst.rect[2] / scale,
+                    inst.rect[3] / scale,
+                ];
+                for k in 0..4 {
+                    assert!(
+                        (got_local[k] - want_rect[k]).abs() < 1e-4,
+                        "scale={scale} fit={fit:?} place={place:?} rect[{k}]: got {}, want {}",
+                        got_local[k],
+                        want_rect[k],
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Per-pixel CPU rasterizer parity on odd-ratio snapped Fit (letterbox & pillarbox) and unscaled.
+    let cases = [
+        (SurfaceFit::Fit, SurfacePlace::CENTRED, (9u32, 3u32), [10.0f32, 10.0], 1.0f32),
+        (SurfaceFit::Fit, SurfacePlace::CENTRED, (9, 3), [10.0, 10.0], 2.0),
+        (SurfaceFit::Fit, SurfacePlace::anchored(Align::Start, Align::End), (3, 9), [10.0, 10.0], 1.0),
+        (SurfaceFit::Fit, SurfacePlace::CENTRED.with_unscaled(true), (5, 3), [10.0, 10.0], 1.0),
+        (SurfaceFit::Fit, SurfacePlace::CENTRED.with_unscaled(true), (5, 3), [8.0, 8.0], 2.0),
+    ];
+    let bg = [0u8, 0, 0, 255];
+    for (fit, place, (iw, ih), size_pt, scale) in cases {
+        let mut rgba = Vec::with_capacity((iw * ih * 4) as usize);
+        for y in 0..ih {
+            for x in 0..iw {
+                rgba.extend_from_slice(&[(x * 23 + 17) as u8, (y * 29 + 31) as u8, 211, 255]);
+            }
+        }
+        let px = Pixels::from_rgba(iw, ih, rgba);
+        let mut rt = Runtime::new(
+            (px, fit, place, size_pt),
+            |(px, fit, place, size_pt), _| {
+                el().size(size_pt[0], size_pt[1])
+                    .pixels_fit(px, *fit)
+                    .surface_anchor(place.anchor[0], place.anchor[1])
+                    .surface_unscaled(place.unscaled)
+                    .image_filter(ImageFilter::Nearest)
+            },
+            (size_pt[0], size_pt[1]),
+            Env::new(true, scale),
+        );
+        rt.set_srgb_blend(true);
+        rt.frame(0.0);
+        let (pw, ph) = ((size_pt[0] * scale).round() as u32, (size_pt[1] * scale).round() as u32);
+        let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (pw, ph), [0.0, 0.0, 0.0, 1.0])
+            .srgb_blend(true).spatial_nodes(rt.spatial_nodes());
+        let mut buf = vec![0u8; (pw * ph * 4) as usize];
+        paint(&scene, &mut Target::new(&mut buf, pw, ph), 1).expect("cpu_boot paint succeeds");
+
+        for py in 0..ph {
+            for px_i in 0..pw {
+                let off = ((py * pw + px_i) * 4) as usize;
+                // cpu_boot::Target stores pixels in BGRA byte order.
+                let drawn = [buf[off + 2], buf[off + 1], buf[off], buf[off + 3]];
+                let logical_pt = [(px_i as f32 + 0.5) / scale, (py as f32 + 0.5) / scale];
+                match fit.source_point_scaled(place, size_pt, (iw, ih), logical_pt, scale) {
+                    None => assert_eq!(
+                        drawn, bg,
+                        "expected letterbox bg at ({px_i},{py}) scale={scale} place={place:?} img=({iw},{ih})",
+                    ),
+                    Some([sx, sy]) => {
+                        let tx = (sx.floor() as u32).min(iw - 1);
+                        let ty = (sy.floor() as u32).min(ih - 1);
+                        let want = [(tx * 23 + 17) as u8, (ty * 29 + 31) as u8, 211, 255];
+                        assert_eq!(
+                            drawn, want,
+                            "texel mismatch at ({px_i},{py}) -> ({sx},{sy}) = ({tx},{ty}) scale={scale} place={place:?}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pixels_fit_exact_aspect_covers_snapped_box_without_slivers_or_jitter() {
+    use crate::{Color, Live, Pixels, SurfaceFit, Tx};
+
+    assert_eq!(std::mem::size_of::<El>(), 160);
+    assert!(std::mem::size_of::<Tx>() <= 400);
+
+    // 1. Exact #4420 repro: 16:9 image pinned inside a 590 x 331.875 box at (8.0, 117.6), 1x.
+    let px_16_9 = Pixels::from_rgba(16, 9, [240, 80, 40, 255].repeat(16 * 9));
+    let mut rt = Runtime::new(
+        px_16_9.clone(),
+        |px, _| {
+            el().size(800.0, 600.0).child(
+                el().absolute(8.0, 117.6)
+                    .size(590.0, 331.875)
+                    .fill(Color::BLACK)
+                    .child(
+                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_fit(px, SurfaceFit::Fit),
+                    ),
+            )
+        },
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let box_rect = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.fill[3] > 0.0).unwrap().rect;
+    let img_rect = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Image)).unwrap().rect;
+    assert_eq!(box_rect, [8.0, 118.0, 590.0, 331.0]);
+    assert_eq!(img_rect, box_rect, "16:9 image must cover snapped box with no left/right slivers");
+
+    // 2. Sweep fractional DPI scales, odd logical sizes, pan offsets, and zoom factors: zero slivers.
+    struct Board {
+        px: Pixels,
+        rect: Live<[f32; 4]>,
+    }
+    fn board_view(s: &Board, _: &mut Cx<Board>) -> El {
+        el().size(1200.0, 900.0)
+            .child(
+                el().key("bg")
+                    .absolute(0.0, 0.0)
+                    .size(100.0, 100.0)
+                    .live_rect(&s.rect)
+                    .fill(Color::BLACK),
+            )
+            .child(
+                el().key("img")
+                    .absolute(0.0, 0.0)
+                    .size(100.0, 100.0)
+                    .live_rect(&s.rect)
+                    .pixels_fit(&s.px, SurfaceFit::Fit),
+            )
+    }
+    let px_odd = Pixels::from_rgba(31, 13, [40, 200, 120, 255].repeat(31 * 13));
+    for (px, iw, ih) in [(px_16_9.clone(), 16.0f32, 9.0f32), (px_odd, 31.0, 13.0)] {
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let live = Live::new([8.0, 117.6, 590.0, 590.0 * ih / iw]);
+            let mut rt = Runtime::new(
+                Board { px: px.clone(), rect: live.clone() },
+                board_view,
+                (1200.0, 900.0),
+                Env::new(true, scale),
+            );
+            for (i, w) in [17.0f32, 55.5, 101.3, 199.7, 333.0, 590.0, 591.0].into_iter().enumerate() {
+                let h = w * ih / iw;
+                for step in 0..8 {
+                    let x = 7.0 + step as f32 * 0.13 + i as f32 * 0.07;
+                    let y = 11.0 + ((step * 3 + 1) % 8) as f32 * 0.13;
+                    live.set([x, y, w, h]);
+                    rt.frame(1.0 / 60.0);
+                    let bg = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.fill[3] > 0.0).unwrap().rect;
+                    let im = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Image)).unwrap().rect;
+                    assert_eq!(
+                        im, bg,
+                        "sliver at scale={scale} aspect=({iw}x{ih}) pos=({x},{y}) size=({w},{h}): bg={bg:?} im={im:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Genuinely letterboxed 16:9 image inside a 4:3 box panning horizontally: constant height, no width sliver.
+    let live = Live::new([10.0, 20.0, 589.4, 442.05]);
+    let mut rt = Runtime::new(
+        Board { px: px_16_9, rect: live.clone() },
+        board_view,
+        (1200.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    let mut widths_seen = (false, false);
+    for step in 0..10 {
+        live.set([10.0 + step as f32 * 0.1, 20.0, 589.4, 442.05]);
+        rt.frame(1.0 / 60.0);
+        let bg = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.fill[3] > 0.0).unwrap().rect;
+        let im = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Image)).unwrap().rect;
+        widths_seen.0 |= bg[2] == 589.0;
+        widths_seen.1 |= bg[2] == 590.0;
+        assert_eq!(im[0], bg[0], "step {step}: unexpected left pillarbox");
+        assert_eq!(im[2], bg[2], "step {step}: unexpected right pillarbox");
+        assert_eq!(im[3], 332.0, "step {step}: letterboxed height jittered during horizontal pan: {im:?}");
+    }
+    assert_eq!(widths_seen, (true, true), "pan must exercise both 589 px and 590 px snapped widths");
 }

@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
-use crate::PointerButton;
+use crate::{PointerButton, Tx};
 use crate::el::{Cursor, ScrollSpec, text, text_input};
 
 #[derive(Default)]
@@ -125,12 +125,12 @@ fn on_button_yields_to_pointer_buttons_on_middle_press_and_middle_links() {
                 el().key("opt-back")
                     .size(200.0, 50.0)
                     .pointer_buttons([PointerButton::Back])
-                    .on_press_tx(|s: &mut PriorityState, _| s.log.push("press:back")),
+                    .on_press(|s: &mut PriorityState, _: &mut Tx| s.log.push("press:back")),
             )
             .child(
                 el().key("mid-press")
                     .size(200.0, 50.0)
-                    .on_middle_press(|s: &mut PriorityState, _| s.log.push("middle-press")),
+                    .on_middle_press(|s: &mut PriorityState| s.log.push("middle-press")),
             )
             .child(
                 text("open link")
@@ -369,11 +369,11 @@ fn on_button_on_root_preserves_blur_press_cursor_text_selection_and_a11y() {
     assert!(rt.core().has_nonempty_selection(), "selectable text inside an on_button root still selects");
 
     // 4. Accessibility & web mirror: root keeps default role ("group"), not focusable, and web page text stays selectable.
-    let root_node = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("root")).unwrap();
-    assert_eq!(root_node.role, "group");
+    let root_node = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("root")).unwrap();
+    assert_eq!(root_node.role(), "group");
     assert!(!root_node.focus.enabled);
     rt.core_mut().page_mode();
-    let plain_i = rt.tree.nodes.iter().position(|n| n.key.as_deref() == Some("plain")).unwrap();
+    let plain_i = rt.tree.find_slot(|n| n.key.as_deref() == Some("plain")).unwrap();
     assert!(rt.core().page_text_selects()[plain_i], "on_button on root must not disable web page text selection");
 
     // 5. Back/Forward side buttons still work anywhere on root.
@@ -444,7 +444,7 @@ fn synthetic_back_forward_press_release_pair_reaches_on_button_and_pointer_butto
                 el().key("opt-nav")
                     .size(120.0, 80.0)
                     .pointer_buttons([PointerButton::Back, PointerButton::Forward])
-                    .on_press_tx(|s: &mut NavState, tx| s.opt_in_log.push(tx.button())),
+                    .on_press(|s: &mut NavState, tx: &mut Tx| s.opt_in_log.push(tx.button())),
             )
             .child(el().key("body").size(300.0, 120.0))
     }

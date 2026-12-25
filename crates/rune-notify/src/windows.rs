@@ -11,93 +11,208 @@
 
 #![allow(unsafe_code)]
 
-use std::sync::Mutex;
+mod com;
+mod payload;
+mod toast;
+mod vtbl;
+mod winrt;
 
-use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
-use windows::UI::Notifications::{NotificationSetting, ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
-use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoInitializeEx, CoRegisterClassObject, IClassFactory, IClassFactory_Impl, REGCLS_MULTIPLEUSE};
-use windows::Win32::UI::Notifications::{INotificationActivationCallback, INotificationActivationCallback_Impl, NOTIFICATION_USER_INPUT_DATA};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+#[cfg(test)]
+pub(super) use com::NotificationSetting;
+#[cfg(test)]
+pub(super) use payload::xml;
+pub(super) use payload::{click_from_url, decode, xml_with_images};
+#[cfg(test)]
+pub(super) use toast::delivered_for_app;
+pub(super) use toast::{delivered, post, remove, remove_group, set_click_retention};
+#[cfg(test)]
+pub(super) use vtbl::IToastNotification;
+#[cfg(test)]
+pub(super) use winrt::{
+    create_toast_notification, load_xml, new_xml_document, on_toast_activated,
+    remove_toast_activated, set_toast_group, set_toast_tag, toast_group, toast_tag,
 };
-use windows::core::{BOOL, HSTRING, IInspectable, Interface, Ref};
 
-use super::{Click, Identity, Notification, Permission};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::mpsc::Sender;
 
-/// Every toast this process posts goes in one group, so `remove` finds it by its tag.
-const GROUP: &str = "rune";
-/// Toasts kept alive for their click handlers; the oldest goes first.
-const KEEP: usize = 64;
-/// Windows caps a toast's tag at 64 characters.
-const TAG_MAX: usize = 64;
+use rune_core::com::winrt::{RO_INIT_MULTITHREADED, RoGuard, ro_initialize};
+use rune_core::com::{ComPtr, HResult};
+use rune_core::win_reg::CURRENT_USER;
+use rune_win32::Win32::Foundation::{ERROR_NOT_FOUND, HWND, LPARAM, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use rune_win32::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoInitializeEx, CoRegisterClassObject,
+    CoUninitialize, REGCLS_MULTIPLEUSE,
+};
+use rune_win32::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
+};
+use rune_win32::Win32::UI::Shell::{
+    QUERY_USER_NOTIFICATION_STATE, QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
+    SetCurrentProcessExplicitAppUserModelID, ShellExecuteW,
+};
+use rune_win32::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+use rune_win32::core::{BOOL, PCWSTR, w};
+
+use super::interruptions;
+use super::windows_format::{self, ApartmentGuard, MtaDispatcher, MtaTask};
+use super::{Click, Identity, Permission};
+use com::{ActivatorFactory, NotificationSetting as Setting, NotificationUserInputData, parse_guid, pcwstr_to_string, wide_nul};
+use vtbl::IToastNotifier;
+
+const _: () = assert!(HResult::from_win32(ERROR_NOT_FOUND).0 == windows_format::HRESULT_ERROR_NOT_FOUND);
+const _: () = assert!(RPC_E_CHANGED_MODE == windows_format::HRESULT_RPC_E_CHANGED_MODE);
+const _: () = assert!(S_OK == windows_format::HRESULT_S_OK);
+const _: () = assert!(S_FALSE == windows_format::HRESULT_S_FALSE);
+const _: () = assert!(QUNS_ACCEPTS_NOTIFICATIONS == interruptions::QUNS_ACCEPTS_NOTIFICATIONS);
 
 static APP_ID: Mutex<Option<String>> = Mutex::new(None);
 /// `Identity::activation`'s scheme, lowercased.
 static SCHEME: Mutex<Option<String>> = Mutex::new(None);
-/// The host of a notification link.
-const HOST: &str = "notification";
-/// The user-info key a button's arguments carry the notification's id under.
-const ID: &str = "rune.id";
-
-struct Posted {
-    id: String,
-    tag: String,
-    /// Held so its `Activated` handler stays wired.
-    _toast: ToastNotification,
-}
-
-static POSTED: Mutex<Vec<Posted>> = Mutex::new(Vec::new());
 
 fn app_id() -> Option<String> {
     APP_ID.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn scheme() -> Option<String> {
+    SCHEME.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub(super) fn registered() -> bool {
     app_id().is_some()
 }
 
-pub(super) fn permission() -> Permission {
-    let Some(app) = app_id() else {
-        return Permission::Unavailable;
-    };
-    let Ok(notifier) = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&app)) else {
-        return Permission::Unavailable;
-    };
-    match notifier.Setting() {
-        Ok(setting) => permission_from_setting(setting),
-        Err(_) => Permission::Unavailable,
+/// Ensures the calling thread belongs to a WinRT apartment for the current scope.
+///
+/// Joins the multithreaded apartment (`RO_INIT_MULTITHREADED`) so uninitialized worker threads do
+/// not create an unpumped STA window, reuses any existing STA/other apartment when `RoInitialize`
+/// returns `RPC_E_CHANGED_MODE` without uninitializing it on drop, and returns `None` on other
+/// errors.
+pub(super) fn enter_winrt_apartment() -> Option<ApartmentGuard<impl FnOnce() + 'static>> {
+    let slot: Rc<Cell<Option<RoGuard>>> = Rc::new(Cell::new(None));
+    let slot_uninit = Rc::clone(&slot);
+    ApartmentGuard::enter(
+        || match ro_initialize(RO_INIT_MULTITHREADED) {
+            Ok(guard) => {
+                slot.set(Some(guard));
+                S_OK
+            }
+            Err(err) => err.code(),
+        },
+        move || {
+            drop(slot_uninit.take());
+        },
+    )
+}
+
+static WINRT_MTA: MtaDispatcher = MtaDispatcher::new();
+pub(super) const WINRT_MTA_THREAD_NAME: &str = "rune-toast-winrt";
+
+/// Runs `f` synchronously on the dedicated persistent WinRT MTA worker thread so the caller's
+/// thread (such as an STA/OLE UI thread) never enters or tears down a WinRT MTA apartment and
+/// retained toast objects remain valid for the life of the process.
+pub(super) fn run_in_winrt_mta<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    WINRT_MTA.run_sync(WINRT_MTA_THREAD_NAME, enter_winrt_apartment, f)
+}
+
+/// Enqueues `task` on the dedicated persistent WinRT MTA worker thread without blocking the
+/// caller, returning `Err(task)` without dropping `task` if the worker is unavailable.
+pub(super) fn try_run_in_winrt_mta_async(task: MtaTask) -> Result<(), MtaTask> {
+    WINRT_MTA.try_run_async(WINRT_MTA_THREAD_NAME, enter_winrt_apartment, task)
+}
+
+/// Runs `task` synchronously on the dedicated persistent WinRT MTA worker thread, returning
+/// `Err(task)` without dropping `task` if the worker is unavailable.
+pub(super) fn try_run_in_winrt_mta_sync(task: MtaTask) -> Result<(), MtaTask> {
+    WINRT_MTA.try_run_sync_unit(WINRT_MTA_THREAD_NAME, enter_winrt_apartment, task)
+}
+
+/// Invokes an async query callback exactly once: [`Self::deliver`] passes the query result,
+/// and [`Drop`] passes the fallback value if the queued MTA task is dropped before delivery
+/// (when the worker is unavailable, the channel disconnects, or the WinRT query panics).
+pub(super) struct CallbackGuard<F: FnOnce(T), T>(Option<(F, T)>);
+
+impl<F: FnOnce(T), T> CallbackGuard<F, T> {
+    pub(super) fn new(cb: F, fallback: T) -> Self {
+        Self(Some((cb, fallback)))
+    }
+
+    pub(super) fn deliver(mut self, value: T) {
+        if let Some((cb, _fallback)) = self.0.take() {
+            cb(value);
+        }
     }
 }
 
-pub(super) fn permission_from_setting(setting: NotificationSetting) -> Permission {
+impl<F: FnOnce(T), T> Drop for CallbackGuard<F, T> {
+    fn drop(&mut self) {
+        if let Some((cb, fallback)) = self.0.take() {
+            // Catch panics in the fallback callback so an unwind during a WinRT query panic
+            // cannot trigger a double-panic process abort.
+            crate::caught("a Windows notification query fallback", (), || cb(fallback));
+        }
+    }
+}
+
+pub(super) fn permission(cb: impl FnOnce(Permission) + Send + 'static) {
+    let Some(app) = app_id() else {
+        cb(Permission::Unavailable);
+        return;
+    };
+    permission_for_app(app, cb);
+}
+
+pub(super) fn permission_for_app(app: String, cb: impl FnOnce(Permission) + Send + 'static) {
+    let guard = CallbackGuard::new(cb, Permission::Unavailable);
+    drop(try_run_in_winrt_mta_async(Box::new(move || {
+        let perm = winrt::create_toast_notifier_with_id(&app)
+            .map_or(Permission::Unavailable, |notifier| notifier_permission(&notifier));
+        guard.deliver(perm);
+    })));
+}
+
+fn notifier_permission(notifier: &ComPtr<IToastNotifier>) -> Permission {
+    match winrt::notifier_setting(notifier) {
+        Ok(setting) => permission_from_setting(setting),
+        Err(err) => permission_from_setting_error(err),
+    }
+}
+
+pub(super) fn permission_from_setting(setting: Setting) -> Permission {
     match setting {
-        NotificationSetting::Enabled => Permission::Allowed,
-        NotificationSetting::DisabledForApplication
-        | NotificationSetting::DisabledForUser
-        | NotificationSetting::DisabledByGroupPolicy
-        | NotificationSetting::DisabledByManifest => Permission::Denied,
+        Setting::ENABLED => Permission::Allowed,
+        Setting::DISABLED_FOR_APPLICATION
+        | Setting::DISABLED_FOR_USER
+        | Setting::DISABLED_BY_GROUP_POLICY
+        | Setting::DISABLED_BY_MANIFEST => Permission::Denied,
         _ => Permission::Unavailable,
     }
 }
 
+pub(super) fn permission_from_setting_error(hr: HResult) -> Permission {
+    windows_format::permission_from_setting_error_code(hr.0)
+}
+
 pub(super) fn register(identity: &Identity) -> Result<(), String> {
     check_id(&identity.id)?;
-    let key = windows_registry::CURRENT_USER
-        .create(format!("Software\\Classes\\AppUserModelId\\{}", identity.id))
+    let key = CURRENT_USER
+        .create(&["Software\\Classes\\AppUserModelId\\", identity.id.as_str()].concat())
         .map_err(|e| format!("AppUserModelId key: {e}"))?;
-    let name = if identity.name.is_empty() { &identity.id } else { &identity.name };
-    key.set_string("DisplayName", name).map_err(|e| format!("DisplayName: {e}"))?;
-    match &identity.icon {
-        Some(icon) => key.set_string("IconUri", icon.to_string_lossy()).map_err(|e| format!("IconUri: {e}"))?,
-        None => {
-            _ = key.remove_value("IconUri");
-        }
-    }
+    let name = windows_format::display_name(identity);
+    windows_format::write_app_id_values(
+        identity,
+        |value_name, value| key.set_string(value_name, value),
+        |value_name, e| format!("{value_name}: {e}"),
+    )?;
     if let Some(scheme) = &identity.scheme {
         register_scheme(scheme, name)?;
     }
@@ -110,8 +225,11 @@ pub(super) fn adopt(identity: &Identity) -> Result<(), String> {
     check_id(&identity.id)?;
     let scheme = identity.scheme.as_deref().map(valid_scheme).transpose()?;
     if app_id().as_deref() != Some(identity.id.as_str()) {
-        // SAFETY: the HSTRING outlives the call, which copies it.
-        unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(&identity.id)) }.map_err(|e| format!("SetCurrentProcessExplicitAppUserModelID: {e}"))?;
+        let wide = wide_nul(&identity.id);
+        // SAFETY: `wide` is NUL-terminated UTF-16 and outlives the call, which copies it.
+        HResult(unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) })
+            .ok()
+            .map_err(|e| format!("SetCurrentProcessExplicitAppUserModelID: {e}"))?;
     }
     *SCHEME.lock().unwrap_or_else(|e| e.into_inner()) = scheme;
     *APP_ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(identity.id.clone());
@@ -127,10 +245,7 @@ fn check_id(id: &str) -> Result<(), String> {
 
 /// `scheme` lowercased, when it's a URL scheme.
 fn valid_scheme(scheme: &str) -> Result<String, String> {
-    let valid = scheme.len() >= 2
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    if !valid {
+    if !crate::protocol::is_valid_scheme(scheme) {
         return Err(format!("not a URL scheme: {scheme:?}"));
     }
     Ok(scheme.to_ascii_lowercase())
@@ -141,174 +256,140 @@ fn register_scheme(scheme: &str, name: &str) -> Result<(), String> {
     let scheme = valid_scheme(scheme)?;
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
     let exe = exe.to_string_lossy();
-    let classes = windows_registry::CURRENT_USER.create(format!("Software\\Classes\\{scheme}")).map_err(|e| format!("{scheme} key: {e}"))?;
-    classes.set_string("", format!("URL:{name}")).map_err(|e| format!("{scheme}: {e}"))?;
-    classes.set_string("URL Protocol", "").map_err(|e| format!("{scheme} URL Protocol: {e}"))?;
+    let classes = CURRENT_USER
+        .create(&["Software\\Classes\\", scheme.as_str()].concat())
+        .map_err(|e| scheme_err(&scheme, " key", &e))?;
+    classes.set_string("", &["URL:", name].concat()).map_err(|e| scheme_err(&scheme, "", &e))?;
+    classes.set_string("URL Protocol", "").map_err(|e| scheme_err(&scheme, " URL Protocol", &e))?;
     let set = |path: &str, value: String| {
-        classes.create(path).and_then(|k| k.set_string("", value)).map_err(|e| format!("{scheme}\\{path}: {e}"))
+        classes
+            .create(path)
+            .and_then(|k| k.set_string("", &value))
+            .map_err(|e| scheme_err(&scheme, &["\\", path].concat(), &e))
     };
-    set("DefaultIcon", format!("\"{exe}\",0"))?;
-    set("shell\\open\\command", format!("\"{exe}\" \"%1\""))?;
+    set("DefaultIcon", ["\"", &*exe, "\",0"].concat())?;
+    set("shell\\open\\command", ["\"", &*exe, "\" \"%1\""].concat())?;
     Ok(())
 }
 
-/// The scheme's link for `n`: its id in the path, its user info in the query.
-fn link(scheme: &str, n: &Notification) -> String {
-    format!("{scheme}://{HOST}/{}?{}", percent(&n.id), encode(&n.info))
-}
-
-pub(super) fn click_from_url(url: &str) -> Option<Click> {
-    let scheme = SCHEME.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-    let (head, rest) = url.trim().split_once("://")?;
-    let rest = rest.strip_prefix(HOST)?.strip_prefix('/')?;
-    if !head.eq_ignore_ascii_case(&scheme) {
-        return None;
-    }
-    let (id, query) = rest.split_once('?').unwrap_or((rest, ""));
-    Some(Click { id: unpercent(id.trim_end_matches('/')), info: decode(query) })
-}
-
-pub(super) fn post(n: &Notification) -> bool {
-    let Some(app) = app_id() else { return false };
-    let tag = tag(&n.id);
-    match show(&app, n, &tag) {
-        Ok(toast) => {
-            let mut posted = POSTED.lock().unwrap_or_else(|e| e.into_inner());
-            posted.retain(|p| p.tag != tag);
-            if posted.len() >= KEEP {
-                posted.remove(0);
-            }
-            posted.push(Posted { id: n.id.clone(), tag, _toast: toast });
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-fn show(app: &str, n: &Notification, tag: &str) -> windows::core::Result<ToastNotification> {
-    let scheme = SCHEME.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let doc = XmlDocument::new()?;
-    doc.LoadXml(&HSTRING::from(xml(n, scheme.as_deref())))?;
-    let toast = ToastNotification::CreateToastNotification(&doc)?;
-    toast.SetTag(&HSTRING::from(tag))?;
-    toast.SetGroup(&HSTRING::from(GROUP))?;
-    // With a scheme the body's click comes back as a link; a button's still comes here, unless
-    // the install's activator takes it (`serve`).
-    let links = scheme.is_some();
-    toast.Activated(&TypedEventHandler::new(move |sender: Ref<ToastNotification>, args: Ref<IInspectable>| {
-        // A WinRT event runs on COM's thread: a panic must not unwind through it, so it is logged
-        // and this one click is dropped.
-        super::caught("a toast click", Ok(()), || -> windows::core::Result<()> {
-            let tag = sender.ok()?.Tag()?.to_string_lossy();
-            let args = args.ok()?.cast::<ToastActivatedEventArgs>()?;
-            let mut info = decode(&args.Arguments()?.to_string_lossy());
-            if links && !info.iter().any(|(k, _)| k == super::ACTION) { return Ok(()); }
-            info.extend(typed(&args));
-            let id = POSTED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.tag == tag).map_or(tag, |p| p.id.clone());
-            super::deliver(Click { id, info });
-            Ok(())
-        })
-    }))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app))?.Show(&toast)?;
-    Ok(toast)
-}
-
-/// What the toast's text boxes held, under `rune.input.<id>`.
-fn typed(args: &ToastActivatedEventArgs) -> Vec<(String, String)> {
-    let Ok(set) = args.UserInput() else { return Vec::new() };
-    let Ok(all) = set.First() else { return Vec::new() };
-    let mut out = Vec::new();
-    while all.HasCurrent().unwrap_or(false) {
-        if let Ok(pair) = all.Current()
-            && let (Ok(key), Ok(value)) = (pair.Key(), pair.Value())
-            && let Ok(text) = value.cast::<windows::Foundation::IPropertyValue>().and_then(|v| v.GetString())
-        {
-            out.push((format!("{}{}", super::INPUT, key.to_string_lossy()), text.to_string_lossy()));
-        }
-        if !all.MoveNext().unwrap_or(false) { break; }
-    }
-    out
+/// Formats a registry failure under `scheme`'s keys (`<scheme><what>: <e>`); outlined off the registration path.
+#[cold]
+#[inline(never)]
+fn scheme_err(scheme: &str, what: &str, e: &dyn std::fmt::Display) -> String {
+    format!("{scheme}{what}: {e}")
 }
 
 /// The toast activator the install registered for the app (`CustomActivator` under its
 /// `AppUserModelId` key), read once, on the first toast.
 fn activator() -> Option<String> {
     static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    FOUND.get_or_init(|| {
-        let app = app_id()?;
-        windows_registry::CURRENT_USER.open(format!("Software\\Classes\\AppUserModelId\\{app}")).ok()?.get_string("CustomActivator").ok().filter(|c| !c.is_empty())
-    }).clone()
-}
-
-/// The activator's class: each object it makes takes one toast activation.
-#[windows::core::implement(IClassFactory)]
-struct Factory {
-    /// Where a wait (`wait`) takes its one activation; none when they go to the handler.
-    once: Option<std::sync::mpsc::Sender<Click>>,
-}
-
-impl IClassFactory_Impl for Factory_Impl {
-    fn CreateInstance(&self, outer: Ref<windows::core::IUnknown>, iid: *const windows::core::GUID, out: *mut *mut std::ffi::c_void) -> windows::core::Result<()> {
-        if outer.is_some() { return Err(windows::Win32::Foundation::CLASS_E_NOAGGREGATION.into()); }
-        let callback: INotificationActivationCallback = Callback { once: self.once.clone() }.into();
-        // SAFETY: COM's out parameter for the interface `iid` names.
-        unsafe { callback.query(iid, out).ok() }
-    }
-
-    fn LockServer(&self, _: BOOL) -> windows::core::Result<()> { Ok(()) }
-}
-
-#[windows::core::implement(INotificationActivationCallback)]
-struct Callback {
-    once: Option<std::sync::mpsc::Sender<Click>>,
-}
-
-impl INotificationActivationCallback_Impl for Callback_Impl {
-    fn Activate(&self, _: &windows::core::PCWSTR, args: &windows::core::PCWSTR, data: *const NOTIFICATION_USER_INPUT_DATA, count: u32) -> windows::core::Result<()> {
-        // COM calls this from its own threads: a panic must not unwind through this
-        // `extern "system"` frame, and dropping one activation beats aborting the process.
-        super::caught("a toast activation", Ok(()), || -> windows::core::Result<()> {
-            // SAFETY: COM hands a NUL-terminated string and `count` key/value pairs, alive for the call.
-            let (args, inputs) = unsafe {
-                let args = if args.is_null() { String::new() } else { args.to_string().unwrap_or_default() };
-                let inputs: Vec<(String, String)> = if data.is_null() { Vec::new() } else {
-                    std::slice::from_raw_parts(data, count as usize).iter()
-                        .map(|d| (format!("{}{}", super::INPUT, d.Key.to_string().unwrap_or_default()), d.Value.to_string().unwrap_or_default()))
-                        .collect()
-                };
-                (args, inputs)
-            };
-            let mut info = decode(&args);
-            info.extend(inputs);
-            let id = info.iter().find(|(k, _)| k == ID).map(|(_, v)| v.clone()).unwrap_or_default();
-            let click = Click { id, info };
-            match &self.once {
-                Some(once) => { once.send(click).ok(); }
-                None => super::deliver(click),
-            }
-            Ok(())
+    FOUND
+        .get_or_init(|| {
+            let app = app_id()?;
+            CURRENT_USER
+                .open(&["Software\\Classes\\AppUserModelId\\", app.as_str()].concat())
+                .ok()?
+                .get_string("CustomActivator")
+                .ok()
+                .filter(|c| !c.is_empty())
         })
-    }
+        .clone()
+}
+
+fn handle_activate(
+    once: &Mutex<Option<Sender<Click>>>,
+    args: PCWSTR,
+    data: *const NotificationUserInputData,
+    count: u32,
+) {
+    super::caught("a toast activation", (), || {
+        // SAFETY: COM hands a NUL-terminated string and `count` key/value pairs, alive for the call.
+        let (args, inputs) = unsafe {
+            let args = pcwstr_to_string(args);
+            let inputs: Vec<(String, String)> = if data.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(data, count as usize)
+                    .iter()
+                    .map(|d| {
+                        (
+                            [super::INPUT, pcwstr_to_string(d.key).as_str()].concat(),
+                            pcwstr_to_string(d.value),
+                        )
+                    })
+                    .collect()
+            };
+            (args, inputs)
+        };
+        let expected_scheme = scheme();
+        let Some(click) =
+            windows_format::parse_activation_args(&args, expected_scheme.as_deref(), inputs)
+        else {
+            return;
+        };
+        match once.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(tx) => {
+                tx.send(click).ok();
+            }
+            None => super::deliver(click),
+        }
+    });
 }
 
 /// Registers the activator's class `clsid` on a thread of its own, in the multithreaded
 /// apartment, so its calls arrive on COM's threads and nothing has to pump messages for them.
-pub(super) fn serve(clsid: &str, once: Option<std::sync::mpsc::Sender<Click>>) -> Result<(), String> {
-    let clsid = windows::core::GUID::try_from(clsid.trim_matches(|c| c == '{' || c == '}')).map_err(|_| format!("not a CLSID: {clsid}"))?;
+pub(super) fn serve(clsid: &str, once: Option<Sender<Click>>) -> Result<(), String> {
+    let clsid = parse_guid(clsid).ok_or_else(|| format!("not a CLSID: {clsid}"))?;
     let (ready, done) = std::sync::mpsc::channel();
-    std::thread::Builder::new().name("rune-toast-activator".into()).spawn(move || {
-        // SAFETY: this thread joins the multithreaded apartment and registers a class object it
-        // keeps for the life of the process (or of the wait).
-        let registered = unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok().and_then(|()| {
-                let factory: IClassFactory = Factory { once }.into();
-                CoRegisterClassObject(&clsid, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE)
+    std::thread::Builder::new()
+        .name("rune-toast-activator".into())
+        .spawn(move || {
+            // SAFETY: this thread joins the multithreaded apartment and registers a class object it
+            // keeps for the life of the process (or of the wait).
+            let init_hr = HResult(unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) });
+            let needs_uninit = if init_hr.is_ok() {
+                true
+            } else if init_hr == HResult::RPC_E_CHANGED_MODE {
+                false
+            } else {
+                ready.send(Err(init_hr.to_string())).ok();
+                return;
+            };
+            struct UninitGuard(bool, std::marker::PhantomData<*const ()>);
+            impl Drop for UninitGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        // SAFETY: balances the successful `CoInitializeEx` on this same thread.
+                        unsafe { CoUninitialize() };
+                    }
+                }
+            }
+            let _com = UninitGuard(needs_uninit, std::marker::PhantomData);
+            let factory = ActivatorFactory::create(once, handle_activate);
+            let clsid_sys = clsid.to_sys();
+            let mut cookie = 0u32;
+            // SAFETY: `clsid_sys`, `factory`, and `cookie` are valid for `CoRegisterClassObject`.
+            let registered = HResult(unsafe {
+                CoRegisterClassObject(
+                    &clsid_sys,
+                    factory.as_raw(),
+                    CLSCTX_LOCAL_SERVER,
+                    REGCLS_MULTIPLEUSE as u32,
+                    &mut cookie,
+                )
             })
-        };
-        ready.send(registered.map(|_| ()).map_err(|e| e.to_string())).ok();
-        // The registration lasts while this thread's apartment does: park it.
-        loop { std::thread::park(); }
-    }).map_err(|e| e.to_string())?;
+            .ok();
+            let ok = registered.is_ok();
+            ready.send(registered.map_err(|e| e.to_string())).ok();
+            if !ok {
+                return;
+            }
+            // The registration lasts while this thread's apartment does: park it.
+            loop {
+                std::thread::park();
+            }
+        })
+        .map_err(|e| e.to_string())?;
     done.recv().map_err(|e| e.to_string())?
 }
 
@@ -318,176 +399,130 @@ pub(super) fn wait(clsid: &str, timeout: std::time::Duration) -> Option<Click> {
     from.recv_timeout(timeout).ok()
 }
 
-pub(super) fn remove(ids: &[&str]) {
-    let Some(app) = app_id() else { return };
-    let Ok(history) = ToastNotificationManager::History() else { return };
-    let mut posted = POSTED.lock().unwrap_or_else(|e| e.into_inner());
-    for id in ids {
-        let tag = tag(id);
-        _ = history.RemoveGroupedTagWithId(&HSTRING::from(&tag), &HSTRING::from(GROUP), &HSTRING::from(&app));
-        posted.retain(|p| p.tag != tag);
-    }
+pub(super) fn open_settings() -> Result<(), super::OpenSettingsError> {
+    let target = wide_nul(super::settings::WINDOWS_SETTINGS_URI);
+    // SAFETY: `w!("open")` and `target` are live NUL-terminated UTF-16 strings for the call;
+    // `hwnd` and optional parameters/directory are null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            w!("open"),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    super::settings::windows_shell_execute_result(result as usize)
+}
+
+pub(super) fn interruptions_allowed() -> Option<bool> {
+    let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
+    // SAFETY: `state` is a valid, writable `QUERY_USER_NOTIFICATION_STATE` for the duration of
+    // the synchronous `SHQueryUserNotificationState` call.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    interruptions::from_windows_notification_state(hr, state)
 }
 
 pub(super) fn app_focused() -> bool {
     // SAFETY: plain reads of the foreground window and its owner.
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.is_invalid() {
+        if fg.is_null() {
             return false;
         }
         let mut pid = 0;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
+        GetWindowThreadProcessId(fg, &mut pid);
         pid == GetCurrentProcessId()
+    }
+}
+
+struct WinForeground(HWND);
+
+impl windows_format::ForegroundOps for WinForeground {
+    fn restore_or_show(&mut self) {
+        // SAFETY: `self.0` is a top-level window owned by this process; `SW_SHOW` preserves
+        // maximized state while `SW_RESTORE` unminimizes an iconic window.
+        unsafe {
+            let _ = ShowWindow(self.0, if IsIconic(self.0) != 0 { SW_RESTORE } else { SW_SHOW });
+        }
+    }
+
+    fn set_foreground(&mut self) -> bool {
+        // SAFETY: `self.0` is a top-level window handle; Win32 validates it and returns nonzero
+        // only when it succeeds.
+        unsafe { SetForegroundWindow(self.0) != 0 }
+    }
+
+    fn bring_to_top(&mut self) {
+        // SAFETY: `self.0` is a top-level window handle owned by this process.
+        unsafe {
+            let _ = BringWindowToTop(self.0);
+        }
+    }
+
+    fn pulse_topmost(&mut self) {
+        const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        // SAFETY: `self.0` is a top-level window handle; preserve `WS_EX_TOPMOST` if already pinned.
+        unsafe {
+            let was_topmost = GetWindowLongW(self.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            let _ = SetWindowPos(self.0, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
+            if !was_topmost {
+                let _ = SetWindowPos(self.0, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS);
+            }
+        }
+    }
+
+    fn current_thread(&self) -> u32 {
+        // SAFETY: plain read of the calling thread's Win32 identifier.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    fn owner_thread(&self) -> u32 {
+        // SAFETY: `self.0` is a top-level window handle; null PID pointer is allowed.
+        unsafe { GetWindowThreadProcessId(self.0, std::ptr::null_mut()) }
+    }
+
+    fn foreground_thread(&self) -> u32 {
+        // SAFETY: plain read of the foreground window's owning thread (`0` if none).
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() { 0 } else { GetWindowThreadProcessId(fg, std::ptr::null_mut()) }
+        }
+    }
+
+    fn attach_thread_input(&mut self, from: u32, to: u32, attach: bool) -> bool {
+        // SAFETY: `from` and `to` are distinct nonzero thread IDs checked by `raise_window`.
+        unsafe { AttachThreadInput(from, to, i32::from(attach)) != 0 }
     }
 }
 
 pub(super) fn bring_to_front() {
     let Some(hwnd) = main_window() else { return };
-    // SAFETY: `hwnd` is one of this process's top-level windows, read just now.
-    unsafe {
-        _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
-        if SetForegroundWindow(hwnd).as_bool() {
-            return;
-        }
-        // Windows keeps the foreground from a process that doesn't hold it; joining the
-        // foreground window's input queue for the call lets a clicked toast's app come forward.
-        let them = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        let us = GetCurrentThreadId();
-        if them != 0 && them != us && AttachThreadInput(us, them, true).as_bool() {
-            _ = BringWindowToTop(hwnd);
-            _ = SetForegroundWindow(hwnd);
-            _ = AttachThreadInput(us, them, false);
-        }
-    }
+    let _ = windows_format::raise_window(&mut WinForeground(hwnd));
 }
 
 /// This process's frontmost visible, unowned app window (not a tool window).
 fn main_window() -> Option<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
-        // SAFETY: `found` points at the `Option<HWND>` `main_window` passed, alive for the walk.
+        // SAFETY: `found` is the exposed address of `Option<HWND>` in `main_window`, alive for the walk.
         unsafe {
             let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-            let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid());
-            if pid == GetCurrentProcessId() && IsWindowVisible(hwnd).as_bool() && !tool && !owned {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return BOOL(0);
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
+            let owned = !GetWindow(hwnd, GW_OWNER).is_null();
+            if pid == GetCurrentProcessId() && IsWindowVisible(hwnd) != 0 && !tool && !owned {
+                std::ptr::with_exposed_provenance_mut::<Option<HWND>>(found as usize)
+                    .write(Some(hwnd));
+                return 0;
             }
-            BOOL(1)
+            1
         }
     }
     let mut found: Option<HWND> = None;
+    let addr = (&raw mut found).expose_provenance() as LPARAM;
     // SAFETY: the callback only writes `found`, which outlives the enumeration. EnumWindows walks
     // the top-level windows front to back, so the first match is the frontmost.
-    _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Option<HWND> as isize)) };
+    let _ = unsafe { EnumWindows(Some(each), addr) };
     found
-}
-
-/// A tag Windows accepts for `id`: the id itself, or a hash of a longer one.
-fn tag(id: &str) -> String {
-    if id.chars().count() <= TAG_MAX {
-        return id.to_owned();
-    }
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    id.hash(&mut h);
-    format!("{:016x}", h.finish())
-}
-
-/// The toast's XML: a generic toast with the title and body, its buttons and text boxes, and no
-/// sound. Its launch arguments are the user info, or with an activation scheme the link a click
-/// opens. A button's arguments are the user info with its action and the notification's id;
-/// it's a background activation when the install registered the app's activator (it reaches
-/// `serve`, or starts the app for `wait`), else a foreground one the toast's own event takes in
-/// the running app, which doesn't bring itself forward for it.
-pub(super) fn xml(n: &Notification, scheme: Option<&str>) -> String {
-    let body = if n.body.is_empty() { String::new() } else { format!("<text>{}</text>", escape(&n.body)) };
-    let launch = match scheme {
-        Some(scheme) => format!("activationType=\"protocol\" launch=\"{}\"", escape(&link(scheme, n))),
-        None => format!("launch=\"{}\"", escape(&encode(&n.info))),
-    };
-    let activation = if activator().is_some() { "background" } else { "foreground" };
-    let arguments = |action: &str| {
-        let mut info = n.info.clone();
-        info.push((super::ACTION.to_owned(), action.to_owned()));
-        info.push((ID.to_owned(), n.id.clone()));
-        escape(&encode(&info))
-    };
-    let actions: String = n.actions.iter().take(5).map(|a| match a {
-        super::Action::Button { id, label } => format!("<action content=\"{}\" arguments=\"{}\" activationType=\"{activation}\"/>", escape(label), arguments(id)),
-        super::Action::Reply { id, placeholder, label } => format!(
-            "<input id=\"{0}\" type=\"text\" placeHolderContent=\"{1}\"/><action content=\"{2}\" arguments=\"{3}\" activationType=\"{activation}\" hint-inputId=\"{0}\"/>",
-            escape(id), escape(placeholder), escape(label), arguments(id),
-        ),
-    }).collect();
-    // Inputs come before buttons in the schema.
-    let (inputs, buttons): (Vec<&str>, Vec<&str>) = actions.split_inclusive("/>").partition(|part| part.starts_with("<input"));
-    let actions = if actions.is_empty() { String::new() } else { format!("<actions>{}{}</actions>", inputs.concat(), buttons.concat()) };
-    let audio = if n.sound { "" } else { "<audio silent=\"true\"/>" };
-    format!(
-        "<toast {launch}><visual><binding template=\"ToastGeneric\"><text>{}</text>{body}</binding></visual>{actions}{audio}</toast>",
-        escape(&n.title),
-    )
-}
-
-fn escape(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .fold(String::with_capacity(s.len()), |mut out, c| {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\'' => out.push_str("&apos;"),
-                c => out.push(c),
-            }
-            out
-        })
-}
-
-/// User info as `key=value&key=value`, each part percent-encoded.
-pub(super) fn encode(info: &[(String, String)]) -> String {
-    info.iter().map(|(k, v)| format!("{}={}", percent(k), percent(v))).collect::<Vec<_>>().join("&")
-}
-
-pub(super) fn decode(args: &str) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = args
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (unpercent(k), unpercent(v))
-        })
-        .collect();
-    pairs.sort();
-    pairs
-}
-
-fn percent(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
-}
-
-fn unpercent(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = (b[i] == b'%' && i + 2 < b.len()).then(|| std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
-        match hex {
-            Some(v) => {
-                out.push(v);
-                i += 3;
-            }
-            None => {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

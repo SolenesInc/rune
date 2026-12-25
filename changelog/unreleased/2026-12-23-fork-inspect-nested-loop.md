@@ -1,0 +1,1 @@
+- Fork: `AppHandle::inspect` runs a closure with a live window's `Runtime` on the UI thread, for tools that read or drive it. `nested_loop` runs another framework's event loop, such as Chromium's, inside Rune's on macOS: a quit that arrives meanwhile goes through Rune's own quit, and that framework's own `terminate:` ends nothing.

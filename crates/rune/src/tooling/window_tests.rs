@@ -22,7 +22,7 @@ fn headless_snap_after_uncaptured_frames_paces_and_writes_pixels() {
         scale: Some(1.0),
         ..Default::default()
     });
-    let img = image::open(&snap).unwrap().into_rgba8();
+    let img = crate::tooling::test_png::open(&snap).unwrap();
     std::fs::remove_file(&snap).unwrap();
     assert_eq!(img.dimensions(), (32, 20));
     assert!(img.pixels().all(|p| p[3] == 255 && p[2] > p[0]), "snap rendered the filled canvas");
@@ -104,7 +104,7 @@ fn headless_chrome_overlay_paints_nothing_over_borderless_window() {
         });
         let mut app = crate::App::new(spec)
             .chrome(chrome)
-            .window_options(crate::WindowOptions { borderless: true, ..Default::default() });
+            .window_options({ let mut __o: crate::WindowOptions = Default::default(); __o.borderless = true; __o });
         if let Some(titlebar) = titlebar {
             app = app.titlebar(titlebar);
         }
@@ -114,7 +114,7 @@ fn headless_chrome_overlay_paints_nothing_over_borderless_window() {
             scale: Some(1.0),
             ..Default::default()
         });
-        let img = image::open(&snap).unwrap().into_rgba8();
+        let img = crate::tooling::test_png::open(&snap).unwrap();
         std::fs::remove_file(&snap).unwrap();
         img
     };
@@ -166,7 +166,7 @@ fn headless_chrome_overlay_follows_dynamic_titlebar_changes() {
         ..Default::default()
     });
 
-    let at = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+    let at = |img: &crate::tooling::test_png::RgbaImage, x: u32, y: u32| -> [u8; 3] {
         let p = img.get_pixel(x, y);
         [p[0], p[1], p[2]]
     };
@@ -179,7 +179,7 @@ fn headless_chrome_overlay_follows_dynamic_titlebar_changes() {
         (3, 0, "frame 3 cleared back to App::titlebar(36)"),
     ];
     for (frame, want, label) in expected {
-        let img = image::open(dir.join(format!("frame_{frame:04}.png"))).unwrap().into_rgba8();
+        let img = crate::tooling::test_png::open(dir.join(format!("frame_{frame:04}.png"))).unwrap();
         for (i, &(x, y)) in centers.iter().enumerate() {
             let c = at(&img, x, y);
             if i == want {
@@ -203,7 +203,7 @@ fn headless_chrome_overlay_follows_dynamic_titlebar_changes() {
         scale: Some(1.0),
         ..Default::default()
     });
-    let img = image::open(&snap).unwrap().into_rgba8();
+    let img = crate::tooling::test_png::open(&snap).unwrap();
     std::fs::remove_file(&snap).unwrap();
     assert!(is_red(at(&img, 37, 59)), "snap at phase 2 expected red close disc at (37, 59), got {:?}", at(&img, 37, 59));
     assert_eq!(at(&img, 23, 18), [0, 0, 0], "snap at phase 2 must not paint old close disc at (23, 18)");
@@ -416,7 +416,9 @@ fn headless_script_power_events_run_on_power_hook_and_publish_script_events() {
             {"t": 0.02, "power": "dark-wake"},
             {"t": 0.04, "power": "wake"},
             {"t": 0.06, "power": "lock"},
-            {"t": 0.08, "power": "unlock"}
+            {"t": 0.08, "power": "unlock"},
+            {"t": 0.10, "power": "session-inactive"},
+            {"t": 0.12, "power": "session-active"}
         ]"#,
     ).unwrap();
 
@@ -435,13 +437,16 @@ fn headless_script_power_events_run_on_power_hook_and_publish_script_events() {
             crate::PowerEvent::DidWake { user: true } => "wake",
             crate::PowerEvent::ScreenLocked => "lock",
             crate::PowerEvent::ScreenUnlocked => "unlock",
+            crate::PowerEvent::SessionInactive => "session-inactive",
+            crate::PowerEvent::SessionActive => "session-active",
+            other => panic!("unexpected PowerEvent {other:?}"),
         };
         log.items.push(tag);
     });
     super::headless(app, super::Args {
         script: Some(script.clone()),
         tree: Some(tree.clone()),
-        frames: Some(8),
+        frames: Some(12),
         fps: 60.0,
         scale: Some(1.0),
         ..Default::default()
@@ -450,7 +455,7 @@ fn headless_script_power_events_run_on_power_hook_and_publish_script_events() {
     std::fs::remove_file(&script).ok();
     std::fs::remove_file(&tree).ok();
     assert!(
-        dump.contains("power:sleep,dark,wake,lock,unlock"),
+        dump.contains("power:sleep,dark,wake,lock,unlock,session-inactive,session-active"),
         "expected all scripted power events in order in tree dump: {dump}",
     );
     let run = super::headless_run().expect("headless run published");
@@ -466,6 +471,46 @@ fn headless_script_power_events_run_on_power_hook_and_publish_script_events() {
             crate::PowerEvent::DidWake { user: true },
             crate::PowerEvent::ScreenLocked,
             crate::PowerEvent::ScreenUnlocked,
+            crate::PowerEvent::SessionInactive,
+            crate::PowerEvent::SessionActive,
         ],
     );
+}
+
+#[test]
+fn headless_script_clipboard_change_runs_hook_and_publishes_script_event() {
+    if !crate::render::Gpu::test_adapter_available() { return; }
+    let _turn = super::headless_run::test_turn();
+    let pid = std::process::id();
+    let script = std::env::temp_dir().join(format!("rune-clip-change-{pid}.json"));
+    let tree = std::env::temp_dir().join(format!("rune-clip-change-tree-{pid}.json"));
+    std::fs::write(
+        &script,
+        r#"[
+            {"t": 0.0, "clipboard_change": true},
+            {"t": 0.04, "clipboard_change": true}
+        ]"#,
+    ).unwrap();
+
+    fn view(count: &u32, _: &mut crate::Cx<u32>) -> crate::El {
+        crate::el().w_full().h_full().child(crate::text(format!("clip:{count}")).key("status"))
+    }
+
+    let spec = crate::AppSpec::new("clip-script", (200.0, 60.0), || 0u32, view);
+    let app = crate::App::new(spec).on_clipboard_change(|count, _| *count += 1);
+    super::headless(app, super::Args {
+        script: Some(script.clone()),
+        tree: Some(tree.clone()),
+        frames: Some(6),
+        fps: 60.0,
+        scale: Some(1.0),
+        ..Default::default()
+    });
+    let dump = std::fs::read_to_string(&tree).unwrap();
+    std::fs::remove_file(&script).ok();
+    std::fs::remove_file(&tree).ok();
+    assert!(dump.contains("clip:2"), "expected both scripted clipboard_change events in tree dump: {dump}");
+    let run = super::headless_run().expect("headless run published");
+    let count = run.events().iter().filter(|e| matches!(e.event, super::ScriptEvent::ClipboardChange)).count();
+    assert_eq!(count, 2);
 }

@@ -1,103 +1,9 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::offer::{
-    MIME_HTML, MIME_PNG, MIME_TEXT_PLAIN, MIME_TEXT_UTF8, MIME_URI_LIST, match_mime,
-    normalize_offered_types, parse_uri_list_paths, uri_list_from_paths,
-};
-use super::windows::{
-    WinFormatKind, decode_utf16_nul, encode_utf16_nul, mime_to_win_format, pack_hdrop,
-    unpack_hdrop, win_format_name_to_mime,
-};
-use super::x11::{
-    IncrReceiveStep, IncrReceiver, IncrSender, x11_filter_advertised_targets,
-    x11_offered_target_names, x11_resolve_target_mime, x11_save_targets_names,
-    x11_should_clear_ownership,
-};
 use super::*;
+use super::mime::{MIME_PNG, MIME_TEXT_PLAIN, MIME_TEXT_UTF8};
 use crate::{El, Env, Runtime, el};
-
-#[test]
-fn offer_preserves_order_replaces_duplicates_and_validates_mimes() {
-    let offer = ClipboardOffer::new()
-        .mime("x-special/gnome-copied-files", b"cut\nfile:///a".to_vec())
-        .mime("application/x-kde-cutselection", b"1".to_vec())
-        .mime("", b"ignored".to_vec())
-        .mime("bad mime", b"ignored".to_vec())
-        .mime("bad\0mime", b"ignored".to_vec())
-        .mime("x-special/gnome-copied-files", b"copy\nfile:///b".to_vec())
-        .text("/b");
-
-    assert_eq!(
-        offer.formats(),
-        vec![
-            "x-special/gnome-copied-files",
-            "application/x-kde-cutselection",
-            MIME_TEXT_UTF8,
-            MIME_TEXT_PLAIN,
-        ]
-    );
-    assert_eq!(
-        offer.resolve("x-special/gnome-copied-files").as_deref(),
-        Some(&b"copy\nfile:///b"[..])
-    );
-    assert_eq!(offer.resolve("UTF8_STRING").as_deref(), Some(&b"/b"[..]));
-    assert_eq!(offer.resolve("application/missing"), None);
-    // Debug output must never leak payload bytes.
-    let dbg = format!("{offer:?}");
-    assert!(dbg.contains("x-special/gnome-copied-files"));
-    assert!(!dbg.contains("file:///b"));
-    assert!(is_valid_mime("application/vnd.rune+json"));
-    assert!(!is_valid_mime(""));
-    assert!(!is_valid_mime("a b"));
-    assert!(!is_valid_mime(&"a".repeat(256)));
-}
-
-#[test]
-fn offer_lazy_provider_runs_on_demand_and_isolates_panics() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_cl = Arc::clone(&calls);
-    let offer = ClipboardOffer::new()
-        .mime_lazy("application/x-lazy", move || {
-            calls_cl.fetch_add(1, Ordering::SeqCst);
-            Some(b"generated".to_vec())
-        })
-        .mime_lazy("application/x-panic", || -> Option<Vec<u8>> { panic!("boom") });
-
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "lazy provider must not run on construction");
-    assert_eq!(offer.resolve("application/x-lazy").as_deref(), Some(&b"generated"[..]));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(offer.resolve("application/x-panic"), None, "panic in lazy provider returns None");
-}
-
-#[test]
-fn clipboard_content_with_type_packs_all_forms_in_one_offer() {
-    let content = ClipboardContent::new("/fixtures/a.txt")
-        .with_html("<b>a.txt</b>")
-        .with_files([PathBuf::from("/fixtures/a.txt")])
-        .with_type("x-special/gnome-copied-files", b"cut\nfile:///fixtures/a.txt".to_vec())
-        .with_type("application/x-kde-cutselection", b"1".to_vec());
-
-    assert!(content.is_rich());
-    assert_eq!(
-        content.custom_type("application/x-kde-cutselection"),
-        Some(&b"1"[..])
-    );
-    // Rich-text-only projection strips custom MIME types, files, and images.
-    let text_only = content.clone().text_forms().unwrap();
-    assert_eq!(text_only.custom_type("application/x-kde-cutselection"), None);
-    assert_eq!(text_only.html(), Some("<b>a.txt</b>"));
-
-    let offer = ClipboardOffer::from_content(&content);
-    let formats = offer.formats();
-    assert!(formats.contains(&"x-special/gnome-copied-files"));
-    assert!(formats.contains(&"application/x-kde-cutselection"));
-    assert!(formats.contains(&MIME_URI_LIST));
-    assert!(formats.contains(&MIME_HTML));
-    assert!(formats.contains(&MIME_TEXT_UTF8));
-    assert!(formats.contains(&MIME_TEXT_PLAIN));
-}
 
 #[test]
 fn tx_copy_formats_available_formats_typed_read_and_on_lost_end_to_end() {
@@ -199,103 +105,192 @@ fn on_lost_fires_on_superseded_or_failed_copy() {
 }
 
 #[test]
-fn x11_targets_save_targets_selection_clear_and_incr_helpers() {
-    let offered = ["x-special/gnome-copied-files", MIME_URI_LIST, MIME_TEXT_UTF8];
-    let targets = x11_offered_target_names(&offered, false);
-    assert_eq!(targets[0], "x-special/gnome-copied-files");
-    assert_eq!(targets[1], MIME_URI_LIST);
-    assert!(targets.contains(&"UTF8_STRING".to_owned()));
-    assert!(targets.contains(&"STRING".to_owned()));
-    assert!(!targets.contains(&"x-kde-passwordManagerHint".to_owned()));
-
-    let secret_targets = x11_offered_target_names(&[MIME_TEXT_UTF8], true);
-    assert!(secret_targets.contains(&"x-kde-passwordManagerHint".to_owned()));
-
-    let saved = x11_save_targets_names(&offered);
-    assert!(saved.contains(&"x-special/gnome-copied-files".to_owned()));
-    assert!(saved.contains(&MIME_URI_LIST.to_owned()));
-    assert!(saved.contains(&"UTF8_STRING".to_owned()));
-    assert!(!saved.contains(&"TARGETS".to_owned()));
-    assert!(!saved.contains(&"SAVE_TARGETS".to_owned()));
-
-    assert_eq!(x11_resolve_target_mime("UTF8_STRING", &offered), Some(MIME_TEXT_UTF8));
-    assert_eq!(x11_resolve_target_mime("x-special/gnome-copied-files", &offered), Some("x-special/gnome-copied-files"));
-    assert_eq!(x11_resolve_target_mime(MIME_PNG, &offered), None);
-
-    let filtered = x11_filter_advertised_targets(vec![
-        "TARGETS".into(),
-        "TIMESTAMP".into(),
-        "application/x-my-app".into(),
-        "UTF8_STRING".into(),
-        "application/x-my-app".into(),
-    ]);
-    assert_eq!(filtered, vec!["application/x-my-app", "UTF8_STRING"]);
-
-    assert!(x11_should_clear_ownership(100, 100, 42, 42));
-    assert!(!x11_should_clear_ownership(101, 100, 42, 42));
-    assert!(!x11_should_clear_ownership(100, 100, 43, 42));
-
-    // INCR sender + receiver round-trip.
-    let payload: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
-    let mut sender = IncrSender::new(payload.clone(), 300);
-    let mut receiver = IncrReceiver::new(2048);
-    loop {
-        let chunk = sender.next_chunk().to_vec();
-        match receiver.push_chunk(&chunk) {
-            IncrReceiveStep::NeedMore => assert!(!sender.is_done()),
-            IncrReceiveStep::Complete => { assert!(sender.is_done()); break; }
-            IncrReceiveStep::TooLarge => panic!("unexpected TooLarge"),
-        }
+fn read_primary_selection_reads_primary_separately_from_clipboard() {
+    #[derive(Default)]
+    struct State {
+        primary_reads: Vec<Option<String>>,
+        primary_raw: Vec<Option<Vec<u8>>>,
+        clip_text: Option<String>,
     }
-    assert_eq!(receiver.into_bytes(), payload);
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
 
-    // INCR receiver enforces byte bound.
-    let mut bounded = IncrReceiver::new(10);
-    assert_eq!(bounded.push_chunk(&[1; 6]), IncrReceiveStep::NeedMore);
-    assert_eq!(bounded.push_chunk(&[2; 5]), IncrReceiveStep::TooLarge);
+    let board = memory();
+    board.set_text("C");
+    board.set_primary_offer(
+        ClipboardOffer::new()
+            .text("P")
+            .mime("application/x-term", b"term-bytes".to_vec()),
+    );
+
+    let mut rt = Runtime::new(State::default(), view, (200.0, 100.0), Env::new(true, 1.0));
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.primary_reads.push(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_primary_selection_format("application/x-term", |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_primary_selection_format("bad mime", |s: &mut State, data, _| s.primary_raw.push(data));
+        tx.read_clipboard(|s: &mut State, content, _| s.clip_text = Some(content.text().to_owned()));
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.primary_reads, vec![Some("P".to_owned())]);
+    assert_eq!(
+        rt.state.primary_raw,
+        vec![Some(b"P".to_vec()), Some(b"term-bytes".to_vec()), None]
+    );
+    assert_eq!(rt.state.clip_text.as_deref(), Some("C"));
+
+    // Empty PRIMARY delivers None once.
+    board.set_primary_text("");
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.primary_reads.push(text));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.primary_reads, vec![Some("P".to_owned()), None]);
 }
 
 #[test]
-fn wayland_mime_matching_and_uri_list_round_trip() {
-    let offered = vec![
-        "x-special/gnome-copied-files".to_owned(),
-        "UTF8_STRING".to_owned(),
-        MIME_TEXT_PLAIN.to_owned(),
-    ];
-    assert_eq!(match_mime(&offered, "x-special/gnome-copied-files"), Some("x-special/gnome-copied-files"));
-    assert_eq!(match_mime(&offered, MIME_TEXT_UTF8), Some("UTF8_STRING"));
-    assert_eq!(match_mime(&offered, "application/x-other"), None);
-    assert_eq!(
-        normalize_offered_types(vec!["a".into(), "".into(), "b".into(), "a".into()]),
-        vec!["a", "b"]
-    );
+fn read_primary_selection_uses_in_process_owned_primary_until_lost() {
+    #[derive(Default)]
+    struct State {
+        owned: String,
+        reads: Vec<Option<String>>,
+        raw_utf8: Option<Option<Vec<u8>>>,
+        raw_custom: Option<Option<Vec<u8>>>,
+    }
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
 
-    let raw = b"# comment\r\nfile:///tmp/hello%20world.txt\r\nfile://localhost/var/a%25b.txt\r\n";
-    let paths = parse_uri_list_paths(raw);
-    assert_eq!(paths.len(), 2);
-    assert!(paths[0].to_string_lossy().ends_with("hello world.txt"));
-    assert!(paths[1].to_string_lossy().ends_with("a%b.txt"));
-    assert!(!uri_list_from_paths(&paths).is_empty());
+    let board = memory();
+    board.set_primary_text("external-P");
+    board.set_text("external-C");
+
+    let mut rt = Runtime::new(
+        State { owned: "in-process-P".into(), ..State::default() },
+        view,
+        (200.0, 100.0),
+        Env::new(true, 1.0),
+    );
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+
+    // App offers its own PRIMARY and reads it back before/while owning PRIMARY.
+    rt.update(|_, tx| {
+        tx.offer_primary_selection(|s: &State| s.owned.clone());
+        tx.read_primary_selection(|s: &mut State, text, _| s.reads.push(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.raw_utf8 = Some(data));
+        tx.read_primary_selection_format("image/png", |s: &mut State, data, _| s.raw_custom = Some(data));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.reads, vec![Some("in-process-P".to_owned())]);
+    assert_eq!(rt.state.raw_utf8, Some(Some(b"in-process-P".to_vec())));
+    assert_eq!(rt.state.raw_custom, Some(None));
+
+    // Once ownership is lost to another client, reading falls back to the backend's PRIMARY.
+    rt.core_mut().primary_selection_lost();
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.reads.push(text));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.reads,
+        vec![Some("in-process-P".to_owned()), Some("external-P".to_owned())]
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn non_linux_primary_reads_are_clean_noops() {
+    #[derive(Default)]
+    struct State {
+        got_text: Option<Option<String>>,
+        got_fmt: Option<Option<Vec<u8>>>,
+    }
+    fn view(_: &State, _: &mut crate::Cx<State>) -> El { el().w_full().h_full() }
+
+    assert_eq!(clipboard_read_primary(), None);
+    assert_eq!(clipboard_read_primary_format(MIME_TEXT_UTF8), None);
+
+    let mut rt = Runtime::new(State::default(), view, (100.0, 100.0), Env::new(true, 1.0));
+    let client = Client::default();
+    rt.frame(0.0);
+    rt.update(|_, tx| {
+        tx.read_primary_selection(|s: &mut State, text, _| s.got_text = Some(text));
+        tx.read_primary_selection_format(MIME_TEXT_UTF8, |s: &mut State, data, _| s.got_fmt = Some(data));
+    });
+    client.flush_core(rt.core_mut());
+    assert!(client.receive_core(rt.core_mut()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.got_text, Some(None));
+    assert_eq!(rt.state.got_fmt, Some(None));
 }
 
 #[test]
-fn windows_format_mapping_utf16_and_hdrop_round_trip() {
-    assert_eq!(mime_to_win_format(MIME_TEXT_UTF8), WinFormatKind::UnicodeText);
-    assert_eq!(mime_to_win_format(MIME_HTML), WinFormatKind::HtmlFormat);
-    assert_eq!(mime_to_win_format(MIME_PNG), WinFormatKind::Png);
-    assert_eq!(mime_to_win_format(MIME_URI_LIST), WinFormatKind::HDrop);
-    assert_eq!(
-        mime_to_win_format("application/x-my-app"),
-        WinFormatKind::Registered("application/x-my-app")
+fn offered_only_clipboard_read_and_declined_paste_hook_preserve_selection() {
+    struct State {
+        edit: crate::TextEdit,
+        reads: Vec<(bool, Vec<String>)>,
+        hook_offered: Vec<Vec<String>>,
+        plain_pastes: Vec<String>,
+    }
+    fn view(s: &State, _: &mut crate::Cx<State>) -> El {
+        let field = crate::text_input(&s.edit, crate::TextStyle::new(14.0, 400.0))
+            .key("field")
+            .size(160.0, 32.0)
+            .on_edit(|s: &mut State| &mut s.edit)
+            .on_input_paste(|s: &mut State, content, _| {
+                s.hook_offered.push(content.offered_types().to_vec());
+                false
+            });
+        el().size(200.0, 60.0)
+            .on_paste(|s: &mut State, text, _| s.plain_pastes.push(text.to_owned()))
+            .child(field)
+    }
+
+    let mut edit = crate::TextEdit::new("keep");
+    edit.anchor = 0;
+    edit.focus = edit.text.len();
+    edit.focused = true;
+    let board = memory();
+    let mut rt = Runtime::new(
+        State { edit, reads: Vec::new(), hook_offered: Vec::new(), plain_pastes: Vec::new() },
+        view,
+        (200.0, 60.0),
+        Env::default(),
     );
-    assert_eq!(win_format_name_to_mime("HTML Format"), MIME_HTML);
-    assert_eq!(win_format_name_to_mime("PNG"), MIME_PNG);
-    assert_eq!(win_format_name_to_mime("application/x-my-app"), "application/x-my-app");
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
 
-    let utf16 = encode_utf16_nul("hello café 🚀");
-    assert_eq!(decode_utf16_nul(&utf16).as_deref(), Some("hello café 🚀"));
+    board.set_offer(ClipboardOffer::new().mime(MIME_PNG, b"not-a-png".to_vec()));
+    assert!(board.text().is_none(), "undecoded PNG offer has no plain text");
 
-    let paths = vec![PathBuf::from("/fixtures/a.txt"), PathBuf::from("/fixtures/b c.png")];
-    let hdrop = pack_hdrop(&paths).unwrap();
-    assert_eq!(unpack_hdrop(&hdrop), paths);
+    rt.update(|_, tx| {
+        tx.read_clipboard(|s: &mut State, content, _| {
+            s.reads.push((content.is_empty(), content.offered_types().to_vec()));
+        });
+        tx.request_paste();
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.reads, vec![(true, vec![MIME_PNG.to_owned()])]);
+    assert_eq!(rt.state.hook_offered, vec![vec![MIME_PNG.to_owned()]]);
+    assert_eq!(rt.state.edit.text, "keep", "declined hook must not overwrite selection with empty text");
+    assert_eq!((rt.state.edit.anchor, rt.state.edit.focus), (0, 4));
+    assert!(rt.state.plain_pastes.is_empty());
+
+    // Lazy custom format returning None also remains offered-only with no fabricated plain text.
+    board.set_offer(ClipboardOffer::new().mime_lazy("image/webp", || None));
+    assert!(board.text().is_none());
+    rt.update(|s, _| s.edit.focused = false);
+    rt.frame(2.0 / 60.0);
+    rt.update(|_, tx| {
+        tx.read_clipboard(|s: &mut State, content, _| {
+            s.reads.push((content.is_empty(), content.offered_types().to_vec()));
+        });
+        tx.request_paste();
+    });
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.reads.last(), Some(&(true, vec!["image/webp".to_owned()])));
+    assert!(rt.state.plain_pastes.is_empty(), "plain root on_paste must not fire for offered-only content");
 }

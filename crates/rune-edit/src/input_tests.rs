@@ -83,7 +83,8 @@ fn home_end_target_uses_visual_wrapped_lines_and_rtl_layout() {
     let mid_pos = (mid_line.start + mid_line.end) / 2;
     let mut e = TextEdit::new(wrapped).with_line_home_end(true);
     e.set_caret(mid_pos);
-    let flow = Some(TextFlow::Single(&layout));
+    let raw_flow = TextFlow::Single(&layout);
+    let flow = Some(rune_text_types::EditFlowRef(&raw_flow));
     let start = e.home_end_target(flow, false, Mods::default(), true);
     let end = e.home_end_target(flow, true, Mods::default(), true);
     assert!(start > 0 && start < mid_pos, "visual line start {start} should be inside document before {mid_pos}");
@@ -278,4 +279,718 @@ fn media_keys_are_ignored_by_editable_and_read_only_text_edits() {
         assert_eq!(e.key_in_read_only(&plain(Key::Media(mk)), None), EditOutcome::default());
         assert_eq!(e, snap, "media key {mk:?} must leave TextEdit untouched");
     }
+}
+
+#[test]
+fn single_line_and_secure_fields_strip_only_line_breaks_keeping_tabs_and_controls() {
+    // Issue #3700 repro: pasting a password with a tab into a single-line secure field keeps `\t`.
+    let mut pw = TextEdit::new("").secure();
+    pw.paste("a\tb");
+    assert_eq!(pw.text, "a\tb");
+    assert_eq!(pw.display().0, "•••");
+    let bullet = '•'.len_utf8();
+    assert_eq!(pw.display_index(1), bullet);
+    assert_eq!(pw.model_index(bullet), 1);
+    assert_eq!(pw.display_index(2), 2 * bullet);
+    assert_eq!(pw.model_index(2 * bullet), 2);
+
+    // Single-line plain and secure fields strip LF, CR, U+2028, and U+2029, while keeping `\t`
+    // and other control characters (matching HTML `<input>` value sanitization + Parley's
+    // hard-break separators).
+    let payload = "a\tb\x00\x07\x0b\x0c\x1b\x7f\u{0085}c\r\nd\re\nf\u{2028}g\u{2029}h";
+    let expected = "a\tb\x00\x07\x0b\x0c\x1b\x7f\u{0085}cdefgh";
+    let mut single_plain = TextEdit::new("");
+    single_plain.set_single_line(true);
+    let mut single_secure = TextEdit::new("").secure();
+    single_secure.set_single_line(true);
+    for e in [&mut single_plain, &mut single_secure] {
+        e.paste(payload);
+        assert_eq!(e.text, expected);
+    }
+
+    // Confirm Parley lays out the kept single-line text (with tabs and non-newline controls)
+    // on strictly one line.
+    let mut ts = TextSystem::default();
+    let layout = ts.layout_rich(&single_plain.text, &[], TextStyle::new(14.0, 400.0), 1.0, None);
+    assert_eq!(layout.len(), 1, "kept tabs and non-newline controls must stay on one layout line");
+
+    // IME commits into a single-line field follow the same rule.
+    let mut ime_single = TextEdit::new("");
+    ime_single.set_single_line(true);
+    ime_single.ime(&Ime::Commit("a\tb\x07\r\nc\u{2029}d".into()));
+    assert_eq!(ime_single.text, "a\tb\x07cd");
+
+    // `Key::Text` containing a tab (e.g. web_secure / soft-keyboard commits) keeps `\t`, while
+    // physical `Key::Tab` and raw control-only `Key::Text` (ESC, LF, CR, SOH) still do not insert.
+    let mut key_single = TextEdit::new("");
+    key_single.set_single_line(true);
+    let mut key_secure = TextEdit::new("").secure();
+    for e in [&mut key_single, &mut key_secure] {
+        e.key(&plain(Key::Tab), None);
+        e.key(&plain(Key::Text("\x1b".into())), None);
+        e.key(&plain(Key::Text("\x01".into())), None);
+        e.key(&plain(Key::Text("\n".into())), None);
+        e.key(&plain(Key::Text("\r".into())), None);
+        assert_eq!(e.text, "");
+        e.key(&plain(Key::Text("a\tb".into())), None);
+        e.key(&plain(Key::Text("\t".into())), None);
+        assert_eq!(e.text, "a\tb\t");
+    }
+
+    // Single-line rich HTML paste keeps tabs from `<pre>` while flattening line breaks and keeping marks.
+    let mut rich_single = TextEdit::new("").rich();
+    rich_single.set_single_line(true);
+    rich_single.paste_html("<pre>a\tb</pre><p><b>c</b></p>", "a\tb\nc");
+    assert_eq!(rich_single.text, "a\tb c");
+    assert_eq!(rich_single.marks(), &[MarkRange::new(4..5, Mark::Bold)]);
+
+    // Multi-line secure fields normalize CRLF and lone CR to LF without stripping tabs or controls.
+    let mut multi_secure = TextEdit::new("").secure();
+    multi_secure.set_single_line(false);
+    multi_secure.paste("a\tb\x07c\r\nd\re");
+    assert_eq!(multi_secure.text, "a\tb\x07c\nd\ne");
+}
+#[test]
+fn return_inserts_newline_defaults_false_and_survives_replace_text() {
+    let mut e = TextEdit::new("hello");
+    assert!(!e.return_inserts_newline());
+    e.set_return_inserts_newline(true);
+    assert!(e.return_inserts_newline());
+    e.replace_text("world");
+    assert!(e.return_inserts_newline(), "replace_text preserves return_inserts_newline");
+    e.replace_text_recorded("again");
+    assert!(e.return_inserts_newline(), "replace_text_recorded preserves return_inserts_newline");
+    e.set_return_inserts_newline(false);
+    assert!(!e.return_inserts_newline());
+
+    let built = TextEdit::new("draft").with_return_inserts_newline(true);
+    assert!(built.return_inserts_newline());
+}
+
+#[test]
+fn classify_return_newline_matches_platform_primary_conventions() {
+    use ReturnNewlineAction::{Ignore, InsertNewline, Submit};
+
+    let none = Mods::default();
+    let shift = Mods { shift: true, ..none };
+    let alt = Mods { alt: true, ..none };
+    let shift_alt = Mods { shift: true, alt: true, ..none };
+    let bare_cmd = Mods { cmd: true, ..none };
+    let ctrl = Mods { ctrl: true, ..none };
+    let logo = Mods { logo: true, ..none };
+    let cmd_shift = Mods { cmd: true, shift: true, ..none };
+    let cmd_alt = Mods { cmd: true, alt: true, ..none };
+    let ctrl_logo = Mods { ctrl: true, logo: true, ..none };
+
+    for platform in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
+        assert_eq!(classify_return_newline_on(none, platform), InsertNewline);
+        assert_eq!(classify_return_newline_on(shift, platform), InsertNewline);
+        assert_eq!(classify_return_newline_on(alt, platform), InsertNewline);
+        assert_eq!(classify_return_newline_on(shift_alt, platform), InsertNewline);
+        assert_eq!(classify_return_newline_on(bare_cmd, platform), Submit);
+        assert_eq!(classify_return_newline_on(cmd_shift, platform), Ignore);
+        assert_eq!(classify_return_newline_on(cmd_alt, platform), Ignore);
+        assert_eq!(classify_return_newline_on(ctrl_logo, platform), Ignore);
+    }
+
+    // Mac: logo (⌘) submits, Control is ignored.
+    assert_eq!(classify_return_newline_on(logo, KeyPlatform::Mac), Submit);
+    assert_eq!(classify_return_newline_on(ctrl, KeyPlatform::Mac), Ignore);
+
+    // Windows / Linux: Control submits, Super/Win (logo) is ignored.
+    for platform in [KeyPlatform::Windows, KeyPlatform::Linux] {
+        assert_eq!(classify_return_newline_on(ctrl, platform), Submit);
+        assert_eq!(classify_return_newline_on(logo, platform), Ignore);
+    }
+}
+
+#[test]
+fn return_inserts_newline_default_mode_remains_unchanged() {
+    let mut e = TextEdit::new("hello");
+    let out = e.key(&plain(Key::Enter), None);
+    assert!(out.submit, "default multi-line TextEdit submits on plain Return");
+    assert_eq!(e.text, "hello");
+
+    let out = e.key(&key(Key::Enter, Mods { shift: true, ..Mods::default() }), None);
+    assert!(!out.submit);
+    assert_eq!(e.text, "hello\n");
+
+    let out = e.key(&key(Key::Enter, Mods { alt: true, ..Mods::default() }), None);
+    assert!(!out.submit);
+    assert_eq!(e.text, "hello\n\n");
+
+    // Multi-caret plain Return in default mode still submits.
+    let mut multi = TextEdit::new("ab cd");
+    multi.set_caret(2);
+    assert!(multi.add_caret(5));
+    let out = multi.key(&plain(Key::Enter), None);
+    assert!(out.submit);
+    assert_eq!(multi.text, "ab cd");
+}
+
+#[test]
+fn return_inserts_newline_handles_plain_primary_selection_undo_budget_and_blocks() {
+    let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Mods { cmd: true, logo: true, ..Mods::default() }
+    } else {
+        Mods { cmd: true, ctrl: true, ..Mods::default() }
+    };
+    let non_primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Mods { ctrl: true, ..Mods::default() }
+    } else {
+        Mods { logo: true, ..Mods::default() }
+    };
+
+    // Plain Return inserts newline without submitting; replaces active selection; supports undo.
+    let mut e = TextEdit::new("hello world").with_return_inserts_newline(true);
+    e.set_selection(5, 6);
+    let out = e.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(e.text, "hello\nworld");
+    e.undo();
+    assert_eq!(e.text, "hello world");
+    e.redo();
+    assert_eq!(e.text, "hello\nworld");
+
+    // Native primary+Return and synthetic bare cmd+Return both submit without mutating text.
+    let out = e.key(&key(Key::Enter, primary), None);
+    assert!(out.submit);
+    assert_eq!(e.text, "hello\nworld");
+    let out = e.key(&key(Key::Enter, Mods { cmd: true, ..Mods::default() }), None);
+    assert!(out.submit);
+    assert_eq!(e.text, "hello\nworld");
+
+    // Shift+Return and Alt+Return still insert newlines without submitting.
+    e.set_caret(e.text.len());
+    let out = e.key(&key(Key::Enter, Mods { shift: true, ..Mods::default() }), None);
+    assert!(!out.submit);
+    assert_eq!(e.text, "hello\nworld\n");
+    let out = e.key(&key(Key::Enter, Mods { alt: true, ..Mods::default() }), None);
+    assert!(!out.submit);
+    assert_eq!(e.text, "hello\nworld\n\n");
+
+    // Non-primary and extra-modifier Return chords neither submit nor insert a stray newline.
+    for mods in [
+        non_primary,
+        Mods { shift: true, ..primary },
+        Mods { alt: true, ..primary },
+    ] {
+        let out = e.key(&key(Key::Enter, mods), None);
+        assert!(!out.submit, "unexpected submit for mods {mods:?}");
+        assert_eq!(e.text, "hello\nworld\n\n", "unexpected edit for mods {mods:?}");
+    }
+
+    // InputBudget cap prevents inserting newline beyond the limit without submitting.
+    let mut capped = TextEdit::new("abc").with_return_inserts_newline(true);
+    capped.set_input_budget(Some(InputBudget::chars(3)));
+    let out = capped.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(capped.text, "abc");
+
+    // Multi-caret: plain Return inserts at every caret; primary+Return submits without editing.
+    let mut multi = TextEdit::new("ab cd").with_return_inserts_newline(true);
+    multi.set_caret(2);
+    assert!(multi.add_caret(5));
+    let out = multi.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(multi.text, "ab\n cd\n");
+    let out = multi.key(&key(Key::Enter, primary), None);
+    assert!(out.submit);
+    assert_eq!(multi.text, "ab\n cd\n");
+
+    // Rich mode: Shift+Return inserts soft break, bullet list continues/exits, primary+Return
+    // submits even inside a list block.
+    let mut rich = TextEdit::new("item").rich().with_return_inserts_newline(true);
+    rich.set_block(Block::Bullet(0));
+    let out = rich.key(&key(Key::Enter, Mods { shift: true, ..Mods::default() }), None);
+    assert!(!out.submit);
+    assert_eq!(rich.text, "item\n");
+    assert_eq!(rich.soft_breaks(), &[1]);
+    let out = rich.key(&key(Key::Enter, primary), None);
+    assert!(out.submit, "primary+Return submits even inside a bullet block");
+    assert_eq!(rich.text, "item\n");
+    let out = rich.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(rich.active_block(), Block::Paragraph, "empty bullet exits to paragraph");
+    let out = rich.key(&plain(Key::Enter), None);
+    assert!(!out.submit, "paragraph plain Return inserts newline instead of submitting");
+    assert_eq!(rich.text, "item\n\n");
+}
+
+#[test]
+fn return_inserts_newline_guards_ime_read_only_and_single_line() {
+    let cmd = Mods { cmd: true, ..Mods::default() };
+
+    // Active IME composition reserves Return (plain and primary) for committing composition.
+    let mut ime_edit = TextEdit::new("hi").with_return_inserts_newline(true);
+    ime_edit.ime(&Ime::Preedit("nihao".into(), Some((0, 5)), Vec::new()));
+    assert!(ime_edit.is_composing());
+    let out = ime_edit.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(ime_edit.text, "hi");
+    assert!(ime_edit.is_composing());
+    let out = ime_edit.key(&key(Key::Enter, cmd), None);
+    assert!(!out.submit);
+    assert_eq!(ime_edit.text, "hi");
+    assert!(ime_edit.is_composing());
+    ime_edit.ime(&Ime::Commit("你好".into()));
+    assert_eq!(ime_edit.text, "hi你好");
+    assert!(!ime_edit.is_composing());
+    let out = ime_edit.key(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(ime_edit.text, "hi你好\n");
+
+    // Read-only refuses both newline insertion and submit.
+    let mut ro = TextEdit::new("locked").with_return_inserts_newline(true);
+    let out = ro.key_in_read_only(&plain(Key::Enter), None);
+    assert!(!out.submit);
+    assert_eq!(ro.text, "locked");
+    let out = ro.key_in_read_only(&key(Key::Enter, cmd), None);
+    assert!(!out.submit);
+    assert_eq!(ro.text, "locked");
+
+    // Single-line fields always submit on plain Return.
+    let mut single = TextEdit::new("subject").with_return_inserts_newline(true);
+    single.set_single_line(true);
+    let out = single.key(&plain(Key::Enter), None);
+    assert!(out.submit);
+    assert_eq!(single.text, "subject");
+}
+
+/// The dense per-byte table single-line rich paste mapped offsets with before `flat_offset`.
+fn dense_flat_map(text: &str) -> (String, Vec<usize>) {
+    let (mut clean, mut map) = (String::new(), vec![0; text.len() + 1]);
+    for (i, ch) in text.char_indices() {
+        map[i] = clean.len();
+        if !crate::replace::is_line_break(ch) {
+            clean.push(ch);
+        } else if ch == '\n' && !clean.ends_with(' ') && !clean.is_empty() {
+            clean.push(' ');
+        }
+    }
+    map[text.len()] = clean.len();
+    (clean, map)
+}
+
+/// Checks `flatten_line`, `flat_runs` and `flat_offset` against `dense_flat_map` at every
+/// offset of `text` and past its end, and returns the run count.
+fn check_flat(text: &str) -> usize {
+    use crate::replace::{flat_offset, flat_runs, flatten_line};
+    let (clean, dense) = dense_flat_map(text);
+    let (mut out, mut n) = (String::new(), 0);
+    assert_eq!(
+        flatten_line(text, Some(&mut out), |_, _| n += 1),
+        clean.len(),
+        "{text:?}"
+    );
+    assert_eq!(out, clean, "{text:?}");
+    let runs = flat_runs(text, n);
+    assert_eq!(runs.len(), n, "{text:?}");
+    assert!(
+        n <= text.len().div_ceil(2),
+        "never more runs than a dense table has bytes / 2"
+    );
+    assert_eq!(
+        runs.last().map_or(0, |r| r.1),
+        text.len() - clean.len(),
+        "{text:?}"
+    );
+    for at in 0..text.len() + 3 {
+        assert_eq!(
+            flat_offset(text, &runs, at),
+            dense[at.min(text.len())],
+            "{text:?} at {at}"
+        );
+    }
+    n
+}
+
+#[test]
+fn flat_offset_matches_the_dense_byte_map() {
+    for text in [
+        "",
+        "abc",
+        "é\n\nX",
+        "\nA\r\n\nB",
+        "A\n B",
+        "\r\n\r\n",
+        "a\u{2028}b",
+        "\u{2029}\u{2028}x\u{a0}\n\t\n😀\r",
+    ] {
+        check_flat(text);
+    }
+    // Deterministic mixes of CR, CRLF, LF, LS, PS, spaces, tabs, NBSP and 1-4 byte UTF-8.
+    let pieces = [
+        "a", "é", "€", "😀", " ", "\t", "\u{a0}", "\n", "\r", "\r\n", "\u{2028}", "\u{2029}",
+    ];
+    let mut seed = 0x9e37_79b9_u32;
+    for _ in 0..4000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let len = (seed >> 27) as usize;
+        let text: String = (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                pieces[(seed >> 16) as usize % pieces.len()]
+            })
+            .collect();
+        check_flat(&text);
+    }
+    // Break-dense and multi-megabyte inputs: all-CR is one run, alternating is the worst case.
+    assert_eq!(check_flat(&"\r".repeat(100_000)), 1);
+    assert_eq!(check_flat(&"\u{2028}\r\n\u{2029}".repeat(20_000)), 1);
+    assert_eq!(check_flat(&"a\r".repeat(50_000)), 50_000);
+    assert_eq!(check_flat(&"éa€😀 \tb".repeat(200_000)), 0);
+    check_flat(&"éa€\u{2028}😀\r\n b\n\n".repeat(100_000));
+}
+
+#[test]
+fn flat_offset_maps_interior_removed_and_past_end_endpoints() {
+    use crate::replace::{flat_offset, flat_runs};
+    let text = "é\n\nX";
+    let runs = flat_runs(text, 1);
+    assert_eq!(runs, [(4, 1)]);
+    let got: Vec<_> = (0..=7).map(|at| flat_offset(text, &runs, at)).collect();
+    assert_eq!(
+        got,
+        [0, 0, 2, 3, 3, 4, 4, 4],
+        "interior bytes map to 0 and past the end clamps"
+    );
+    // Inserted at byte 7: mark 1..2 lands on 7..9, and the reversed 2..1 is dropped.
+    let at = |b| 7 + flat_offset(text, &runs, b);
+    assert_eq!((at(1), at(2)), (7, 9));
+    assert!(at(2) >= at(1));
+    // A dropped LS: its start keeps the pre-removal position, its interior bytes map to 0.
+    let ls = "a\u{2028}b";
+    let runs = flat_runs(ls, 1);
+    assert_eq!(
+        (0..=5)
+            .map(|at| flat_offset(ls, &runs, at))
+            .collect::<Vec<_>>(),
+        [0, 1, 0, 0, 1, 2]
+    );
+    // Nothing dropped needs no table.
+    assert_eq!(flat_offset("a\nb", &[], 3), 3);
+}
+
+#[test]
+fn single_line_rich_paste_maps_marks_across_dropped_breaks() {
+    let mut e = TextEdit::new("xy").rich();
+    e.set_single_line(true);
+    e.set_caret(1);
+    e.paste_html("<p><b>a</b></p><p><i>b</i></p>", "a\nb");
+    assert_eq!(e.text, "xa by");
+    assert_eq!(
+        e.marks(),
+        &[
+            MarkRange::new(1..2, Mark::Bold),
+            MarkRange::new(3..4, Mark::Italic)
+        ]
+    );
+    e.undo();
+    assert_eq!(e.text, "xy");
+    assert!(e.marks().is_empty());
+
+    let mut many = TextEdit::new("").rich();
+    many.set_single_line(true);
+    let html: String = (0..64).map(|_| "<p><b>w</b></p>").collect();
+    many.paste_html(&html, &["w"; 64].join("\n"));
+    assert_eq!(many.text, ["w"; 64].join(" "));
+    let bold: Vec<_> = (0..64)
+        .map(|k| MarkRange::new(2 * k..2 * k + 1, Mark::Bold))
+        .collect();
+    assert_eq!(many.marks(), bold.as_slice());
+}
+
+fn wrapped_abcdef_custom_layout() -> rune_text::CustomTextLayout {
+    use rune_text::{
+        CaretSide, CaretStop, CustomTextLayout, LineEnd, MeasuredLine, MeasuredText, VisualCluster,
+    };
+    let line = |start: usize, top: f32, end: LineEnd| {
+        let mut clusters = Vec::with_capacity(3);
+        let mut carets = vec![CaretStop { byte: start, side: CaretSide::Downstream, x: 0.0 }];
+        for k in 0..3 {
+            let x0 = (k as f32) * 10.0;
+            let x1 = x0 + 10.0;
+            clusters.push(VisualCluster { bytes: (start + k)..(start + k + 1), x: x0..x1 });
+            let side = if end == LineEnd::SoftWrap && k == 2 {
+                CaretSide::Upstream
+            } else {
+                CaretSide::Downstream
+            };
+            carets.push(CaretStop { byte: start + k + 1, side, x: x1 });
+        }
+        MeasuredLine {
+            bytes: start..(start + 3),
+            end,
+            top,
+            height: 20.0,
+            baseline: top + 16.0,
+            advance: 30.0,
+            full_advance: 30.0,
+            clusters,
+            carets,
+        }
+    };
+    CustomTextLayout::new(
+        MeasuredText {
+            lines: vec![line(0, 0.0, LineEnd::SoftWrap), line(3, 20.0, LineEnd::EndOfText)],
+        },
+        1.0,
+    )
+}
+
+#[test]
+fn home_end_preserves_soft_wrap_affinity_on_custom_layout() {
+    use crate::Affinity::{Downstream, Upstream};
+
+    let custom = wrapped_abcdef_custom_layout();
+    let flow = TextFlow::Custom(&custom);
+    let some_flow = Some(rune_text_types::EditFlowRef(&flow));
+    let shift = Mods { shift: true, ..Mods::default() };
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    let cmd_shift = Mods { cmd: true, shift: true, ..Mods::default() };
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+
+    let mut e = TextEdit::new("abcdef").with_line_home_end(true);
+
+    // From (3, Upstream) at end of visual line 0, Home lands at (0, Downstream).
+    e.set_caret(3);
+    e.affinity = Upstream;
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+    e.key_in_on(&plain(Key::Home), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+
+    // End from (0, Downstream) lands at (3, Upstream) and stays on visual line 0.
+    e.key_in_on(&plain(Key::End), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+
+    // From (3, Downstream) at start of visual line 1, Home stays on line 1 and End reaches 6.
+    e.set_caret(3);
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, 2));
+    e.key_in_on(&plain(Key::Home), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, 2));
+    e.key_in_on(&plain(Key::End), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (6, 6, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, 2));
+
+    // Shift+End from byte 1 selects 1..3 with Upstream affinity; subsequent Shift+Home stays on line 0.
+    e.set_caret(1);
+    e.key_in_on(&key(Key::End, shift), some_flow, KeyPlatform::Linux);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 3, Upstream));
+    assert_eq!(e.selected(), "bc");
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+    e.key_in_on(&key(Key::Home, shift), some_flow, KeyPlatform::Linux);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 0, Downstream));
+    assert_eq!(e.selected(), "a");
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+
+    // macOS Cmd+Right / Cmd+Left and Ctrl+E / Ctrl+A preserve soft-wrap affinity too.
+    e.set_caret(0);
+    e.key_in_on(&key(Key::Right, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+    e.key_in_on(&key(Key::Left, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+
+    e.set_caret(1);
+    e.key_in_on(&key(Key::Right, cmd_shift), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 3, Upstream));
+    e.key_in_on(&key(Key::Left, cmd_shift), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 0, Downstream));
+
+    // Unextended Cmd+Left / Cmd+Right with an active selection preserve move_h selection collapse.
+    e.set_selection(1, 4);
+    e.key_in_on(&key(Key::Left, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 1, Downstream));
+    e.set_selection(1, 4);
+    e.key_in_on(&key(Key::Right, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (4, 4, Downstream));
+
+    e.set_caret(0);
+    e.key_in_on(&key(Key::Text("e".into()), ctrl), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Upstream));
+    e.key_in_on(&key(Key::Text("a".into()), ctrl), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+
+    // Ctrl+K at a soft-wrap end (Upstream) must not delete the next visual line's first char,
+    // while Ctrl+K before an explicit newline still deletes the newline.
+    e.set_caret(3);
+    e.affinity = Upstream;
+    e.key_in_on(&key(Key::Text("k".into()), ctrl), some_flow, KeyPlatform::Mac);
+    assert_eq!(e.text, "abcdef");
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Upstream));
+
+    let mut nl = TextEdit::new("abc\ndef");
+    nl.set_caret(3);
+    nl.key_in_on(&key(Key::Text("k".into()), ctrl), None, KeyPlatform::Mac);
+    assert_eq!(nl.text, "abcdef");
+
+    // EditCmd::MoveToEndOfLine / MoveToBeginningOfLine preserve soft-wrap affinity.
+    e.set_caret(1);
+    e.apply_command(EditCmd::MoveToEndOfLine { extend: true }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 3, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, 2));
+    e.apply_command(EditCmd::MoveToBeginningOfLine { extend: true }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 0, Downstream));
+    e.apply_command(EditCmd::MoveToEndOfLine { extend: false }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (3, 3, Upstream));
+    e.apply_command(EditCmd::MoveToBeginningOfLine { extend: false }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+}
+
+#[test]
+fn home_end_preserves_soft_wrap_affinity_on_engine_layout() {
+    use crate::Affinity::{Downstream, Upstream};
+
+    let mut ts = TextSystem::default();
+    let style = TextStyle::new(14.0, 400.0);
+    let text = "alpha bravo charlie delta echo foxtrot";
+    let layout = ts.layout_rich(text, &[], style, 1.0, Some(90.0));
+    let lines: Vec<std::ops::Range<usize>> = layout.lines().map(|l| l.text_range()).collect();
+    assert!(lines.len() >= 2, "fixture must wrap into at least 2 visual lines: {lines:?}");
+
+    let total = lines.len();
+    let wrap = lines[0].end;
+    assert_eq!(lines[0].start, 0);
+    assert_eq!(lines[1].start, wrap);
+    assert!(wrap > 1, "first visual line must contain at least 2 bytes: {lines:?}");
+
+    let flow = TextFlow::Single(&layout);
+    let some_flow = Some(rune_text_types::EditFlowRef(&flow));
+    let shift = Mods { shift: true, ..Mods::default() };
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let mut e = TextEdit::new(text).with_line_home_end(true);
+
+    // End on line 0 lands at (wrap, Upstream) on visual line 0; Home returns to (0, Downstream).
+    e.set_caret(0);
+    e.key_in_on(&plain(Key::End), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (wrap, wrap, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+    e.key_in_on(&plain(Key::Home), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+
+    // From (wrap, Downstream) on line 1, Home stays at wrap and End reaches line 1's end.
+    let line1_end_aff = if total > 2 { Upstream } else { Downstream };
+    e.set_caret(wrap);
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, total));
+    e.key_in_on(&plain(Key::Home), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (wrap, wrap, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, total));
+    e.key_in_on(&plain(Key::End), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (lines[1].end, lines[1].end, line1_end_aff));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (1, total));
+
+    // Shift+End from byte 1 selects 1..wrap with Upstream affinity; Shift+Home returns to 1..0.
+    e.set_caret(1);
+    e.key_in_on(&key(Key::End, shift), some_flow, KeyPlatform::Linux);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, wrap, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+    e.key_in_on(&key(Key::Home, shift), some_flow, KeyPlatform::Linux);
+    assert_eq!((e.anchor, e.focus, e.affinity), (1, 0, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+
+    // Cmd+Right/Cmd+Left, Ctrl+E/Ctrl+A, and EditCmd line-edge commands also preserve affinity on Parley layouts.
+    e.set_caret(0);
+    e.key_in_on(&key(Key::Right, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (wrap, wrap, Upstream));
+    e.key_in_on(&key(Key::Left, cmd), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+
+    e.key_in_on(&key(Key::Text("e".into()), ctrl), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (wrap, wrap, Upstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+    e.key_in_on(&key(Key::Text("a".into()), ctrl), some_flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+    assert_eq!(flow.visual_line(e.focus, e.affinity), (0, total));
+
+    e.apply_command(EditCmd::MoveToEndOfLine { extend: false }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (wrap, wrap, Upstream));
+    e.apply_command(EditCmd::MoveToBeginningOfLine { extend: false }, some_flow, false, None, 10);
+    assert_eq!((e.anchor, e.focus, e.affinity), (0, 0, Downstream));
+}
+
+#[test]
+fn paragraph_navigation_platform_semantics_selection_multi_caret_and_secure() {
+    let mut ts = TextSystem::default();
+    let text = "alpha bravo charlie delta echo foxtrot\nsecond para\nthird";
+    let (p1, p2) = (text.find('\n').unwrap(), text.rfind('\n').unwrap());
+    let layout = ts.layout_rich(text, &[], TextStyle::new(14.0, 400.0), 1.0, Some(90.0));
+    assert!(layout.lines().count() >= 4, "paragraph 0 must soft-wrap");
+    let raw_flow = TextFlow::Single(&layout);
+    let flow = Some(rune_text_types::EditFlowRef(&raw_flow));
+    let (opt, opt_s) = (Mods { alt: true, ..Mods::default() }, Mods { alt: true, shift: true, ..Mods::default() });
+    let (ctrl_cmd, ctrl_only) = (Mods { ctrl: true, cmd: true, ..Mods::default() }, Mods { ctrl: true, ..Mods::default() });
+    let ctrl_s = Mods { ctrl: true, cmd: true, shift: true, ..Mods::default() };
+
+    let mut e = TextEdit::new(text);
+    e.set_caret(3);
+    e.key_in_on(&plain(Key::Down), flow, KeyPlatform::Mac);
+    assert!(e.focus < p1 && matches!(e.column, Column::Kept(_)));
+    for exp in [p1, p2, text.len()] {
+        e.key_in_on(&key(Key::Down, opt), flow, KeyPlatform::Mac);
+        assert_eq!((e.anchor, e.focus, matches!(e.column, Column::Free)), (exp, exp, true));
+    }
+    e.set_caret(p2 + 2);
+    for exp in [p2 + 1, p1 + 1, 0] { e.key_in_on(&key(Key::Up, opt), flow, KeyPlatform::Mac); assert_eq!(e.focus, exp); }
+    e.key_in_on(&key(Key::Down, opt_s), flow, KeyPlatform::Mac);
+    assert_eq!((e.anchor, e.focus), (0, p1));
+
+    e.set_caret(3);
+    e.key_in_on(&key(Key::Down, opt), flow, KeyPlatform::Linux);
+    assert!(e.focus < p1);
+    e.set_caret(3);
+    for (m, plat, exp) in [(ctrl_cmd, KeyPlatform::Windows, p1 + 1), (ctrl_only, KeyPlatform::Linux, p2 + 1), (ctrl_cmd, KeyPlatform::Linux, text.len())] {
+        e.key_in_on(&key(Key::Down, m), flow, plat);
+        assert_eq!((e.anchor, e.focus, matches!(e.column, Column::Free)), (exp, exp, true));
+    }
+    e.key_in_on(&key(Key::Up, ctrl_s), flow, KeyPlatform::Linux);
+    assert_eq!((e.anchor, e.focus), (text.len(), p2 + 1));
+
+    e.set_caret(2); assert!(e.add_caret(p1 + 3));
+    e.key_in_on(&key(Key::Up, ctrl_cmd), flow, KeyPlatform::Linux);
+    assert_eq!((e.focus, e.secondary_carets().map(|(_, f, _)| f).collect::<Vec<_>>()), (0, vec![p1 + 1]));
+    e.key_in_on(&key(Key::Up, ctrl_cmd), flow, KeyPlatform::Linux);
+    assert_eq!((e.focus, e.has_extra_carets()), (0, false));
+    e.set_caret(2);
+    e.key_in_read_only_on(&key(Key::Down, ctrl_cmd), flow, KeyPlatform::Linux);
+    assert_eq!((e.focus, e.text.as_str()), (p1 + 1, text));
+    let mut sec = TextEdit::new("secret1\nsecret2").secure(); sec.set_single_line(false);
+    assert_eq!((sec.paragraph_jump(3, false, true), sec.paragraph_jump(3, true, false)), (0, sec.text.len()));
+    sec.key_in_on(&key(Key::Up, opt_s), None, KeyPlatform::Mac); assert_eq!((sec.anchor, sec.focus), (0, sec.text.len()));
+    sec.key_in_on(&key(Key::Down, ctrl_cmd), None, KeyPlatform::Linux); assert_eq!((sec.anchor, sec.focus), (sec.text.len(), sec.text.len()));
+}
+
+#[test]
+fn can_outdent_list_and_shift_tab_at_depth_zero() {
+    let shift_tab = key(Key::Tab, Mods { shift: true, ..Mods::default() });
+    let mut e = TextEdit::new("plain");
+    assert!(!e.can_outdent_list());
+    e.key(&plain(Key::Tab), None);
+    e.key(&shift_tab, None);
+    assert_eq!(e.text.as_str(), "plain");
+    let mut code = TextEdit::from_parts("let x = 1;", vec![], vec![Block::Code]).rich();
+    assert!(!code.can_outdent_list());
+    code.key(&shift_tab, None);
+    assert_eq!(code.text.as_str(), "let x = 1;");
+    let mut list = TextEdit::from_parts("a\nb", vec![], vec![Block::Bullet(0), Block::Bullet(1)]).rich();
+    list.set_caret(1);
+    assert!(!list.can_outdent_list());
+    list.set_selection(0, 2); // trailing '\n' stays on line 0
+    assert!(!list.can_outdent_list());
+    let rev = list.content_revision();
+    list.key(&shift_tab, None);
+    assert_eq!(list.blocks(), &[Block::Bullet(0), Block::Bullet(1)]);
+    assert_eq!(list.content_revision(), rev);
+    list.set_selection(0, list.text.len());
+    assert!(list.can_outdent_list());
+    list.key(&shift_tab, None);
+    assert_eq!(list.blocks(), &[Block::Bullet(0), Block::Bullet(0)]);
+    assert!(!list.can_outdent_list());
+    list.undo();
+    assert_eq!(list.blocks(), &[Block::Bullet(0), Block::Bullet(1)]);
 }

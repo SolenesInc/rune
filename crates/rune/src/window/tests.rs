@@ -87,19 +87,19 @@ fn a_frame_that_draws_the_same_pixels_is_the_same() {
     }
     let mut rt = Runtime::new(0u32, view, (200.0, 100.0), crate::Env::new(false, 2.0));
     rt.frame(0.0);
-    let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+    let config = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+        format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
         width: 400,
         height: 200,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rune_gpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        alpha_mode: rune_gpu::CompositeAlphaMode::Opaque,
         view_formats: vec![],
         color_space: Default::default(),
     };
     let mut presented = None;
-    Presented::record(&mut presented, &rt, &config);
+    Presented::record(&mut presented, &rt, &config, false);
     let p = presented.as_ref().unwrap();
 
     // A poll that says it changed state, but the view draws the same.
@@ -107,7 +107,7 @@ fn a_frame_that_draws_the_same_pixels_is_the_same() {
     rt.frame(0.0);
     assert!(p.same(&rt, &config), "a rebuild that draws the same pixels presents nothing");
 
-    let resized = wgpu::SurfaceConfiguration { width: 402, ..config.clone() };
+    let resized = rune_gpu::SurfaceConfiguration { width: 402, ..config.clone() };
     assert!(!p.same(&rt, &resized), "a resized surface draws again");
     rt.text.atlas.dirty = Some((0, 1));
     assert!(!p.same(&rt, &config), "a glyph upload draws again");
@@ -128,7 +128,7 @@ fn a_frame_that_draws_the_same_pixels_is_the_same() {
     assert!(!p.same(&rt, &config), "glyphs rasterized since the presented frame draw again even after fills drain");
 
     // Re-record on the drained atlas, then re-queue a fill without advancing counters or dirty rows.
-    Presented::record(&mut presented, &rt, &config);
+    Presented::record(&mut presented, &rt, &config, false);
     let p = presented.as_ref().unwrap();
     assert!(p.same(&rt, &config));
     rt.text.atlas.rows_uploaded(0, (0, crate::text::ATLAS_SIZE));
@@ -137,33 +137,36 @@ fn a_frame_that_draws_the_same_pixels_is_the_same() {
     assert!(!rt.text.atlas.take_fills().is_empty());
     assert!(p.same(&rt, &config), "draining the queued fills restores match");
 
-    // An atlas page eviction advances `resets` and clears `dirty`, without advancing `rasterized`.
-    const ICON: crate::text::Icon = crate::text::Icon {
-        name: "box",
-        view: 16.0,
-        body: r#"<rect x="1" y="1" width="14" height="14" fill="currentColor"/>"#,
-    };
-    for px in [1500, 1501, 1502] {
-        assert!(rt.text.icon_quad(&ICON, px, [0.0, 0.0]).is_some());
+    #[cfg(feature = "icons")]
+    {
+        // An atlas page eviction advances `resets` and clears `dirty`, without advancing `rasterized`.
+        const ICON: crate::text::Icon = crate::text::Icon {
+            name: "box",
+            view: 16.0,
+            body: r#"<rect x="1" y="1" width="14" height="14" fill="currentColor"/>"#,
+        };
+        for i in 0..=rt.text.atlas.steady_pages() as u32 {
+            assert!(rt.text.icon_quad(&ICON, 1500 + i, [0.0, 0.0]).is_some());
+        }
+        // End the burst frame (zeroing `live_texels` while keeping the overflow page), then record.
+        rt.text.begin_frame();
+        rt.text.atlas.dirty = None;
+        for page in &mut rt.text.atlas.pages { page.dirty = None; }
+        let _ = rt.text.atlas.take_fills();
+        Presented::record(&mut presented, &rt, &config, false);
+        let p = presented.as_ref().unwrap();
+        let (rasterized_before, resets_before) = (rt.text.atlas.rasterized(), rt.text.atlas.resets());
+        rt.text.begin_frame();
+        assert!(rt.text.atlas.resets() > resets_before, "expected atlas page eviction");
+        assert_eq!(rt.text.atlas.rasterized(), rasterized_before);
+        assert!(rt.text.atlas.dirty.is_none() && rt.text.atlas.pages.iter().all(|pg| pg.dirty.is_none()));
+        assert!(!p.same(&rt, &config), "an atlas reset draws again even with dirty cleared");
     }
-    // End the burst frame (zeroing `live_texels` while keeping the overflow page), then record.
-    rt.text.begin_frame();
-    rt.text.atlas.dirty = None;
-    for page in &mut rt.text.atlas.pages { page.dirty = None; }
-    let _ = rt.text.atlas.take_fills();
-    Presented::record(&mut presented, &rt, &config);
-    let p = presented.as_ref().unwrap();
-    let (rasterized_before, resets_before) = (rt.text.atlas.rasterized(), rt.text.atlas.resets());
-    rt.text.begin_frame();
-    assert!(rt.text.atlas.resets() > resets_before, "expected atlas page eviction");
-    assert_eq!(rt.text.atlas.rasterized(), rasterized_before);
-    assert!(rt.text.atlas.dirty.is_none() && rt.text.atlas.pages.iter().all(|pg| pg.dirty.is_none()));
-    assert!(!p.same(&rt, &config), "an atlas reset draws again even with dirty cleared");
 
     rt.update(|n, _| *n = 8);
     rt.settle_all();
     rt.frame(0.0);
-    assert!(!p.same(&rt, &config), "a change on screen draws again");
+    assert!(!presented.as_ref().unwrap().same(&rt, &config), "a change on screen draws again");
 }
 
 /// A timer frame that draws the same pixels still takes its drawable while a poll steps on the
@@ -178,92 +181,155 @@ fn a_timer_frame_that_draws_the_same_still_draws_while_a_poll_steps() {
     rt.poll = Some(poll);
     rt.wall_start = Some(crate::time::now());
     rt.frame(0.0);
-    let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+    let config = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+        format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
         width: 20,
         height: 20,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rune_gpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        alpha_mode: rune_gpu::CompositeAlphaMode::Opaque,
         view_formats: vec![],
         color_space: Default::default(),
     };
     let mut presented = None;
-    Presented::record(&mut presented, &rt, &config);
+    Presented::record(&mut presented, &rt, &config, false);
     let p = presented.as_ref().unwrap();
     let next_tick = Some(crate::time::now() + Duration::from_millis(8));
-    assert!(p.unchanged(&rt, &config, false, next_tick, None), "a slow timer leaves the drawable");
+    assert!(p.unchanged(&rt, &config, false, next_tick), "a slow timer leaves the drawable");
     rt.state = true;
     rt.frame(0.0);
     assert!(p.same(&rt, &config));
-    assert!(!p.unchanged(&rt, &config, false, next_tick, None), "a step due by the next tick draws");
-    assert!(p.unchanged(&rt, &config, false, None, None), "without a running link the timer paces it");
+    assert!(!p.unchanged(&rt, &config, false, next_tick), "a step due by the next tick draws");
+    assert!(p.unchanged(&rt, &config, false, None), "without a running link the timer paces it");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn launch_frames_hold_two_drawables_until_the_window_rests() {
-    let mut config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+fn drawable_count_policy_holds_two_until_motion_and_demotes_on_idle_rest() {
+    use crate::window::surface::launch_drawables::DrawableCountPolicy;
+
+    let mut config = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+        format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
         width: 1960,
         height: 1520,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rune_gpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        alpha_mode: rune_gpu::CompositeAlphaMode::Opaque,
         view_formats: vec![],
         color_space: Default::default(),
     };
-    let t0 = crate::time::now();
-    let mut launch = LaunchDrawables::cap(&mut config);
+    let mut policy = LaunchDrawables::cap(&mut config);
+    assert_eq!(policy, DrawableCountPolicy::Two);
     assert_eq!(config.desired_maximum_frame_latency, 1, "Metal makes latency + 1 drawables");
-    assert_eq!(launch.settle(false, t0), None);
-    assert_eq!(launch.settle(false, t0 + Duration::from_millis(500)), None, "frames back to back stay capped");
-    assert_eq!(launch.settle(true, t0 + Duration::from_millis(600)), Some(2), "resting restores the configured latency");
-    assert_eq!(launch.settle(true, t0 + Duration::from_millis(700)), None, "once");
-    assert_eq!(launch.settle(false, t0 + Duration::from_secs(5)), None);
 
-    // A window that never rests gets its third drawable after its first second on screen.
-    config.desired_maximum_frame_latency = 2;
-    let mut launch = LaunchDrawables::cap(&mut config);
-    let shown = t0 + Duration::from_secs(3);
-    assert_eq!(launch.settle(false, shown), None, "the second counts from the first frame on screen");
-    assert_eq!(launch.settle(false, shown + Duration::from_millis(999)), None);
-    assert_eq!(launch.settle(false, shown + LaunchDrawables::LAUNCH), Some(2));
+    // Frame 1 settling idle and isolated 1-frame wakes stay at Two (no Frame-1 uncap).
+    assert_eq!(policy.settle_frame(false, false), None);
+    assert_eq!(policy, DrawableCountPolicy::Two);
 
-    // Nothing to restore when the configuration already asks for two.
+    // Continuous motion (>= 2 consecutive active frames) promotes Two -> TwoWarm -> Three.
+    assert_eq!(policy.settle_frame(true, false), None);
+    assert_eq!(policy, DrawableCountPolicy::TwoWarm);
+    assert_eq!(policy.settle_frame(true, false), Some(2));
+    assert_eq!(policy, DrawableCountPolicy::Three);
+    assert_eq!(policy.settle_frame(true, false), None, "promotion fires once");
+
+    // Idle rest (GiveBackUnused) demotes Three -> Two once GPU work has drained.
+    assert_eq!(policy.idle_rest(true, true), Some(1));
+    assert_eq!(policy, DrawableCountPolicy::Two);
+    assert_eq!(policy.idle_rest(true, true), None, "demotion is idempotent");
+
+    // Active trackpad/wheel gesture promotes Two -> Three immediately on the first gesture frame.
+    assert_eq!(policy.settle_frame(false, true), Some(2));
+    assert_eq!(policy, DrawableCountPolicy::Three);
+
+    // Explicit `.frame_latency(1)` stays FixedTwo permanently and never promotes.
     config.desired_maximum_frame_latency = 1;
-    let mut launch = LaunchDrawables::cap(&mut config);
+    let mut fixed = LaunchDrawables::cap(&mut config);
+    assert_eq!(fixed, DrawableCountPolicy::FixedTwo);
     assert_eq!(config.desired_maximum_frame_latency, 1);
-    assert_eq!(launch.settle(true, t0), None);
+    assert_eq!(fixed.settle_frame(true, true), None);
+
+    // Lowering display target to 1 clamps to FixedTwo; raising target to 2 unlocks dynamic
+    // promotion without eagerly allocating a 3rd drawable while idle.
+    assert_eq!(policy.sync_target(1, 2), Some(1));
+    assert_eq!(policy, DrawableCountPolicy::FixedTwo);
+    assert_eq!(policy.sync_target(2, 1), None);
+    assert_eq!(policy, DrawableCountPolicy::Two);
+    assert_eq!(policy.sync_target(0, 1), None);
+    assert_eq!(policy, DrawableCountPolicy::FixedTwo);
+    assert_eq!(policy.sync_target(9, 1), None);
+    assert_eq!(policy, DrawableCountPolicy::Two);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_requested_frame_latency_only_lowers_the_default() {
-    use crate::window::surface::{FRAME_LATENCY, effective_frame_latency, frame_latency};
+    use crate::window::surface::{
+        ALLOW_FRAME_LATENCY, FRAME_LATENCY, effective_frame_latency, frame_latency,
+        frame_latency_for_refresh,
+    };
 
-    // macOS: default 2 (3 drawables); requested values clamp to 1..=2.
-    assert_eq!(effective_frame_latency(None, true, 2), 2);
-    assert_eq!(effective_frame_latency(Some(0), true, 2), 1, "clamps 0 up to 1");
-    assert_eq!(effective_frame_latency(Some(1), true, 2), 1);
-    assert_eq!(effective_frame_latency(Some(2), true, 2), 2);
-    assert_eq!(effective_frame_latency(Some(3), true, 2), 2, "clamps above 2 down to 2");
-    assert_eq!(effective_frame_latency(Some(u32::MAX), true, 2), 2);
+    let expected_allow = cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        all(unix, not(target_os = "android")),
+    ));
+    assert_eq!(
+        ALLOW_FRAME_LATENCY, expected_allow,
+        "ALLOW_FRAME_LATENCY must be true on macOS, iOS, Windows, and desktop Unix/Linux and false on Android",
+    );
 
-    // Linux (default 2) and Windows (default 1): every requested value is ignored.
-    for req in [None, Some(0), Some(1), Some(2), Some(3), Some(u32::MAX)] {
-        assert_eq!(effective_frame_latency(req, false, 2), 2, "Linux ignores frame_latency({req:?})");
-        assert_eq!(effective_frame_latency(req, false, 1), 1, "Windows ignores frame_latency({req:?})");
+    // Platforms that honour frame_latency (macOS, iOS, Windows, and desktop Unix/Linux) keep
+    // default_latency (2) when unset across every refresh rate, including 60 Hz, so ordinary
+    // windows, iOS views, and animating overlays never regress to 2-buffer serialization cliffs.
+    for hz in [24.0, 48.0, 59.94, 60.0, 65.0, 75.0, 90.0, 120.0, 144.0, 240.0] {
+        assert_eq!(effective_frame_latency(None, true, 2, Some(hz)), 2, "unset at {hz} Hz keeps default 2");
+    }
+    for unknown in [None, Some(0.0), Some(-60.0), Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY)] {
+        assert_eq!(effective_frame_latency(None, true, 2, unknown), 2, "unset at {unknown:?} keeps default 2");
     }
 
-    // Host platform matches effective_frame_latency(req, cfg!(target_os = "macos"), FRAME_LATENCY).
+    // Explicit requests are honoured on macOS, iOS, Windows, and desktop Unix/Linux (clamped to 1..=2).
+    for refresh in [None, Some(60.0), Some(120.0)] {
+        assert_eq!(effective_frame_latency(Some(0), true, 2, refresh), 1, "clamps 0 up to 1 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(1), true, 2, refresh), 1, "Some(1) honours 1 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(2), true, 2, refresh), 2, "Some(2) honours 2 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(3), true, 2, refresh), 2, "clamps above 2 down to 2 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(u32::MAX), true, 2, refresh), 2);
+    }
+
+    // Platforms that ignore frame_latency (Android) keep default_latency for every request.
+    for refresh in [None, Some(60.0), Some(120.0)] {
+        for req in [None, Some(0), Some(1), Some(2), Some(3), Some(u32::MAX)] {
+            assert_eq!(effective_frame_latency(req, false, 2, refresh), 2, "Android ignores ({req:?}, {refresh:?})");
+            assert_eq!(effective_frame_latency(req, false, 1, refresh), 1, "honours_request=false keeps default ({req:?}, {refresh:?})");
+        }
+    }
+
+    // Host platform helpers match effective_frame_latency.
+    assert_eq!(FRAME_LATENCY, 2);
     assert_eq!(frame_latency(None), FRAME_LATENCY);
-    let expected_one = if cfg!(target_os = "macos") { 1 } else { FRAME_LATENCY };
+    assert_eq!(frame_latency_for_refresh(None, Some(60.0)), FRAME_LATENCY);
+    assert_eq!(frame_latency_for_refresh(None, Some(120.0)), FRAME_LATENCY);
+    let expected_one = if ALLOW_FRAME_LATENCY { 1 } else { FRAME_LATENCY };
     assert_eq!(frame_latency(Some(0)), expected_one);
     assert_eq!(frame_latency(Some(1)), expected_one);
     assert_eq!(frame_latency(Some(2)), FRAME_LATENCY);
     assert_eq!(frame_latency(Some(9)), FRAME_LATENCY);
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "windows"))]
+    {
+        assert_eq!(FRAME_LATENCY, 2);
+        assert!(ALLOW_FRAME_LATENCY);
+        assert_eq!(frame_latency(None), 2);
+        assert_eq!(frame_latency(Some(0)), 1);
+        assert_eq!(frame_latency(Some(1)), 1);
+        assert_eq!(frame_latency(Some(2)), 2);
+        assert_eq!(frame_latency(Some(3)), 2);
+    }
 }
 
 /// The poll's timer on the runtime's logical clock.
@@ -273,26 +339,23 @@ fn still(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_af
 fn every_third(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); (*polls).is_multiple_of(3) }
 fn changed(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); true }
 
-/// A compositor whose `animating` and `redraws` follow shared flags, as one driven by app state.
-struct FlagComp { animates: std::rc::Rc<std::cell::Cell<bool>>, redraws: std::rc::Rc<std::cell::Cell<bool>> }
+/// A compositor whose `animating` follows a shared flag, as one driven by app state.
+struct FlagComp(std::rc::Rc<std::cell::Cell<bool>>);
 
 impl crate::Compositor<u32> for FlagComp {
     fn render(&mut self, f: &mut crate::Frame<'_, u32>) { f.draw_ui(); }
-    fn animating(&self) -> bool { self.animates.get() }
-    fn redraws(&self, _: &Runtime<u32>) -> bool { self.redraws.get() }
+    fn animating(&self) -> bool { self.0.get() }
 }
 
 /// A window as the host runs it, with or without a compositor, counting its frames.
 struct CompHost {
     rt: Runtime<u32>,
     presented: Option<Presented>,
-    config: wgpu::SurfaceConfiguration,
+    config: rune_gpu::SurfaceConfiguration,
     idle: bool,
     comp: Option<Box<dyn crate::Compositor<u32>>>,
     /// Whether `comp` animates.
     comp_animates: std::rc::Rc<std::cell::Cell<bool>>,
-    /// Whether `comp` would draw something new (`Compositor::redraws`); true unless a test says.
-    comp_redraws: std::rc::Rc<std::cell::Cell<bool>>,
     frames: u32,
     /// Called where `draw` calls it.
     reports: crate::frame::encoded::FrameReports,
@@ -304,54 +367,43 @@ impl CompHost {
         fn view(_: &u32, _: &mut crate::Cx<u32>) -> crate::El { crate::el().key("box").size(20.0, 20.0).fill(crate::Color::WHITE) }
         let mut rt = Runtime::new(0u32, view, (20.0, 20.0), crate::Env::default());
         rt.frame.set_test_clock(crate::ManualClock::new(1.0 / crate::frame::clock::RESUME_STEP));
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+        let config = rune_gpu::SurfaceConfiguration {
+            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT,
+            format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
             width: 20,
             height: 20,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: rune_gpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            alpha_mode: rune_gpu::CompositeAlphaMode::Opaque,
             view_formats: vec![],
             color_space: Default::default(),
         };
         let comp_animates = std::rc::Rc::new(std::cell::Cell::new(comp == Some(true)));
-        let comp_redraws = std::rc::Rc::new(std::cell::Cell::new(true));
-        let comp = comp.map(|_| Box::new(FlagComp { animates: comp_animates.clone(), redraws: comp_redraws.clone() }) as Box<dyn crate::Compositor<u32>>);
-        let mut host = Self { rt, presented: None, config, idle: false, comp, comp_animates, comp_redraws, frames: 0, reports: Default::default() };
+        let comp = comp.map(|_| Box::new(FlagComp(comp_animates.clone())) as Box<dyn crate::Compositor<u32>>);
+        let mut host = Self { rt, presented: None, config, idle: false, comp, comp_animates, frames: 0, reports: Default::default() };
         host.frame(false);
         host.rt.poll = Some(poll);
         host.frame(false);
         host
     }
 
-    /// As `draw`: a quiet frame (only a timer or a key asked for it) that draws what's on screen
-    /// presents nothing, unless a compositor would draw something new. Returns whether it presented.
+    /// As `draw`: a quiet frame (only a timer asked for it) that draws what's on screen presents
+    /// nothing, unless a compositor draws it. Returns whether it presented.
     fn frame(&mut self, quiet: bool) -> bool {
         let started = crate::time::now();
         self.rt.frame.test_clock_mut().unwrap().step();
         let animating = self.rt.frame(crate::frame::clock::RESUME_STEP);
         let update_ms = started.elapsed().as_secs_f64() * 1000.0;
-        if quiet && !composing(self.comp.as_deref())
-            && self.presented.as_ref().is_some_and(|p| p.unchanged(&self.rt, &self.config, animating, None, self.comp.as_deref())) {
+        if quiet && self.comp.is_none() && self.presented.as_ref().is_some_and(|p| p.unchanged(&self.rt, &self.config, animating, None)) {
             self.reports.unchanged(None);
             return false;
         }
         let moving = animating || composing(self.comp.as_deref());
         let encoded = self.reports.stamp();
-        self.idle = Presented::settle(&mut self.presented, &self.rt, &self.config, moving, None, true);
+        self.idle = Presented::settle(&mut self.presented, &self.rt, &self.config, moving, None, true, self.comp.is_some());
         self.frames += 1;
         self.reports.drawn(encoded, None, started, update_ms);
         true
-    }
-
-    /// As `handle_window_event` for a key press: its handlers run in a frame only the key asked
-    /// for (`TimerFrame::asked_by_key`). Returns whether it presented.
-    fn key(&mut self) -> bool {
-        let mods = crate::Mods::default();
-        self.rt.physical_with_fallback(crate::PhysicalInput::Key { key: crate::PhysicalKeyCode::KeyA, mods, pressed: true, repeat: false, text: None, consumed_mods: Default::default() },
-            Some(crate::KeyEvent { key: crate::Key::Text("a".into()), mods }));
-        self.frame(true)
     }
 
     /// As `new_events` at a due timer: a resting window polls first and asks for a frame only
@@ -361,7 +413,7 @@ impl CompHost {
         // Advance host time, not rt.clock: rests() still examines the last poll's time.
         let clock = self.rt.frame.test_clock_mut().unwrap();
         clock.seek(clock.now().max(due));
-        let rests = self.idle && !composing(self.comp.as_deref()) && self.presented.is_some();
+        let rests = self.idle && !composing(self.comp.as_deref()) && Presented::is_valid(&self.presented);
         let frame = match rests.then(|| self.rt.resting_wake()).flatten() {
             Some(stale) => {
                 let frame = stale || self.rt.stale();
@@ -377,7 +429,7 @@ impl CompHost {
 #[test]
 fn a_still_compositor_s_window_rests_and_polls_its_timers_first() {
     let mut host = CompHost::new(Some(false), still);
-    assert!(host.idle && host.presented.is_some(), "a still compositor lets the window rest");
+    assert!(host.idle && Presented::is_valid(&host.presented), "a still compositor lets the window rest");
     let (frames, commits, polls) = (host.frames, host.rt.stats.commits, host.rt.state);
     for _ in 0..8 { assert!(!host.timer_wake(), "a poll that returns false builds and presents nothing"); }
     assert_eq!(host.frames, frames);
@@ -399,7 +451,7 @@ fn a_still_compositor_s_poll_that_changes_something_gets_one_frame() {
 #[test]
 fn an_animating_compositor_draws_every_frame() {
     let mut host = CompHost::new(Some(true), still);
-    assert!(!host.idle && host.presented.is_none(), "an animating compositor never rests");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "an animating compositor never rests");
     let (frames, polls) = (host.frames, host.rt.state);
     for _ in 0..5 { assert!(host.timer_wake()); }
     assert_eq!(host.frames - frames, 5);
@@ -407,16 +459,16 @@ fn an_animating_compositor_draws_every_frame() {
 }
 
 #[test]
-fn a_compositor_that_redraws_never_counts_as_unchanged() {
+fn a_compositor_s_frame_never_counts_as_unchanged() {
     let mut host = CompHost::new(Some(false), still);
     host.rt.update(|_, _| {});
     host.rt.frame(crate::frame::clock::RESUME_STEP);
     let p = host.presented.as_ref().unwrap();
-    assert!(p.same(&host.rt, &host.config));
-    assert!(!p.unchanged(&host.rt, &host.config, false, None, host.comp.as_deref()), "the same instances may composite differently");
+    assert!(!p.same(&host.rt, &host.config), "the same instances may composite differently");
+    assert!(!p.unchanged(&host.rt, &host.config, false, None));
     // A changed poll's quiet frame presents.
     let mut host = CompHost::new(Some(false), changed);
-    assert!(host.idle && host.presented.is_some());
+    assert!(host.idle && Presented::is_valid(&host.presented));
     assert!(host.timer_wake(), "a poll that changed nothing on screen still presents a compositor's frame");
 
     // Without a compositor, the same frame presents nothing.
@@ -427,44 +479,13 @@ fn a_compositor_that_redraws_never_counts_as_unchanged() {
     assert_eq!(host.frames, frames);
 }
 
-/// A terminal's key handler: the key goes to the shell, and only its echo changes the screen.
-fn sends_the_key_away(_: &mut u32, _: &crate::KeyEvent, tx: &mut Tx) -> bool { tx.live_only(); true }
-
-#[test]
-fn fork_a_key_that_changes_nothing_on_screen_presents_no_frame() {
-    let mut host = CompHost::new(Some(false), still);
-    host.rt.on_key = Some(sends_the_key_away);
-    host.rt.check_live_only(false);
-    host.comp_redraws.set(false);
-    let frames = host.frames;
-    for _ in 0..5 { assert!(!host.key(), "the compositor draws nothing new, so the key's frame takes no drawable"); }
-    assert_eq!(host.frames, frames);
-    assert_eq!(host.rt.live_only_events(), 5, "the handler heard each key");
-    assert!(host.idle && host.presented.is_some(), "the window still rests on the frame on screen");
-    // The echo changes what the compositor draws: its frame presents.
-    host.comp_redraws.set(true);
-    assert!(host.frame(false));
-
-    // A compositor that doesn't say presents the key's frame, as before.
-    let mut host = CompHost::new(Some(false), still);
-    host.rt.on_key = Some(sends_the_key_away);
-    host.rt.check_live_only(false);
-    assert!(host.key());
-
-    // Without a compositor, a key whose frame builds the same instances presents nothing.
-    let mut host = CompHost::new(None, still);
-    host.rt.on_key = Some(sends_the_key_away);
-    host.rt.check_live_only(false);
-    assert!(!host.key());
-}
-
 #[test]
 fn a_compositor_that_starts_animating_while_the_window_rests_draws_its_next_timer() {
     let mut host = CompHost::new(Some(false), still);
     assert!(!host.timer_wake());
     host.comp_animates.set(true);
     assert!(host.timer_wake(), "a due timer draws once the compositor animates");
-    assert!(!host.idle && host.presented.is_none(), "and the window stops resting");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "and the window stops resting");
     host.comp_animates.set(false);
     assert!(host.timer_wake());
     assert!(!host.timer_wake(), "still again, it rests");
@@ -476,13 +497,13 @@ fn a_frame_that_leaves_work_for_the_next_does_not_settle() {
     assert!(host.idle);
     // The compositor invalidated the view while drawing, as one ending its own motion may.
     host.rt.invalidate();
-    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, true);
-    assert!(!idle && host.presented.is_none(), "a frame with a commit pending isn't idle");
+    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, true, true);
+    assert!(!idle && !Presented::is_valid(&host.presented), "a frame with a commit pending isn't idle");
     host.frame(false);
-    assert!(host.idle && host.presented.is_some(), "the frame that commits it settles");
+    assert!(host.idle && Presented::is_valid(&host.presented), "the frame that commits it settles");
     // A frame the window may not rest on (hidden, or a trace counting frames) records nothing.
-    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false);
-    assert!(idle && host.presented.is_none());
+    let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false, true);
+    assert!(idle && !Presented::is_valid(&host.presented));
 }
 
 /// The same frames, timers and settling with `App::on_frame_encoded` as without: a window
@@ -537,7 +558,7 @@ fn hidden_pace_renders_a_change_at_once_then_at_most_every_refresh() {
 
 #[test]
 fn missed_frames_never_poll() {
-    use wgpu::CurrentSurfaceTexture as S;
+    use rune_gpu::CurrentSurfaceTexture as S;
     let now = crate::time::now();
     for status in [S::Occluded, S::Timeout, S::Outdated, S::Lost, S::Validation] {
         let missed = Missed::of(status).expect_err("a miss");
@@ -643,7 +664,7 @@ fn a_window_s_first_updates_can_register_on_a_later_window() {
 /// the startup batch runs the press first, on this host's state.
 #[test]
 fn a_shortcut_pressed_before_launch_runs_before_the_updates_queued_after_it() {
-    use crate::{App, AppSpec, el};
+    use crate::{App, AppSpec, el, shortcuts::ShortcutsHubExt as _};
     type S = Vec<String>;
     const CHORD: &str = "ctrl+alt+shift+f19";
     let app: App<S> = App::new(AppSpec::new("startup", (10.0, 10.0), Vec::new, |_, _| el()))
@@ -651,7 +672,7 @@ fn a_shortcut_pressed_before_launch_runs_before_the_updates_queued_after_it() {
     // As Host::new: the guard attaches and registers the App's shortcuts.
     let shortcuts = crate::shortcuts::Guard::attach(&app.shared, Arc::new(|| {}), true, false);
     // The press, queued as the backend's sink queues it, on the thread that owns the engine.
-    app.shared.shortcuts.fire(&CHORD.parse().unwrap()).unwrap();
+    app.shared.shortcuts.hub().fire(&CHORD.parse().unwrap()).unwrap();
     let handle = app.handle();
     std::thread::spawn(move || handle.update(|s: &mut S, _| { let seen = s.len(); s.push(format!("saw {seen}")); })).join().unwrap();
     // As Host::resume.

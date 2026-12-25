@@ -68,6 +68,7 @@ fn args_parse_all_commands_and_cargo_subcommand_prefix() {
             rev: Some("abc1234".to_string()),
             git: None,
             rune_path: None,
+            android: false,
             force: false,
             no_git: true,
             no_lockfile: true,
@@ -261,6 +262,7 @@ fn rune_new_scaffolds_valid_pinned_project_and_passes_pin_checks() {
         rev: Some(rev.to_string()),
         git: None,
         rune_path: None,
+        android: false,
         force: false,
         no_git: true,
         no_lockfile: true,
@@ -279,12 +281,21 @@ fn rune_new_scaffolds_valid_pinned_project_and_passes_pin_checks() {
     assert!(manifest.contains("hot = [\"rune/hot\"]"));
     assert!(manifest.contains("[profile.rune-hot]"));
 
-    // Generated Cargo.toml must match Rune's root [patch.crates-io] exactly.
+    // Generated Cargo.toml must match Rune's root [patch.crates-io] exactly (which may be empty).
     let root_manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).unwrap();
     let required = required_patches_from_manifest(&root_manifest).unwrap();
-    assert!(!required.is_empty());
     let problems = check_pins(&manifest, &required, None, None).unwrap();
     assert!(problems.is_empty(), "unexpected pin problems: {problems:?}");
+
+    // Verify `required_patches_from_manifest` still parses non-empty `[patch.crates-io]` entries.
+    let patched_manifest = r#"[patch.crates-io]
+naga = { path = "vendor/naga" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
+"#;
+    assert_eq!(
+        required_patches_from_manifest(patched_manifest).unwrap(),
+        svec(&["naga", "wgpu-hal"])
+    );
 
     // Re-running without --force must refuse non-empty directory.
     assert!(new::run(&NewArgs {
@@ -293,6 +304,7 @@ fn rune_new_scaffolds_valid_pinned_project_and_passes_pin_checks() {
         rev: Some(rev.to_string()),
         git: None,
         rune_path: None,
+        android: false,
         force: false,
         no_git: true,
         no_lockfile: true,
@@ -522,15 +534,29 @@ exclude = ["apps/ignored"]
     fs::write(src.join("Cargo.toml"), "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n").unwrap();
     fs::write(src.join("src/main.rs"), "fn main() {}").unwrap();
     fs::write(src.join(".env"), "SECRET=1").unwrap();
+    fs::write(src.join(".git"), "gitdir: ../.git/worktrees/proj\n").unwrap();
+    fs::write(src.join(".gitignore"), "/target\n").unwrap();
+    fs::create_dir_all(src.join("vendor/sub")).unwrap();
+    fs::write(src.join("vendor/sub/.git"), "gitdir: ../../.git/modules/sub\n").unwrap();
+    fs::write(src.join("vendor/sub/lib.rs"), "pub fn sub() {}").unwrap();
 
     let layout = discover_layout(&src.join("Cargo.toml")).unwrap();
     let mut cache = FileCache::default();
     let snap1 = scan_sources(&mut cache, &layout.source_entries()).unwrap();
     assert!(!snap1.keys().any(|k| k.ends_with(".env")), ".env must never be mirrored");
+    assert!(
+        !snap1.keys().any(|k| k == "external/.git" || k.ends_with("/.git")),
+        ".git pointer files must never be mirrored: {:?}",
+        snap1.keys().collect::<Vec<_>>()
+    );
+    assert!(snap1.contains_key("external/.gitignore"));
+    assert!(snap1.contains_key("external/vendor/sub/lib.rs"));
 
     let mirror = tmp.path().join("mirror");
     sync_mirror(&mirror, &layout.crate_key, &snap1).unwrap();
     assert!(mirror.join("external/src/main.rs").is_file());
+    assert!(!mirror.join("external/.git").exists());
+    assert!(!mirror.join("external/vendor/sub/.git").exists());
 
     // Remove a file and verify diff + mirror cleanup
     fs::write(src.join("src/extra.rs"), "pub fn x() {}").unwrap();
@@ -608,6 +634,14 @@ fn rune_binary_new_check_and_doctor_work_end_to_end() {
     let doc_out = String::from_utf8_lossy(&doctor.stdout);
     assert!(doc_out.contains("project: smoke-app"));
     assert!(doc_out.contains("Rune pins: URL, rev, and [patch.crates-io] agree"));
+    assert!(!doc_out.contains("libxkbcommon-dev"));
+    assert!(!doc_out.contains("libwayland-dev"));
+    assert!(!doc_out.contains("via pkg-config"));
+    #[cfg(target_os = "linux")]
+    {
+        assert!(doc_out.contains("linux runtime library: libxkbcommon"));
+        assert!(doc_out.contains("linux runtime library: libwayland-client"));
+    }
 }
 
 #[test]
@@ -830,4 +864,37 @@ incremental = true
         "expected lib target to remain cached when only bin entry is touched; stderr:
 {build3_err}"
     );
+}
+
+#[test]
+fn glob_iterative_handles_classes_unclosed_brackets_and_repeated_wildcards() {
+    assert!(glob::matches("", ""));
+    assert!(glob::matches("", "**"));
+    assert!(!glob::matches("", "*"));
+    assert!(glob::matches("a/b", "a/b/**"));
+    assert!(glob::matches("a/b/c", "a/**/**/c"));
+    assert!(glob::matches("a1", "a?"));
+    assert!(!glob::matches("a", "a?"));
+    assert!(glob::matches("x", "[^0-9]"));
+    assert!(!glob::matches("5", "[^0-9]"));
+    assert!(glob::matches("]", "[]a]"));
+    assert!(glob::matches("[abc", "[abc"));
+    assert!(!glob::matches("a", "[abc"));
+    assert!(glob::matches("[]", "[]"));
+    assert!(glob::matches("[!]", "[!]"));
+    assert!(glob::matches("café/naïve.rs", "caf?/na[ï]ve.rs"));
+
+    // Repeated `*` and `**` mismatch patterns complete in polynomial time without deep recursion.
+    let seg_text = format!("{}b", "a".repeat(200));
+    let seg_pat = format!("{}c", "a*".repeat(40));
+    assert!(!glob::matches(&seg_text, &seg_pat));
+    assert!(glob::matches(&seg_text, &format!("{}b", "a*".repeat(40))));
+
+    let path_text = format!("{}/b", ["a"; 100].join("/"));
+    let path_pat = format!("{}/c", ["**/a"; 30].join("/"));
+    assert!(!glob::matches(&path_text, &path_pat));
+    assert!(glob::matches(&path_text, &format!("{}/b", ["**/a"; 30].join("/"))));
+
+    let deep = ["a"; 5_000].join("/");
+    assert!(glob::matches(&deep, &deep));
 }

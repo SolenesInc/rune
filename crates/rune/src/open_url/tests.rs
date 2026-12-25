@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Cx, Env, Runtime, el::{El, el}};
+use crate::{Cx, Env, Runtime, Tx, el::{El, el}};
 
 #[test]
 fn allows_web_and_mail_links_only() {
@@ -107,7 +107,7 @@ fn check_href_blocks_unsafe_schemes_and_allows_web_and_relative_links() {
 fn headless_runs_record_the_request_and_open_nothing() {
     fn view(seen: &Vec<&'static str>, _: &mut Cx<Vec<&'static str>>) -> El {
         let _ = seen;
-        el().key("btn").size(10.0, 10.0).on_press_tx(|seen: &mut Vec<&'static str>, tx| {
+        el().key("btn").size(10.0, 10.0).on_press(|seen: &mut Vec<&'static str>, tx: &mut Tx| {
             seen.push("handler");
             tx.open_url("https://example.com/clicked").unwrap();
         })
@@ -154,6 +154,7 @@ fn open_url_then_hands_the_app_each_open_result_on_a_later_frame() {
     let link = |url: &str, name: &'static str| Link {
         url: url.into(),
         same_tab: false,
+        redact_logs: false,
         opened: Some(opened(move |seen: &mut Seen, result, _| seen.push((name, result)))),
     };
     let links = vec![link("https://example.com/a", "a"), Link { opened: None, ..link("https://example.com/b", "b") }, link("https://example.com/c", "c")];
@@ -165,6 +166,320 @@ fn open_url_then_hands_the_app_each_open_result_on_a_later_frame() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state, [("a", Ok(())), ("c", Err(OpenUrlError::Failed("blocked".into())))]);
     assert!(rt.take_url_requests().is_empty(), "the seam's opener stands in for the host");
+}
+
+#[test]
+fn redact_url_for_log_strips_credentials_paths_queries_fragments_and_mailto() {
+    for (raw, want) in [
+        ("https://example.com", "https://example.com"),
+        ("https://example.com/", "https://example.com/"),
+        ("https://example.com:8443", "https://example.com:8443"),
+        ("https://[::1]:8080/", "https://[::1]:8080/"),
+        (
+            "https://auth.example.com/oauth/authorize?client_id=abc&state=secret_state&code_challenge=pkce_secret#frag_secret",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://auth.example.com/magic/one-time-secret-token",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://auth.example.com?token=secret_query",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://auth.example.com/?token=secret_query",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://auth.example.com#access_token=secret_frag",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://user:supersecret@auth.example.com",
+            "https://auth.example.com/<redacted>",
+        ),
+        (
+            "https://user:supersecret@auth.example.com:8443/login?state=s#f",
+            "https://auth.example.com:8443/<redacted>",
+        ),
+        (
+            "https://[::1]:8080/oauth/start?state=secret_v6",
+            "https://[::1]:8080/<redacted>",
+        ),
+        (
+            "HTTP://Example.COM/reset/secret_reset?code=123",
+            "http://Example.COM/<redacted>",
+        ),
+        (
+            "http://münchen.de/straße?token=secret_idn",
+            "http://münchen.de/<redacted>",
+        ),
+        ("mailto:alice@example.com?subject=Login&body=secret_code", "mailto:<redacted>"),
+        ("mailto:alice@example.com", "mailto:<redacted>"),
+        ("/oauth/callback?code=secret_rel#frag", "<redacted>"),
+        ("?token=secret_rel", "<redacted>"),
+        ("#access_token=secret_rel", "<redacted>"),
+        ("a/b:c?secret=1", "<redacted>"),
+        ("", "<redacted>"),
+        ("   ", "<redacted>"),
+        ("https://", "<redacted>"),
+        ("https://user:supersecret@", "<redacted>"),
+        ("https://bad\nhost.example/secret", "<redacted>"),
+    ] {
+        let got = redact_url_for_log(raw);
+        assert_eq!(got, want, "{raw:?}");
+        for forbidden in [
+            "secret",
+            "pkce",
+            "one-time",
+            "alice@example.com",
+            "code_challenge",
+            "access_token",
+            "user:",
+        ] {
+            assert!(!got.contains(forbidden), "redacted log {got:?} leaked {forbidden:?} from {raw:?}");
+        }
+    }
+}
+
+#[test]
+fn format_failure_log_redacts_by_default_and_omits_url_when_redacted() {
+    let url = "https://tenant-secret.auth.example.com:8443/oauth/authorize?state=s3cr3t&code_challenge=pkce#tok";
+    let err = OpenUrlError::Failed("no app opened it".into());
+
+    let default_line = format_failure_log(url, false, &err);
+    assert_eq!(
+        default_line,
+        "rune: open_url(https://tenant-secret.auth.example.com:8443/<redacted>): couldn't open the link: no app opened it",
+    );
+    assert!(!default_line.contains("s3cr3t"));
+    assert!(!default_line.contains("pkce"));
+    assert!(!default_line.contains("oauth"));
+    assert!(!default_line.contains("tok"));
+
+    let omitted_line = format_failure_log(url, true, &err);
+    assert_eq!(
+        omitted_line,
+        "rune: open_url(<redacted>): couldn't open the link: no app opened it",
+    );
+    assert!(!omitted_line.contains("https"));
+    assert!(!omitted_line.contains("tenant-secret"));
+    assert!(!omitted_line.contains("auth.example.com"));
+    assert!(!omitted_line.contains("8443"));
+    assert!(!omitted_line.contains("s3cr3t"));
+
+    // OpenUrlError itself must never embed the URL.
+    let err_display = err.to_string();
+    assert!(!err_display.contains("example.com"));
+    assert!(!err_display.contains("s3cr3t"));
+}
+
+#[test]
+fn link_debug_redacts_url_when_redact_logs_is_set() {
+    let url = "https://tenant.example.com/magic?token=topsecret";
+    let plain = Link {
+        url: url.into(),
+        same_tab: false,
+        redact_logs: false,
+        opened: None,
+    };
+    let redacted = Link {
+        url: url.into(),
+        same_tab: false,
+        redact_logs: true,
+        opened: None,
+    };
+
+    let plain_dbg = format!("{plain:?}");
+    assert!(plain_dbg.contains(url), "{plain_dbg}");
+
+    let redacted_dbg = format!("{redacted:?}");
+    assert!(redacted_dbg.contains("<redacted>"), "{redacted_dbg}");
+    assert!(!redacted_dbg.contains("tenant.example.com"), "{redacted_dbg}");
+    assert!(!redacted_dbg.contains("topsecret"), "{redacted_dbg}");
+}
+
+#[test]
+fn open_url_redacted_variants_validate_record_headless_and_mark_links() {
+    type Seen = Vec<(&'static str, Result<(), OpenUrlError>)>;
+    let mut rt = Runtime::new(Seen::new(), |_, _| el().size(10.0, 10.0), (50.0, 50.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let oauth = "https://auth.example.com/authorize?state=s3cr3t&code_challenge=pkce";
+    let magic = "https://auth.example.com/magic/one-time-token";
+    let same = "https://auth.example.com/session?token=same1";
+    let same_cb = "https://auth.example.com/session?token=same2";
+
+    let mut refused = Vec::new();
+    rt.update(|_, tx| {
+        tx.open_url_redacted(oauth).unwrap();
+        tx.open_url_redacted_then(magic, |seen: &mut Seen, result, _| seen.push(("magic", result))).unwrap();
+        tx.open_url_same_tab_redacted(same).unwrap();
+        tx.open_url_same_tab_redacted_then(same_cb, |seen: &mut Seen, result, _| seen.push(("same_cb", result))).unwrap();
+        refused.push(tx.open_url_redacted("file:///etc/passwd"));
+        refused.push(tx.open_url_redacted_then("javascript:alert(1)", |seen: &mut Seen, result, _| seen.push(("js", result))));
+        refused.push(tx.open_url_same_tab_redacted(""));
+        refused.push(tx.open_url_same_tab_redacted_then("file:///etc/hosts", |seen: &mut Seen, result, _| seen.push(("same_file", result))));
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(refused, [
+        Err(OpenUrlError::UnsupportedScheme("file".into())),
+        Err(OpenUrlError::UnsupportedScheme("javascript".into())),
+        Err(OpenUrlError::Empty),
+        Err(OpenUrlError::UnsupportedScheme("file".into())),
+    ]);
+    assert_eq!(rt.state, [("magic", Ok(())), ("same_cb", Ok(()))]);
+    assert_eq!(rt.take_url_requests(), [oauth, magic, same, same_cb]);
+
+    // Verify the Link flags produced by every Tx::open_url* method before dispatch.
+    let mut tx = Tx::at(0.0);
+    tx.open_url("https://example.com/plain").unwrap();
+    tx.open_url_then("https://example.com/plain_cb", |_: &mut Seen, _, _| {}).unwrap();
+    tx.open_url_same_tab("https://example.com/same").unwrap();
+    tx.open_url_same_tab_then("https://example.com/same_cb", |_: &mut Seen, _, _| {}).unwrap();
+    tx.open_url_redacted(oauth).unwrap();
+    tx.open_url_redacted_then(magic, |_: &mut Seen, _, _| {}).unwrap();
+    tx.open_url_same_tab_redacted(same).unwrap();
+    tx.open_url_same_tab_redacted_then(same_cb, |_: &mut Seen, _, _| {}).unwrap();
+
+    let queued = tx.take_cold(|cold| &mut cold.open_urls);
+    let summary: Vec<(&str, bool, bool, bool)> = queued
+        .iter()
+        .map(|l| (l.url.as_str(), l.same_tab, l.redact_logs, l.opened.is_some()))
+        .collect();
+    assert_eq!(summary, [
+        ("https://example.com/plain", false, false, false),
+        ("https://example.com/plain_cb", false, false, true),
+        ("https://example.com/same", true, false, false),
+        ("https://example.com/same_cb", true, false, true),
+        (oauth, false, true, false),
+        (magic, false, true, true),
+        (same, true, true, false),
+        (same_cb, true, true, true),
+    ]);
+}
+
+#[test]
+fn open_url_then_erased_matches_generic_flags_and_delivery() {
+    type Seen = Vec<(&'static str, Result<(), OpenUrlError>)>;
+    struct DroppedStage;
+
+    fn open_redacted_non_generic(tx: &mut Tx, url: &str) -> Result<(), OpenUrlError> {
+        tx.open_url_redacted_then_erased(url, |mut s: crate::StateAccess<'_>, result, _| {
+            assert!(s.reborrow().cast::<DroppedStage>().is_none());
+            if let Some(seen) = s.cast::<Seen>() {
+                seen.push(("redacted", result));
+            }
+        })
+    }
+
+    let mut rt = Runtime::new(Seen::new(), |_, _| el().size(10.0, 10.0), (50.0, 50.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let mut refused = Vec::new();
+    rt.update(|_, tx| {
+        tx.open_url_then_erased("https://example.com/plain", |s, res, _| {
+            s.downcast::<Seen>().push(("plain", res));
+        })
+        .unwrap();
+        open_redacted_non_generic(tx, "https://auth.example.com/magic?token=secret").unwrap();
+        tx.open_url_same_tab_then_erased("https://example.com/same", |s, res, _| {
+            s.downcast::<Seen>().push(("same", res));
+        })
+        .unwrap();
+        tx.open_url_same_tab_redacted_then_erased(
+            "https://auth.example.com/same?token=secret",
+            |s, res, _| {
+                s.downcast::<Seen>().push(("same_redacted", res));
+            },
+        )
+        .unwrap();
+        refused.push(tx.open_url_then_erased("file:///etc/hosts", |s, res, _| {
+            s.downcast::<Seen>().push(("bad_plain", res));
+        }));
+        refused.push(open_redacted_non_generic(tx, "javascript:alert(1)"));
+        refused.push(tx.open_url_same_tab_then_erased("", |s, res, _| {
+            s.downcast::<Seen>().push(("bad_same", res));
+        }));
+        refused.push(tx.open_url_same_tab_redacted_then_erased("file:///etc/passwd", |s, res, _| {
+            s.downcast::<Seen>().push(("bad_same_redacted", res));
+        }));
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        refused,
+        [
+            Err(OpenUrlError::UnsupportedScheme("file".into())),
+            Err(OpenUrlError::UnsupportedScheme("javascript".into())),
+            Err(OpenUrlError::Empty),
+            Err(OpenUrlError::UnsupportedScheme("file".into())),
+        ]
+    );
+    assert_eq!(
+        rt.state,
+        [
+            ("plain", Ok(())),
+            ("redacted", Ok(())),
+            ("same", Ok(())),
+            ("same_redacted", Ok(())),
+        ]
+    );
+    assert_eq!(
+        rt.take_url_requests(),
+        [
+            "https://example.com/plain",
+            "https://auth.example.com/magic?token=secret",
+            "https://example.com/same",
+            "https://auth.example.com/same?token=secret",
+        ]
+    );
+
+    let mut tx = Tx::at(0.0);
+    tx.open_url_then_erased("https://example.com/a", |s, res, _| {
+        s.downcast::<Seen>().push(("a", res));
+    })
+    .unwrap();
+    tx.open_url_redacted_then_erased("https://auth.example.com/b?t=1", |s, res, _| {
+        s.downcast::<Seen>().push(("b", res));
+    })
+    .unwrap();
+    tx.open_url_same_tab_then_erased("https://example.com/c", |_, _, _| {}).unwrap();
+    tx.open_url_same_tab_redacted_then_erased("https://auth.example.com/d?t=2", |_, _, _| {})
+        .unwrap();
+
+    let queued = tx.take_cold(|cold| &mut cold.open_urls);
+    let summary: Vec<(&str, bool, bool, bool)> = queued
+        .iter()
+        .map(|l| (l.url.as_str(), l.same_tab, l.redact_logs, l.opened.is_some()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("https://example.com/a", false, false, true),
+            ("https://auth.example.com/b?t=1", false, true, true),
+            ("https://example.com/c", true, false, true),
+            ("https://auth.example.com/d?t=2", true, true, true),
+        ]
+    );
+
+    rt.state.clear();
+    rt.core_mut().open_urls_with(queued, |_, link| {
+        if link.url.ends_with("/a") {
+            Ok(())
+        } else {
+            Err(OpenUrlError::Failed("blocked".into()))
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state,
+        [("a", Ok(())), ("b", Err(OpenUrlError::Failed("blocked".into())))]
+    );
 }
 
 #[test]
@@ -195,9 +510,9 @@ fn macos_url_prep_preserves_host_and_encodes_rest() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_build_url_idna_encodes_host_without_double_encoding() {
-    use objc2::rc::autoreleasepool;
-    use objc2_foundation::{NSString, NSURLComponents};
-    autoreleasepool(|_| {
+    use rune_objc::foundation::NSURLComponents;
+    use rune_objc::{NSString, autoreleasepool};
+    autoreleasepool(|| {
         for (input, want) in [
             ("https://münchen.de", "https://xn--mnchen-3ya.de"),
             ("https://MÜNCHEN.DE/Path", "https://xn--mnchen-3ya.de/Path"),
@@ -220,18 +535,18 @@ fn macos_build_url_idna_encodes_host_without_double_encoding() {
             ),
         ] {
             let built = build_macos_url(input).unwrap_or_else(|| panic!("expected NSURL for {input:?}"));
-            let got = built.absoluteString().expect("absoluteString").to_string();
+            let got = built.absolute_string().expect("absoluteString").to_string_utf8();
             assert_eq!(got, want, "{input:?}");
         }
         assert!(build_macos_url("https://-münchen.de/").is_none(), "invalid IDNA host must be rejected");
         // The macOS 13 fallback path (NSURLComponents) must also IDNA-encode the host without
         // double-encoding existing %XX escapes in the path, query, or fragment.
         let prepared = encode_outside_host("https://münchen.de/a%20b/straße?q=café%20latte#ü%20x");
-        let fallback = NSURLComponents::componentsWithString(&NSString::from_str(&prepared))
-            .and_then(|c| c.URL())
+        let fallback = NSURLComponents::with_string(&NSString::from_str(&prepared))
+            .and_then(|c| c.url())
             .expect("NSURLComponents fallback");
         assert_eq!(
-            fallback.absoluteString().expect("absoluteString").to_string(),
+            fallback.absolute_string().expect("absoluteString").to_string_utf8(),
             "https://xn--mnchen-3ya.de/a%20b/stra%C3%9Fe?q=caf%C3%A9%20latte#%C3%BC%20x",
         );
     });

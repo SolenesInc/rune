@@ -128,7 +128,7 @@ fn fixed(n: usize) -> Runtime<Vec<u32>> {
 /// Draws frames while the runtime asks for them, as an idle host does.
 fn until_idle<S: 'static>(rt: &mut Runtime<S>) -> usize {
     let mut frames = 0;
-    while rt.frame(1.0 / 120.0) {
+    while rt.frame(1.0 / 120.0) || rt.wake_deadline().is_some() {
         frames += 1;
         assert!(frames < 60, "never rests");
     }
@@ -141,7 +141,7 @@ fn only_the_window_builds_and_scrolling_builds_what_comes_in() {
     let first = built();
     assert!(!first.is_empty() && first.len() < 60, "built {} rows", first.len());
     assert!(first.iter().all(|&i| i >= 4900), "pinned to the bottom, the tail builds: {first:?}");
-    assert!(rt.tree.nodes.len() < 400, "{} nodes", rt.tree.nodes.len());
+    assert!(rt.tree.live_len() < 400, "{} nodes", rt.tree.live_len());
     let (count, commits) = (first.len(), rt.stats.commits);
     for _ in 0..5 {
         rt.state.tick += 1;
@@ -313,34 +313,34 @@ fn a_retry_pass_keeps_what_the_last_commit_showed() {
     let mut rt = fixed(1000);
     rt.wheel(150.0, 250.0, -10_000.0);
     until_idle(&mut rt);
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 180..230);
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 192..218);
     // Too small a step to move the window.
     rt.wheel(150.0, 250.0, -100.0);
     rt.frame(1.0 / 120.0);
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 180..230);
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 192..218);
     built();
-    // The first pass, at 10,100, leaves out rows 180 and 181. The rows it mounts collapse,
+    // The first pass, at 10,100, leaves out rows 192 and 193. The rows it mounts collapse,
     // which moves the reader's row up and leaves the viewport short, so a retry mounts from
-    // row 162 down, 180 and 181 among them.
-    for h in &mut rt.state[182..232] { *h = 1; }
+    // row 186 down, 192 and 193 among them.
+    for h in &mut rt.state[194..220] { *h = 1; }
     commit(&mut rt);
     let v = &rt.commit.virtuals()["#0/scroll/rows"];
-    assert_eq!(v.range.start, 162, "a retry isn't held to the per-frame budget");
+    assert_eq!(v.range.start, 186, "a retry isn't held to the per-frame budget");
     let now = built();
-    assert!(!now.contains(&180) && !now.contains(&181), "their memos stay: {now:?}");
+    assert!(!now.contains(&192) && !now.contains(&193), "their memos stay: {now:?}");
     assert!(now.len() < 120, "built {} rows", now.len());
-    assert!(!rt.commit.virtual_culled().iter().any(|p| p.ends_with("/r180") || p.ends_with("/r181")), "{:?}", rt.commit.virtual_culled());
+    assert!(!rt.commit.virtual_culled().iter().any(|p| p.ends_with("/r192") || p.ends_with("/r193")), "{:?}", rt.commit.virtual_culled());
 }
 
 #[test]
 fn an_idle_window_mounts_all_its_overscan() {
     let mut rt = fixed(1000);
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..15, "the first commit mounts the viewport and half a viewport");
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..11, "the first commit mounts the viewport and its tight guard");
     until_idle(&mut rt);
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..30, "then the full overscan");
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..18, "then the full overscan");
     rt.wheel(150.0, 250.0, -10_000.0);
     let frames = until_idle(&mut rt);
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 180..230, "after {frames} frames");
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 192..218, "after {frames} frames");
     assert!(!rt.frame(1.0 / 120.0), "then it rests");
 }
 
@@ -391,16 +391,18 @@ fn a_first_showing_builds_its_viewport_not_the_window_times_overscan() {
     rt.frame(1.0 / 120.0);
     assert_covered(&rt, "first showing");
     let first = built();
-    // The viewport's rows and half a viewport of overscan, from its 350 points, not the
+    // The viewport's rows and tight guard, from its 350 points, not the
     // window's 500 times the full overscan.
-    assert_eq!(first, (0..8).collect::<Vec<_>>());
-    // The rows' entrance outlasts the fill; the overscan fills within a few frames of it.
-    for frame in 1..=6 {
-        rt.frame(1.0 / 120.0);
+    assert_eq!(first, (0..6).collect::<Vec<_>>());
+    // The rows' entrance outlasts the fill; drain including the lazy idle tail wake.
+    for frame in 1..=24 {
+        let anim = rt.frame(1.0 / 120.0);
         assert_covered(&rt, &format!("frame {frame}"));
+        if !anim && rt.wake_deadline().is_none() { break; }
     }
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..14, "then rows until its edge is 1.75 viewports away");
-    assert_eq!(built(), (8..14).collect::<Vec<_>>(), "building only rows new to it");
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..9, "then full 0.75 vp overscan completes");
+    assert!(!rt.commit.virtuals()["#0/scroll/rows"].has_deferred_overscan_fill());
+    assert_eq!(built(), (6..9).collect::<Vec<_>>(), "building only rows new to it");
 }
 
 /// A header that takes less than its height (a negative margin) makes the first showing's
@@ -443,7 +445,7 @@ fn a_first_showing_in_a_window_that_fits_its_content_estimates_from_max_h() {
     PASSES.set(0);
     rt.frame(1.0 / 120.0);
     assert_eq!(PASSES.get(), 1, "measured once");
-    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..8, "350 points' rows and the overscan budget");
+    assert_eq!(rt.commit.virtuals()["#0/scroll/rows"].range, 0..6, "350 points' rows and the tight first-frame guard");
 }
 
 /// An out-of-flow popover isn't bounded by the 32-point header it hangs from, only by its
@@ -461,7 +463,7 @@ fn a_first_showing_in_an_absolute_popover_estimates_from_its_own_max_h() {
     PASSES.set(0);
     rt.frame(1.0 / 120.0);
     assert_eq!(PASSES.get(), 1, "measured once");
-    assert_eq!(rt.commit.virtuals()["#0/header/scroll/rows"].range, 0..8, "300 points' rows and the overscan budget");
+    assert_eq!(rt.commit.virtuals()["#0/header/scroll/rows"].range, 0..6, "300 points' rows and the tight first-frame guard");
 }
 
 /// Rows estimated short of their height: revealing the last on the first showing measures
@@ -657,9 +659,7 @@ fn visible_rows_reports_range_without_committing_when_unchanged() {
                 }))
     }
     let mut rt = Runtime::new((0..0, false), view, (300.0, 200.0), Env::default());
-    for _ in 0..6 {
-        rt.frame(1.0 / 60.0);
-    }
+    until_idle(&mut rt);
     assert_eq!(rt.state.0, 0..10);
     let commits = rt.stats.commits;
     // Scrolling within the mounted overscan updates the visible range without re-running the view.
@@ -834,7 +834,7 @@ fn visible_rows_runaway_handler_stops_under_cap_and_quiet_feedback() {
                 }))
     }
     let mut rt = Runtime::new(S { version: 0, calls: 0 }, view, (200.0, 200.0), Env::new(false, 1.0));
-    rt.motion.enable_motion_needs_cause();
+    rt.core_mut().enable_motion_needs_cause();
     assert!(rt.frame(0.0), "still open after 2 follow-up passes, so frame 2 delivers the queued report");
     assert_eq!(rt.stats.commits, 3, "per-frame cap bounds follow-up commits to PASSES (2)");
     assert_eq!(rt.state.calls, 2);
@@ -861,12 +861,12 @@ fn culled_rows_unmount_their_whole_subtree_immediately() {
     for _ in 0..6 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.tree.nodes.iter().any(|n| n.path.ends_with("/r0/cell/txt")));
+    assert!(rt.tree.find_slot(|n| n.path.ends_with("/r0/cell/txt")).is_some());
     // Scroll far enough down that row 0 leaves the mounted overscan window.
     rt.wheel(150.0, 100.0, -2_000.0);
     rt.frame(1.0 / 60.0);
     assert!(
-        !rt.tree.nodes.iter().any(|n| n.path.contains("/r0/")),
+        !rt.tree.find_slot(|n| n.path.contains("/r0/")).is_some(),
         "culled row descendants are unmounted immediately, not left orphaned in nodes"
     );
 }
@@ -949,7 +949,7 @@ fn virtual_rows_time() {
                 after = after.max(start.elapsed().as_secs_f64() * 1e3);
             }
             println!("{name} prepend 60 to 3700: {ms:6.2} ms, {} view runs ({:.2} ms), {} shaped, {} nodes; slowest frame after {after:.2} ms",
-                VIEWS.get() - views, VIEW_NS.get() as f64 / 1e6, rt.text.shaped - shaped, rt.tree.nodes.len());
+                VIEWS.get() - views, VIEW_NS.get() as f64 / 1e6, rt.text.shaped - shaped, rt.tree.live_len());
         }
 
         // Reading up through history: which frames are slow, and do they shape?

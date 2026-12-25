@@ -44,8 +44,15 @@ fn a_headless_run_reads_its_scripted_desktop() {
     crate::tooling::headless(crate::App::new(crate::AppSpec::new("displays", (64.0, 64.0), || (), view)), args);
     std::fs::remove_dir_all(&dir).unwrap();
     let seen = SEEN.lock().unwrap().clone();
-    let headless = |position, size, scale, primary| Display { id: None, name: Some("headless".into()), position, size, scale, primary };
-    assert_eq!(seen, [headless((0, 0), (3024, 1964), 2.0, true), headless((1512, -100), (1920, 1080), 1.0, false)],
+    let headless = |id, position, size, scale, primary| Display {
+        id: Some(crate::DisplayId::from_raw(id)),
+        name: Some("headless".into()),
+        position,
+        size,
+        scale,
+        primary,
+    };
+    assert_eq!(seen, [headless(1, (0, 0), (3024, 1964), 2.0, true), headless(7, (1512, -100), (1920, 1080), 1.0, false)],
         "the script's displays, as the run's place() sees them");
 }
 
@@ -75,7 +82,7 @@ fn primary_display_scale_prefers_primary_then_first_and_filters_invalid() {
 #[test]
 #[allow(unsafe_code)]
 fn primary_display_scale_queries_windows_before_window_and_restores_dpi_context() {
-    use windows_sys::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext};
+    use rune_win32::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext};
     reset();
     // SAFETY: GetThreadDpiAwarenessContext takes no arguments and returns a pseudo-handle.
     let before = unsafe { GetThreadDpiAwarenessContext() };

@@ -791,10 +791,10 @@ fn live_text_wraps_truncates_and_clamps_in_place_without_reflow_or_cache_growth(
     rt.frame(0.0);
 
     fn find_node<'a>(rt: &'a crate::Runtime<State>, k: &str) -> &'a crate::runtime::types::Node {
-        rt.core().tree.nodes.iter().find(|n| n.key.as_deref() == Some(k)).unwrap()
+        rt.core().tree.iter_nodes().find(|n| n.key.as_deref() == Some(k)).unwrap()
     }
     let line_count = |rt: &crate::Runtime<State>, k: &str| {
-        find_node(rt, k).text_layout.as_ref().and_then(crate::text::TextLayout::single).unwrap().len()
+        find_node(rt, k).text_layout().and_then(crate::text::TextLayout::single).unwrap().len()
     };
     let rect_of = |rt: &crate::Runtime<State>, k: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).unwrap().rect

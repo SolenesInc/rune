@@ -36,7 +36,7 @@ fn thinning_view(s: &Thinning, _: &mut Cx<Thinning>) -> El {
     let builds = s.builds.clone();
     let count = if s.short { 3 } else { ROWS };
     let list = col().key("scroll").w(300.0).h(VIEWPORT).scroll(ScrollSpec { stick_bottom: false }).child(
-        col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+        col().key("rows").w_full().growth(GrowthSpec::default()).virtual_overscan(2.0, 1.75).virtual_rows(
             count,
             ROW_H,
             |_: &Thinning, i| format!("r{i}").into(),
@@ -95,10 +95,10 @@ fn list_path<S>(rt: &Runtime<S>) -> String {
 }
 
 /// The list's offset within its viewport, and whether the viewport is pinned to its end.
-fn offset<S>(rt: &Runtime<S>, path: &str) -> (f32, bool) {
+fn offset<S>(rt: &Runtime<S>, path: &str) -> (f64, bool) {
     let v = &rt.commit.virtuals[path];
-    let s = rt.tree.path_ids.get(&v.scroll_path).and_then(|id| rt.scroll.scrolls.get(id));
-    s.map_or((0.0, false), |s| ((s.offset as f32 - v.top).max(0.0), s.pinned()))
+    let s = rt.tree.path_ids.get(v.scroll_path.as_str()).and_then(|id| rt.scroll.scrolls.get(id));
+    s.map_or((0.0, false), |s| ((s.offset - v.top).max(0.0), s.pinned()))
 }
 
 #[test]

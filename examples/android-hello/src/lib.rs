@@ -117,5 +117,29 @@ mod tests {
             manifest.contains(r#"android:theme="@android:style/Theme.DeviceDefault.NoActionBar""#),
             "android-hello manifest must set a NoActionBar theme so no system title bar covers Rune",
         );
+        let perm = r#"<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />"#;
+        assert!(
+            manifest.contains(perm),
+            "android-hello manifest must declare ACCESS_NETWORK_STATE for network status",
+        );
+        let app_tag = manifest
+            .split_once("<application")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .expect("android-hello manifest must declare <application>")
+            .0;
+        assert!(
+            !app_tag.contains("android:hardwareAccelerated"),
+            "android-hello manifest must keep <application> hardware-accelerated",
+        );
+        let activity_tag = manifest
+            .split_once("<activity")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .expect("android-hello manifest must declare <activity>")
+            .0;
+        assert!(
+            activity_tag.contains(r#"android:name="dev.rune.RuneActivity""#)
+                && activity_tag.contains(r#"android:hardwareAccelerated="false""#),
+            "android-hello manifest must set android:hardwareAccelerated=\"false\" on RuneActivity",
+        );
     }
 }

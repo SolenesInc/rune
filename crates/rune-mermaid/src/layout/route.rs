@@ -1,18 +1,23 @@
 //! Edge routes for layered diagrams. Each edge leaves and enters its nodes straight along the
-//! rank axis, keeps only the layout's bend points it needs to stay clear of other nodes, and
-//! joins them with cubics whose tangents also run along the rank axis: no kinks at bends, no
-//! wobble from bend points a few points apart, and arrowheads that sit on the line's last
-//! tangent. Labels move onto the curve when they fit there.
+//! rank axis, takes one direct S-curve or rank-aligned bypass lane when clear (or the fewest of
+//! the layout's bend points with monotone Hermite slopes), and places arrowheads along the end
+//! tangents. Labels sit on the curve when it runs straight through them, or align with a port.
 //!
 //! Everything here works in the layout's own axes (ranks run down `y`); callers map points to
 //! the screen with [`Ctx::screen`].
 
+mod curve;
+mod lanes;
+
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::draw::{NodeShape, boundary, outline};
-use super::grid::{Grid, overlaps};
-use super::layered::Placed;
-use crate::canvas::{bezier, contains_polygon, dist, lerp};
+use super::draw::{ClusterChains, NodeShape, boundary, outline, outline_with_radius};
+use super::fan::{FanEnd, departure, spread};
+use super::grid::{Grid, QuerySpan, overlaps};
+use super::layered::{LoopSide, Placed};
+use curve::{along, anchor_slopes, curve_with_slopes, samples_ok, seg_dist};
+use crate::canvas::contains_polygon as inside;
 
 /// Clearance between an edge and nodes it passes.
 const NODE_GAP: f32 = 5.0;
@@ -22,7 +27,9 @@ const CLUSTER_GAP: f32 = 2.0;
 const LABEL_GAP: f32 = 2.0;
 /// The least distance between two edges' ends on the same side of a node: an arrowhead's width
 /// and a little air, so heads arriving together sit side by side instead of on one point.
-const PORT_GAP: f32 = 14.0;
+pub(super) const PORT_GAP: f32 = 14.0;
+/// Candidate-entry count above which [`Ctx::clear_segment`] probes a multi-cell grid per sample.
+const STREAM_THRESHOLD: usize = 32;
 
 /// The drawing an edge routes through.
 pub(crate) struct Ctx<'a> {
@@ -38,16 +45,15 @@ pub(crate) struct Ctx<'a> {
     pub ends: Vec<(usize, usize)>,
     /// Centres in layout axes, in the order of `sizes`.
     centers: Vec<[f32; 2]>,
-    /// Node outlines in layout axes.
-    outlines: Vec<Vec<[f32; 2]>>,
-    /// Subgraph titles, `[x0, y0, x1, y1]` in layout axes.
-    titles: Vec<[f32; 4]>,
+    /// Node and cluster-stop outlines in layout axes, stored flat in CSR layout.
+    outlines: Outlines,
     /// Port offsets `[start, end]` per edge, across the rank axis, for ends moved apart from
     /// others on the same side of a node ([`Ctx::fanned`]).
     slots: Vec<[Option<f32>; 2]>,
-    /// The subgraphs each of `sizes` sits in, innermost last ([`Ctx::homes`]); an edge keeps out
-    /// of every other subgraph's box.
-    homes: Vec<Vec<usize>>,
+    /// Flat CSR offsets and entries for the subgraphs each of `sizes` sits in, innermost last
+    /// ([`Ctx::homes`]); an edge keeps out of every other subgraph's box.
+    home_off: Vec<usize>,
+    home_items: Vec<usize>,
     /// The subgraph each of `sizes` past the nodes is.
     stops: Vec<usize>,
     /// Whether edge `i` shares its unordered endpoints with another edge.
@@ -64,9 +70,84 @@ pub(crate) struct Ctx<'a> {
     /// Anchors and label computed during [`Ctx::fanned`] for edges whose slots stayed unfanned.
     cached_flip: bool,
     cached: Vec<Option<CachedRoute>>,
+    /// Reusable obstacle-query scratch buffers for [`Ctx::clear_segment`].
+    scratch: RefCell<QueryScratch>,
 }
 
 type CachedRoute = (Vec<[f32; 2]>, Option<[f32; 2]>);
+
+/// Flat CSR storage for node and cluster-stop outlines in layout axes.
+///
+/// Implements [`std::ops::Index`] so the child module `lanes` keeps reading `self.outlines[v]`
+/// directly as `&[[f32; 2]]`.
+struct Outlines {
+    off: Vec<usize>,
+    pts: Vec<[f32; 2]>,
+}
+
+impl Outlines {
+    fn with_capacity(rows: usize) -> Self {
+        if rows == 0 {
+            return Self { off: Vec::new(), pts: Vec::new() };
+        }
+        let mut off = Vec::with_capacity(rows + 1);
+        off.push(0);
+        Self { off, pts: Vec::with_capacity(rows * 4) }
+    }
+
+    fn push(&mut self, pts: &[[f32; 2]], across: bool) {
+        if self.off.is_empty() {
+            self.off.push(0);
+        }
+        if across {
+            self.pts.extend(pts.iter().map(|&p| [p[1], p[0]]));
+        } else {
+            self.pts.extend_from_slice(pts);
+        }
+        self.off.push(self.pts.len());
+    }
+}
+
+impl std::ops::Index<usize> for Outlines {
+    type Output = [[f32; 2]];
+
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.pts[self.off[i]..self.off[i + 1]]
+    }
+}
+
+/// Scratch buffers reused across [`Ctx::clear_segment`] probes within one routing pass.
+#[derive(Default)]
+struct QueryScratch {
+    nodes: Vec<usize>,
+    boxes: Vec<[f32; 4]>,
+    foreign: Vec<[f32; 4]>,
+    label_seen: Vec<u32>,
+    cluster_seen: Vec<u32>,
+    stamp: u32,
+}
+
+impl QueryScratch {
+    fn begin(&mut self, label_len: usize, cluster_len: usize) -> u32 {
+        self.nodes.clear();
+        self.boxes.clear();
+        self.foreign.clear();
+        if self.label_seen.len() < label_len {
+            self.label_seen.resize(label_len, 0);
+        }
+        if self.cluster_seen.len() < cluster_len {
+            self.cluster_seen.resize(cluster_len, 0);
+        }
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.label_seen.fill(0);
+            self.cluster_seen.fill(0);
+            self.stamp = 1;
+        }
+        self.stamp
+    }
+}
 
 /// An edge drawn: its curve and the tips and directions of its heads, in screen points.
 pub(crate) struct Route {
@@ -80,9 +161,13 @@ pub(crate) struct Route {
 }
 
 impl<'a> Ctx<'a> {
-    pub(crate) fn new(placed: &'a Placed, sizes: &[[f32; 2]], shapes: Vec<NodeShape>, labels: Vec<Option<[f32; 2]>>, across: bool, ends: Vec<(usize, usize)>) -> Self {
+    pub(crate) fn new(placed: &'a Placed, sizes: &[[f32; 2]], shapes: Vec<NodeShape>, labels: Vec<Option<[f32; 2]>>, across: bool, ends: Vec<(usize, usize)>, rect_radius: f32) -> Self {
         let swap = |p: [f32; 2]| if across { [p[1], p[0]] } else { p };
-        let outlines = (0..sizes.len()).map(|v| outline(shapes[v], swap(placed.centers[v]), sizes[v]).into_iter().map(swap).collect()).collect();
+        let mut outlines = Outlines::with_capacity(sizes.len());
+        for v in 0..sizes.len() {
+            let pts = outline_with_radius(shapes[v], swap(placed.centers[v]), sizes[v], rect_radius);
+            outlines.push(&pts, across);
+        }
         let centers = placed.centers.clone();
         let twins = compute_twins(&ends);
         let node_boxes: Vec<[f32; 4]> = (0..sizes.len())
@@ -108,65 +193,81 @@ impl<'a> Ctx<'a> {
             .collect();
         let cluster_grid = Grid::new_mapped(&cluster_rects, |x| x.1);
         Ctx {
-            placed,
-            sizes: sizes.to_vec(),
-            shapes,
-            labels,
-            across,
-            ends,
-            centers,
-            outlines,
-            titles: Vec::new(),
-            slots: Vec::new(),
-            homes: Vec::new(),
-            stops: Vec::new(),
-            twins,
-            node_boxes,
-            node_grid,
-            label_rects,
-            label_grid,
-            cluster_rects,
-            cluster_grid,
-            cached_flip: false,
-            cached: Vec::new(),
+            placed, sizes: sizes.to_vec(), shapes, labels, across, ends, centers, outlines,
+            slots: Vec::new(), home_off: Vec::new(), home_items: Vec::new(), stops: Vec::new(), twins,
+            node_boxes, node_grid, label_rects, label_grid, cluster_rects, cluster_grid,
+            cached_flip: false, cached: Vec::new(), scratch: RefCell::default(),
         }
     }
 
-    /// The subgraphs each node sits in, innermost last, given per subgraph as its chain from the
-    /// outermost. Call after [`Ctx::cluster_ends`]: a subgraph an edge stops on is its end's home.
-    pub(crate) fn homes(mut self, nodes: impl IntoIterator<Item = Vec<usize>>, chains: &[Vec<usize>]) -> Self {
-        self.homes = nodes.into_iter().collect();
-        self.homes.extend(self.stops.iter().map(|&c| chains[c].clone()));
+    /// The subgraphs each node sits in, innermost last, given each node's innermost cluster and
+    /// `chains` (each subgraph's chain from the outermost). Call after [`Ctx::cluster_ends`]: a
+    /// subgraph an edge stops on is its end's home.
+    pub(crate) fn homes(mut self, node_clusters: &[Option<usize>], chains: &ClusterChains) -> Self {
+        self.home_off.clear();
+        self.home_items.clear();
+        let rows = node_clusters.len() + self.stops.len();
+        if rows == 0 || chains.is_empty() {
+            return self;
+        }
+        let total: usize = node_clusters.iter().flatten().chain(&self.stops).map(|&c| chains.of(c).len()).sum();
+        if total == 0 {
+            return self;
+        }
+        self.home_off.reserve(rows + 1);
+        self.home_items.reserve(total);
+        self.home_off.push(0);
+        for &c in node_clusters {
+            if let Some(c) = c {
+                self.home_items.extend_from_slice(chains.of(c));
+            }
+            self.home_off.push(self.home_items.len());
+        }
+        for &c in &self.stops {
+            self.home_items.extend_from_slice(chains.of(c));
+            self.home_off.push(self.home_items.len());
+        }
         self
+    }
+
+    /// Node or cluster-stop `i`'s outline in layout axes.
+    fn outline(&self, i: usize) -> &[[f32; 2]] {
+        &self.outlines[i]
+    }
+
+    /// The subgraphs enclosing node or cluster-stop `i`, innermost last.
+    fn home(&self, i: usize) -> &[usize] {
+        &self.home_items[self.home_off[i]..self.home_off[i + 1]]
     }
 
     /// Whether node or cluster-stop `v` sits inside cluster `c`.
     fn in_home(&self, v: usize, c: usize) -> bool {
-        self.homes.get(v).is_some_and(|h| h.contains(&c))
+        v < self.home_off.len().saturating_sub(1) && self.home(v).contains(&c)
     }
 
     /// Stops edge ends on subgraph borders, `[start, end]` per edge: each subgraph named joins as
     /// a box the edge meets the way it meets a node, and that nodes keep clear of.
     pub(crate) fn cluster_ends(mut self, on: &[[Option<usize>; 2]]) -> Self {
-        let mut boxes: Vec<(usize, usize)> = Vec::new();
+        let mut cluster_node = Vec::new();
         for (i, ends) in on.iter().enumerate().take(self.ends.len()) {
             for (k, c) in ends.iter().enumerate() {
                 let Some(b) = c.and_then(|c| self.placed.clusters.get(c).copied().filter(|b| *b != [0.0; 4]).map(|b| (c, b))) else { continue };
-                let v = match boxes.iter().find(|x| x.0 == b.0) {
-                    Some(&(_, v)) => v,
-                    None => {
-                        let [x0, y0, x1, y1] = b.1;
-                        let (c, size) = ([(x0 + x1) / 2.0, (y0 + y1) / 2.0], self.screen([x1 - x0, y1 - y0]));
-                        let shape = NodeShape::Rect;
-                        self.outlines.push(outline(shape, self.screen(c), size).into_iter().map(|p| self.screen(p)).collect());
-                        self.centers.push(c);
-                        self.sizes.push(size);
-                        self.shapes.push(shape);
-                        boxes.push((b.0, self.sizes.len() - 1));
-                        self.stops.push(b.0);
-                        self.sizes.len() - 1
-                    }
-                };
+                if cluster_node.is_empty() {
+                    cluster_node.resize(self.placed.clusters.len(), usize::MAX);
+                }
+                if cluster_node[b.0] == usize::MAX {
+                    let [x0, y0, x1, y1] = b.1;
+                    let (c, size) = ([(x0 + x1) / 2.0, (y0 + y1) / 2.0], self.screen([x1 - x0, y1 - y0]));
+                    let shape = NodeShape::Rect;
+                    let pts = outline(shape, self.screen(c), size);
+                    self.outlines.push(&pts, self.across);
+                    self.centers.push(c);
+                    self.sizes.push(size);
+                    self.shapes.push(shape);
+                    cluster_node[b.0] = self.sizes.len() - 1;
+                    self.stops.push(b.0);
+                }
+                let v = cluster_node[b.0];
                 if k == 0 {
                     self.ends[i].0 = v;
                 } else {
@@ -174,7 +275,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        if !boxes.is_empty() {
+        if !cluster_node.is_empty() {
             self.twins = compute_twins(&self.ends);
         }
         self
@@ -182,16 +283,10 @@ impl<'a> Ctx<'a> {
 
     /// Keeps edges and labels off subgraph titles, given as screen rects.
     pub(crate) fn titles(mut self, titles: impl IntoIterator<Item = [f32; 4]>) -> Self {
-        self.titles = titles
-            .into_iter()
-            .map(|r| {
-                let (a, b) = (self.screen([r[0], r[1]]), self.screen([r[2], r[3]]));
-                [a[0], a[1], b[0], b[1]]
-            })
-            .collect();
-        if !self.titles.is_empty() {
-            self.label_rects.retain(|&(j, _)| j != usize::MAX);
-            self.label_rects.extend(self.titles.iter().map(|&r| (usize::MAX, r)));
+        self.label_rects.retain(|&(j, _)| j != usize::MAX);
+        let (before, across) = (self.label_rects.len(), self.across);
+        self.label_rects.extend(titles.into_iter().map(|r| (usize::MAX, if across { [r[1], r[0], r[3], r[2]] } else { r })));
+        if self.label_rects.len() > before {
             self.label_grid = Grid::new_mapped(&self.label_rects, |x| x.1);
         }
         self
@@ -201,34 +296,51 @@ impl<'a> Ctx<'a> {
     /// closer than [`PORT_GAP`] spread apart, in the order of where the edges come from, so they
     /// don't cross. Call last: it routes every edge once to find where each would meet its nodes.
     pub(crate) fn fanned(mut self, flip: bool) -> Self {
-        // (node, side, port x, other end's x, edge, which end) for every end.
-        let mut ends: Vec<(usize, i8, f32, f32, usize, usize)> = Vec::new();
-        let mut cached: Vec<Option<CachedRoute>> = vec![None; self.ends.len()];
-        for (i, slot) in cached.iter_mut().enumerate() {
-            let (from, to) = self.ends[i];
-            if from == to || self.placed.paths.get(i).is_none_or(|p| p.len() < 2) {
-                continue;
-            }
-            let (anchors, at) = self.route_anchors(i, flip);
-            let n = anchors.len();
-            let s0 = (anchors[1][1] - anchors[0][1]).signum();
-            let s1 = (anchors[n - 1][1] - anchors[n - 2][1]).signum();
-            let (a, b) = (anchors[0], anchors[n - 1]);
-            // `dir_start` in layout axes is `[0, -s0]`, `dir_end` is `[0, s1]`.
-            let side = |dy: f32| if dy > 0.0 { -1 } else { 1 };
-            ends.push((from, side(-s0), a[0], b[0], i, 0));
-            ends.push((to, side(s1), b[0], a[0], i, 1));
-            *slot = Some((anchors, at));
-        }
-        ends.sort_by(|p, q| (p.0, p.1).cmp(&(q.0, q.1)).then(p.2.total_cmp(&q.2)));
-        self.slots = vec![[None; 2]; self.ends.len()];
-        for group in ends.chunk_by(|p, q| (p.0, p.1) == (q.0, q.1)) {
-            let (c, reach) = (self.centers[group[0].0][0], self.fan_reach(group[0].0));
-            for (x, &(_, _, natural, _, i, k)) in spread(group, c, reach).into_iter().zip(group) {
-                if (x - natural).abs() > 0.5 {
-                    self.slots[i][k] = Some(x);
-                    cached[i] = None;
+        let count = self.ends.len();
+        let mut natural = vec![[0.0f32; 2]; count];
+        let mut sides = vec![[0i8; 2]; count];
+        let mut cached: Vec<Option<CachedRoute>> = vec![None; count];
+        self.slots = vec![[None; 2]; count];
+        // Second pass re-orders a face if fanning one end forced an edge onto a different bypass
+        // lane, keeping pass-0 natural ports as run anchors so groups do not drift.
+        for pass in 0..2 {
+            let mut ends: Vec<FanEnd> = Vec::with_capacity(count * 2);
+            for (i, slot) in cached.iter_mut().enumerate() {
+                let (from, to) = self.ends[i];
+                if from == to || self.placed.paths.get(i).is_none_or(|p| p.len() < 2) {
+                    continue;
                 }
+                let (anchors, _) = slot.get_or_insert_with(|| self.route_anchors(i, flip));
+                let n = anchors.len();
+                if pass == 0 {
+                    // `dir_start` in layout axes is `[0, -s0]`, `dir_end` is `[0, s1]`.
+                    let side = |dy: f32| if dy > 0.0 { -1 } else { 1 };
+                    let s0 = (anchors[1][1] - anchors[0][1]).signum();
+                    let s1 = (anchors[n - 1][1] - anchors[n - 2][1]).signum();
+                    sides[i] = [side(-s0), side(s1)];
+                    natural[i] = [anchors[0][0], anchors[n - 1][0]];
+                }
+                ends.push((from, sides[i][0], natural[i][0], departure(anchors, true), i, 0));
+                ends.push((to, sides[i][1], natural[i][1], departure(anchors, false), i, 1));
+            }
+            crate::sort::small_sort_unstable_by(&mut ends, |p, q| (p.0, p.1).cmp(&(q.0, q.1)).then(p.2.total_cmp(&q.2)).is_lt());
+            let mut changed = false;
+            for group in ends.chunk_by(|p, q| (p.0, p.1) == (q.0, q.1)) {
+                let (c, reach) = (self.centers[group[0].0][0], self.fan_reach(group[0].0));
+                for (x, &(_, _, nat, _, i, k)) in spread(group, c, reach).into_iter().zip(group) {
+                    let prev = self.slots[i][k].unwrap_or(nat);
+                    let moved = (x - prev).abs() > 0.5;
+                    if group.len() > 1 || (x - nat).abs() > 0.5 {
+                        self.slots[i][k] = Some(x);
+                    }
+                    if moved {
+                        cached[i] = None;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
             }
         }
         self.cached_flip = flip;
@@ -249,15 +361,18 @@ impl<'a> Ctx<'a> {
         self.screen(self.sizes[v])
     }
 
-    /// Where an edge may touch node `v`: within this far of its centre across the rank axis.
-    fn port_reach(&self, v: usize) -> f32 {
-        let half = self.size(v)[0] / 2.0;
-        let flat = match self.shapes[v] {
+    fn flat_side(&self, v: usize) -> bool {
+        match self.shapes[v] {
             NodeShape::Cylinder | NodeShape::LinedCylinder => !self.across,
             s => s.flat(),
-        };
+        }
+    }
+
+    /// How far along `v`'s side its shape stays flat/usable for ports.
+    fn shape_reach(&self, v: usize) -> f32 {
+        let half = self.size(v)[0] / 2.0;
         match self.shapes[v] {
-            _ if flat => (half - 10.0).max(half * 0.5),
+            _ if self.flat_side(v) => (half - 10.0).max(half * 0.5),
             // Their flat top and bottom, short of the round or slanted ends.
             NodeShape::Stadium if !self.across => (half - self.size(v)[1] / 2.0 - 2.0).max(half * 0.4),
             NodeShape::Hexagon if !self.across => (half - self.size(v)[1] / 4.0 - 6.0).max(half * 0.4),
@@ -266,15 +381,17 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// How far from its centre fanned ends may spread across `v`: on a flat side, nearly to its
-    /// corners.
+    /// Where a single edge may touch node `v`: within this far of its centre across the rank
+    /// axis. In `LR`/`RL` layouts, regular nodes keep single arrows vertically centred on their
+    /// left/right sides instead of sliding into corners; multi-edge sides spread via [`Ctx::fan_reach`].
+    fn port_reach(&self, v: usize) -> f32 {
+        if self.across && v < self.sizes.len() - self.stops.len() { 0.0 } else { self.shape_reach(v) }
+    }
+
+    /// How far from its centre fanned ends may spread across `v`: on a flat side, nearly to its corners.
     fn fan_reach(&self, v: usize) -> f32 {
-        let flat = match self.shapes[v] {
-            NodeShape::Cylinder | NodeShape::LinedCylinder => !self.across,
-            s => s.flat(),
-        };
-        let reach = self.port_reach(v);
-        if flat { reach.max(self.size(v)[0] / 2.0 - 6.0) } else { reach }
+        let reach = self.shape_reach(v);
+        if self.flat_side(v) { reach.max(self.size(v)[0] / 2.0 - 6.0) } else { reach }
     }
 
     /// The point on `v`'s outline straight along the rank axis from `x`, on the side `s` points to.
@@ -287,7 +404,7 @@ impl<'a> Ctx<'a> {
     fn port_within(&self, v: usize, x: f32, s: f32) -> [f32; 2] {
         let c = self.centers[v];
         let x = x.clamp(c[0] - self.fan_reach(v), c[0] + self.fan_reach(v));
-        let poly = &self.outlines[v];
+        let poly = self.outline(v);
         let mut best: Option<f32> = None;
         for i in 0..poly.len() {
             let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -308,54 +425,192 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Outermost coordinate on node `v`'s screen-space outline on `side` at screen coordinate
+    /// `cross` (`y` for `Left`/`Right`, `x` for `Top`/`Bottom`), falling back to its bounding-box
+    /// edge if no segment crosses.
+    pub(crate) fn outline_at(&self, v: usize, side: LoopSide, cross: f32) -> f32 {
+        let (out_ax, cross_ax, sign) = match side {
+            LoopSide::Right => (0, 1, 1.0),
+            LoopSide::Left => (0, 1, -1.0),
+            LoopSide::Bottom => (1, 0, 1.0),
+            LoopSide::Top => (1, 0, -1.0),
+        };
+        let poly = self.outline(v);
+        let mut best: Option<f32> = None;
+        for i in 0..poly.len() {
+            let a = self.screen(poly[i]);
+            let b = self.screen(poly[(i + 1) % poly.len()]);
+            if (a[cross_ax] - cross) * (b[cross_ax] - cross) > 0.0 || (a[cross_ax] - b[cross_ax]).abs() < 1e-4 {
+                continue;
+            }
+            let val = a[out_ax] + (b[out_ax] - a[out_ax]) * (cross - a[cross_ax]) / (b[cross_ax] - a[cross_ax]);
+            if best.is_none_or(|prev| (val - prev) * sign > 0.0) {
+                best = Some(val);
+            }
+        }
+        best.unwrap_or_else(|| self.screen(self.centers[v])[out_ax] + sign * self.sizes[v][out_ax] / 2.0)
+    }
+
     /// Whether `p` keeps `gap` away from node `v`.
     fn clear_of(&self, v: usize, p: [f32; 2], gap: f32) -> bool {
         let (c, s) = (self.centers[v], self.size(v));
         if (p[0] - c[0]).abs() > s[0] / 2.0 + gap || (p[1] - c[1]).abs() > s[1] / 2.0 + gap {
             return true;
         }
-        let poly = &self.outlines[v];
+        let poly = self.outline(v);
         !inside(poly, p) && (0..poly.len()).all(|i| seg_dist(p, poly[i], poly[(i + 1) % poly.len()]) > gap)
     }
 
-    /// Whether the curve from `a` to `b` stays clear of every node but `ends` and of other labels.
-    fn clear(&self, edge: usize, a: [f32; 2], b: [f32; 2], ends: (usize, usize)) -> bool {
-        // Every point on `cubic(a, b)` lies within the convex hull of its control points, which is
-        // bounded by the segment's AABB.
+    /// Whether the cubic from `a` to `b` (with endpoint slopes `m0`, `m1`) stays clear of every
+    /// node but `ends`, other labels, and foreign clusters.
+    fn clear_segment(&self, edge: usize, a: [f32; 2], b: [f32; 2], m0: f32, m1: f32, ends: (usize, usize)) -> bool {
+        const EMPTY_NODES: &[usize] = &[];
+        const EMPTY_RECTS: &[[f32; 4]] = &[];
+        // Every point on a monotone Hermite / zero-slope cubic lies within the convex hull of its
+        // control points, which is bounded by the segment's AABB.
         let q = [a[0].min(b[0]) - 1e-3, a[1].min(b[1]) - 1e-3, a[0].max(b[0]) + 1e-3, a[1].max(b[1]) + 1e-3];
-        let mut nodes: Vec<usize> = Vec::new();
-        self.node_grid.query(q, |v| {
-            if v != ends.0 && v != ends.1 && overlaps(self.node_boxes[v], q) {
-                nodes.push(v);
-            }
-        });
-        if nodes.len() > 1 {
-            nodes.sort_unstable();
-            nodes.dedup();
-        }
-        let mut boxes: Vec<[f32; 4]> = Vec::new();
-        self.label_grid.query(q, |idx| {
-            let (j, r) = self.label_rects[idx];
-            if j != edge && overlaps(r, q) && !boxes.contains(&r) {
-                boxes.push(r);
-            }
-        });
-        let (from, to) = self.ends[edge];
-        let mut foreign: Vec<[f32; 4]> = Vec::new();
-        self.cluster_grid.query(q, |idx| {
-            let (c, r) = self.cluster_rects[idx];
-            if overlaps(r, q) && !self.in_home(from, c) && !self.in_home(to, c) && !foreign.contains(&r) {
-                foreign.push(r);
-            }
-        });
-        if nodes.is_empty() && boxes.is_empty() && foreign.is_empty() {
+        let node_span = self.node_grid.query_span(q);
+        let label_span = self.label_grid.query_span(q);
+        let cluster_span = self.cluster_grid.query_span(q);
+        if node_span.entries == 0 && label_span.entries == 0 && cluster_span.entries == 0 {
             return true;
         }
-        cubic_samples_ok(a, b, |p| {
-            nodes.iter().all(|&v| self.clear_of(v, p, NODE_GAP))
-                && boxes.iter().all(|r| p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3])
-                && foreign.iter().all(|r| p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3])
+        let q_finite = q[0].is_finite() && q[1].is_finite() && q[2].is_finite() && q[3].is_finite();
+        let stream = |span: QuerySpan| q_finite && span.cells > 4 && span.entries > STREAM_THRESHOLD;
+        let (stream_nodes, stream_labels, stream_clusters) = (stream(node_span), stream(label_span), stream(cluster_span));
+        let (need_nodes, need_labels, need_clusters) = (
+            !stream_nodes && node_span.entries > 0,
+            !stream_labels && label_span.entries > 0,
+            !stream_clusters && cluster_span.entries > 0,
+        );
+        let (from, to) = self.ends[edge];
+        let mut scratch_guard = if need_nodes || need_labels || need_clusters { Some(self.scratch.borrow_mut()) } else { None };
+        if let Some(scratch) = scratch_guard.as_deref_mut() {
+            let stamp = scratch.begin(
+                if need_labels { self.label_rects.len() } else { 0 },
+                if need_clusters { self.cluster_rects.len() } else { 0 },
+            );
+            let QueryScratch { nodes, boxes, foreign, label_seen, cluster_seen, .. } = scratch;
+            if need_nodes {
+                self.node_grid.query(q, |v| {
+                    if v != ends.0 && v != ends.1 && overlaps(self.node_boxes[v], q) {
+                        nodes.push(v);
+                    }
+                });
+                if nodes.len() > 1 {
+                    crate::sort::sort_usize(nodes);
+                    nodes.dedup();
+                }
+            }
+            // `boxes` and `foreign` are private scratch read only via `.is_empty()` and `.all(...)`
+            // below, so skipping repeat multi-cell hits by entry `idx` preserves the exact boolean
+            // result (including when distinct entries share identical coords) without an O(k^2) scan.
+            if need_labels {
+                self.label_grid.query(q, |idx| {
+                    if label_seen[idx] == stamp {
+                        return;
+                    }
+                    label_seen[idx] = stamp;
+                    let (j, r) = self.label_rects[idx];
+                    if j != edge && overlaps(r, q) {
+                        boxes.push(r);
+                    }
+                });
+            }
+            if need_clusters {
+                self.cluster_grid.query(q, |idx| {
+                    if cluster_seen[idx] == stamp {
+                        return;
+                    }
+                    cluster_seen[idx] = stamp;
+                    let (c, r) = self.cluster_rects[idx];
+                    if overlaps(r, q) && !self.in_home(from, c) && !self.in_home(to, c) {
+                        foreign.push(r);
+                    }
+                });
+            }
+        }
+        let (nodes, boxes, foreign) = match scratch_guard.as_deref() {
+            Some(s) => (s.nodes.as_slice(), s.boxes.as_slice(), s.foreign.as_slice()),
+            None => (EMPTY_NODES, EMPTY_RECTS, EMPTY_RECTS),
+        };
+        // Skip per-sample streaming on grids whose covered cells contain no entry overlapping `q`.
+        let stream_nodes = stream_nodes
+            && self.node_grid.query_any(q, |v| v != ends.0 && v != ends.1 && overlaps(self.node_boxes[v], q));
+        let stream_labels = stream_labels && self.label_grid.query_any(q, |idx| {
+            let (j, r) = self.label_rects[idx];
+            j != edge && overlaps(r, q)
+        });
+        let stream_clusters = stream_clusters && self.cluster_grid.query_any(q, |idx| {
+            let (c, r) = self.cluster_rects[idx];
+            overlaps(r, q) && !self.in_home(from, c) && !self.in_home(to, c)
+        });
+        if !stream_nodes && !stream_labels && !stream_clusters && nodes.is_empty() && boxes.is_empty() && foreign.is_empty() {
+            return true;
+        }
+        let node_max = self.node_grid.max_abs();
+        let hits_rect = |p: [f32; 2], r: [f32; 4]| !(p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3]);
+        samples_ok(a, b, m0, m1, |p| {
+            let p_finite = p[0].is_finite() && p[1].is_finite();
+            let nodes_ok = if stream_nodes {
+                let pq = if p_finite {
+                    // Pad by a few ULPs of the active scale so `|p - c| <= s/2 + NODE_GAP`
+                    // rounding never straddles a cell boundary outside `node_boxes[v]`.
+                    let eps = node_max.max(p[0].abs()).max(p[1].abs()).max(1.0) * (8.0 * f32::EPSILON) + 1e-3;
+                    [p[0] - eps, p[1] - eps, p[0] + eps, p[1] + eps]
+                } else {
+                    q
+                };
+                !self.node_grid.query_any(pq, |v| {
+                    v != ends.0 && v != ends.1 && overlaps(self.node_boxes[v], q) && !self.clear_of(v, p, NODE_GAP)
+                })
+            } else {
+                nodes.iter().all(|&v| self.clear_of(v, p, NODE_GAP))
+            };
+            if !nodes_ok {
+                return false;
+            }
+            let pt = if p_finite { [p[0], p[1], p[0], p[1]] } else { q };
+            let labels_ok = if stream_labels {
+                !self.label_grid.query_any(pt, |idx| {
+                    let (j, r) = self.label_rects[idx];
+                    j != edge && hits_rect(p, r) && overlaps(r, q)
+                })
+            } else {
+                boxes.iter().all(|&r| !hits_rect(p, r))
+            };
+            if !labels_ok {
+                return false;
+            }
+            if stream_clusters {
+                !self.cluster_grid.query_any(pt, |idx| {
+                    let (c, r) = self.cluster_rects[idx];
+                    hits_rect(p, r) && overlaps(r, q) && !self.in_home(from, c) && !self.in_home(to, c)
+                })
+            } else {
+                foreign.iter().all(|&r| !hits_rect(p, r))
+            }
         })
+    }
+
+    fn clear(&self, edge: usize, a: [f32; 2], b: [f32; 2], ends: (usize, usize)) -> bool {
+        self.clear_segment(edge, a, b, 0.0, 0.0, ends)
+    }
+
+    /// Flattens `anchors` with monotone Hermite slopes, falling back to zero slope at any interior
+    /// bend whose smoothed segment would clip a node, label, or foreign cluster.
+    fn curve_for(&self, edge: usize, anchors: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        let mut slopes = anchor_slopes(anchors);
+        let ends = self.ends[edge];
+        for k in 0..anchors.len().saturating_sub(1) {
+            if (slopes[k] != 0.0 || slopes[k + 1] != 0.0)
+                && !self.clear_segment(edge, anchors[k], anchors[k + 1], slopes[k], slopes[k + 1], ends)
+            {
+                slopes[k] = 0.0;
+                slopes[k + 1] = 0.0;
+            }
+        }
+        curve_with_slopes(anchors, &slopes)
     }
 
     /// Edge `i`'s route, with its heads' insets `[start, end]` taken off the line.
@@ -378,7 +633,7 @@ impl<'a> Ctx<'a> {
             anchors[n - 1][1] -= s1 * insets[1];
         }
         Route {
-            curve: curve(&anchors).into_iter().map(|p| self.screen(p)).collect(),
+            curve: self.curve_for(i, &anchors).into_iter().map(|p| self.screen(p)).collect(),
             tip_start: self.screen(tip_start),
             tip_end: self.screen(tip_end),
             dir_start: self.screen([0.0, -s0]),
@@ -401,7 +656,7 @@ impl<'a> Ctx<'a> {
         if let (Some(l), Some(size), false) = (label, self.labels[i], twin) {
             // The label sits on the line where it crosses the label's rank, if the line runs
             // straight through it there; a slanted line would jog across the gap.
-            let line = curve(&anchors);
+            let line = self.curve_for(i, &anchors);
             let upright = |p: &[f32; 2]| match (along(&line, p[1] - size[1] / 2.0), along(&line, p[1] + size[1] / 2.0)) {
                 (Some(a), Some(b)) => (a - b).abs() < 1.0,
                 _ => false,
@@ -413,8 +668,24 @@ impl<'a> Ctx<'a> {
                     anchors = self.anchors(i, &path, false, label_at);
                     // The line meets the label square on: into its near side, out of its far one.
                     if let Some(k) = anchors.iter().position(|&p| p == l).filter(|&k| k > 0 && k + 1 < anchors.len()) {
-                        let h = size[1] / 2.0 * (anchors[k + 1][1] - anchors[k - 1][1]).signum();
-                        anchors.splice(k..=k, [[l[0], l[1] - h], [l[0], l[1] + h]]);
+                        let (prev, next) = (anchors[k - 1], anchors[k + 1]);
+                        let s = (next[1] - prev[1]).signum();
+                        let h = size[1] / 2.0 * s;
+                        let ends = self.ends[i];
+                        let overshoot = l[0] < prev[0].min(next[0]) - 0.5 || l[0] > prev[0].max(next[0]) + 0.5;
+                        let fits_at = |x: f32| {
+                            (l[1] - h - prev[1]) * s > 4.0
+                                && (next[1] - (l[1] + h)) * s > 4.0
+                                && self.label_fits(i, [x, l[1]], size)
+                                && self.clear(i, prev, [x, l[1] - h], ends)
+                                && self.clear(i, [x, l[1] + h], next, ends)
+                        };
+                        let lx = [next[0], prev[0]]
+                            .into_iter()
+                            .find(|&x| ((l[0] - x).abs() <= 8.0 || overshoot) && fits_at(x))
+                            .unwrap_or(l[0]);
+                        at = Some([lx, l[1]]);
+                        anchors.splice(k..=k, [[lx, l[1] - h], [lx, l[1] + h]]);
                     }
                 }
             }
@@ -422,8 +693,9 @@ impl<'a> Ctx<'a> {
         (anchors, at)
     }
 
-    /// Ports on both nodes, then the fewest of `path`'s bend points that keep the curve clear;
-    /// `all` keeps every one, and `at` one in particular.
+    /// Ports on both nodes, then the cleanest clear route: one direct S-curve when open, one
+    /// rank-aligned bypass lane when a single channel clears what's in between, or the fewest of
+    /// `path`'s bend points (`all` keeps every one, and `at` one in particular).
     fn anchors(&self, i: usize, path: &[[f32; 2]], all: bool, at: Option<usize>) -> Vec<[f32; 2]> {
         let keep = |k: usize| all || Some(k) == at;
         let (from, to) = self.ends[i];
@@ -437,145 +709,50 @@ impl<'a> Ctx<'a> {
         {
             return pair.to_vec();
         }
-        let mut pts = path.to_vec();
-        pts[0] = self.port(from, path[1][0], s0);
-        pts[n - 1] = self.port(to, path[n - 2][0], -s1);
+        let slot = self.slot(i);
+        let end_port = |v: usize, slotted: Option<f32>, aim: f32, dir: f32| match slotted {
+            Some(x) => self.port_within(v, x, dir),
+            None => self.port(v, aim, dir),
+        };
+        let (start, end) = (end_port(from, slot[0], path[1][0], s0), end_port(to, slot[1], path[n - 2][0], -s1));
+        if !all
+            && at.is_none()
+            && s0 == s1
+            && let Some(lane) = self.single_lane(i, path, start, end, s0)
+        {
+            return lane;
+        }
+        let pt = |j: usize| if j == 0 { start } else if j == n - 1 { end } else { path[j] };
 
         // Greedy: from each kept point, jump to the farthest point the curve reaches cleanly.
-        let mut kept = vec![0];
+        let mut out = Vec::with_capacity(n);
+        out.push(start);
         let mut k = 0;
         while k < n - 1 {
             let stop = (k + 1..n).find(|&j| j == n - 1 || keep(j)).unwrap_or(n - 1);
-            let next = (k + 1..=stop).rev().find(|&j| j == k + 1 || self.clear(i, pts[k], pts[j], ends)).unwrap_or(k + 1);
-            kept.push(next);
+            let next = (k + 1..=stop).rfind(|&j| j == k + 1 || self.clear(i, pt(k), pt(j), ends)).unwrap_or(k + 1);
+            out.push(pt(next));
             k = next;
         }
-        let mut out: Vec<[f32; 2]> = kept.iter().map(|&k| pts[k]).collect();
-
-        // Ports face what they now connect to: straight down when both nodes can meet, else
-        // as close to straight as each allows.
         let m = out.len();
-        let (c0, c1) = (self.centers[from][0], self.centers[to][0]);
-        let (r0, r1) = (self.port_reach(from), self.port_reach(to));
-        let (lo, hi) = ((c0 - r0).max(c1 - r1), (c0 + r0).min(c1 + r1));
-        let wanted = if m == 2 && lo <= hi {
-            let mid = path[1..n - 1].iter().map(|p| p[0]).sum::<f32>() / (n - 2).max(1) as f32;
-            let x = if n > 2 { mid.clamp(lo, hi) } else { ((c0 + c1) / 2.0).clamp(lo, hi) };
-            (x, x)
-        } else {
-            (out[1][0], out[m - 2][0])
+        let near = |v: usize, toward: [f32; 2], s: f32, slotted: Option<f32>| {
+            let (c, r) = (self.centers[v][0], self.port_reach(v));
+            let (span, aim) = if r > 0.0 { (r, toward[0]) } else { (self.shape_reach(v), c) };
+            let mut xs = [0.0f32; 10];
+            for (k, slot) in xs[..9].iter_mut().enumerate() {
+                *slot = c - span + 2.0 * span * k as f32 / 8.0;
+            }
+            xs[9] = aim.clamp(c - span, c + span);
+            crate::sort::small_sort_unstable_by(&mut xs, |a, b| (a - aim).abs().total_cmp(&(b - aim).abs()).then_with(|| a.total_cmp(b)).is_lt());
+            slotted.into_iter().chain(xs).map(|x| self.port_within(v, x, s)).find(|&p| self.clear(i, p, toward, ends))
         };
-        let slot = self.slot(i);
-        if m == 2 {
-            let facing = (out[m - 1][0], out[0][0]);
-            let fanned = (slot[0].unwrap_or(wanted.0), slot[1].unwrap_or(wanted.1));
-            for (x0, x1) in [fanned, wanted, facing] {
-                let (a, b) = (self.port_within(from, x0, s0), self.port_within(to, x1, -s1));
-                if self.clear(i, a, b, ends) {
-                    out[0] = a;
-                    out[m - 1] = b;
-                    break;
-                }
-            }
-        } else {
-            // Each end on its own: the port nearest straight at its neighbour that stays clear.
-            let near = |v: usize, toward: [f32; 2], s: f32, first: bool| {
-                let (c, r) = (self.centers[v][0], self.port_reach(v));
-                let mut xs: Vec<f32> = (0..=8).map(|k| c - r + 2.0 * r * k as f32 / 8.0).chain([toward[0].clamp(c - r, c + r)]).collect();
-                xs.sort_by(|a, b| (a - toward[0]).abs().total_cmp(&(b - toward[0]).abs()));
-                if let Some(x) = slot[usize::from(!first)] {
-                    xs.insert(0, x);
-                }
-                xs.into_iter().map(|x| self.port_within(v, x, s)).find(|&p| if first { self.clear(i, p, toward, ends) } else { self.clear(i, toward, p, ends) })
-            };
-            if let Some(a) = near(from, out[1], s0, true) {
-                out[0] = a;
-            }
-            if let Some(b) = near(to, out[m - 2], -s1, false) {
-                out[m - 1] = b;
-            }
+        if let Some(a) = near(from, out[1], s0, slot[0]) {
+            out[0] = a;
+        }
+        if let Some(b) = near(to, out[m - 2], -s1, slot[1]) {
+            out[m - 1] = b;
         }
         out
-    }
-
-    /// One curve straight from node to node, as straight as the nodes allow: the ports'
-    /// offsets come from the layout's bend points and the nodes' own reach, and the pair with
-    /// the least sideways travel that stays clear wins.
-    fn direct(&self, i: usize, path: &[[f32; 2]], s0: f32, s1: f32) -> Option<[[f32; 2]; 2]> {
-        const TRIES: usize = 16;
-        let (from, to) = self.ends[i];
-        let (c0, c1) = (self.centers[from][0], self.centers[to][0]);
-        let (r0, r1) = (self.port_reach(from), self.port_reach(to));
-        let mut xs: Vec<f32> = path[1..path.len() - 1].iter().map(|p| p[0]).collect();
-        xs.extend([c0, c1, c0 - r0, c0 + r0, c1 - r1, c1 + r1]);
-        let mut xa: Vec<f32> = Vec::with_capacity(xs.len().min(16));
-        let mut xb: Vec<f32> = Vec::with_capacity(xs.len().min(16));
-        for &x in &xs {
-            let a = x.clamp(c0 - r0, c0 + r0);
-            if !xa.iter().any(|&v| v.to_bits() == a.to_bits()) {
-                xa.push(a);
-            }
-            let b = x.clamp(c1 - r1, c1 + r1);
-            if !xb.iter().any(|&v| v.to_bits() == b.to_bits()) {
-                xb.push(b);
-            }
-        }
-        let pairs: Vec<(f32, f32)> = xa.iter().flat_map(|&a| xb.iter().map(move |&b| (a, b))).collect();
-        let cost = |&(a, b): &(f32, f32)| (a - b).abs() * 4.0 + (a - c0).abs() + (b - c1).abs();
-        let best = |mut pairs: Vec<(f32, f32)>| {
-            pairs.sort_by(|p, q| cost(p).total_cmp(&cost(q)));
-            pairs.dedup_by(|p, q| (p.0 - q.0).abs() < 0.5 && (p.1 - q.1).abs() < 0.5);
-            pairs.into_iter().take(TRIES).find_map(|(x0, x1)| {
-                let (a, b) = (self.port_within(from, x0, s0), self.port_within(to, x1, -s1));
-                self.clear(i, a, b, (from, to)).then_some([a, b])
-            })
-        };
-        // Fanned ends first, at their slots; where those can't stay clear, the free choice.
-        let slot = self.slot(i);
-        let fanned = (slot != [None, None]).then(|| best(pairs.iter().map(|&(a, b)| (slot[0].unwrap_or(a), slot[1].unwrap_or(b))).collect())).flatten();
-        fanned.or_else(|| best(pairs))
-    }
-
-    /// Whether edge `i`'s label, centred at `p`, keeps clear of every node and other label.
-    fn label_fits(&self, i: usize, p: [f32; 2], size: [f32; 2]) -> bool {
-        let (hw, hh) = (size[0] / 2.0 + LABEL_GAP, size[1] / 2.0 + LABEL_GAP);
-        let corners = [[p[0] - hw, p[1] - hh], [p[0] + hw, p[1] - hh], [p[0] + hw, p[1] + hh], [p[0] - hw, p[1] + hh], p];
-        let rect = [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh];
-        let mut nodes_ok = true;
-        self.node_grid.query(rect, |v| {
-            if !nodes_ok {
-                return;
-            }
-            let (c, s) = (self.centers[v], self.size(v));
-            let apart = (p[0] - c[0]).abs() > hw + s[0] / 2.0 || (p[1] - c[1]).abs() > hh + s[1] / 2.0;
-            if !apart
-                && !(corners.iter().all(|&q| !inside(&self.outlines[v], q))
-                    && self.outlines[v].iter().all(|q| (q[0] - p[0]).abs() > hw || (q[1] - p[1]).abs() > hh))
-            {
-                nodes_ok = false;
-            }
-        });
-        if !nodes_ok {
-            return false;
-        }
-        let mut borders_ok = true;
-        self.cluster_grid.query(rect, |idx| {
-            let (c, _) = self.cluster_rects[idx];
-            if borders_ok && straddles(rect, self.placed.clusters[c]) {
-                borders_ok = false;
-            }
-        });
-        if !borders_ok {
-            return false;
-        }
-        let mut labels_ok = true;
-        self.label_grid.query(rect, |idx| {
-            let (j, r) = self.label_rects[idx];
-            if labels_ok && j != i && !(p[0] + hw < r[0] || p[0] - hw > r[2] || p[1] + hh < r[1] || p[1] - hh > r[3]) {
-                labels_ok = false;
-            }
-        });
-        labels_ok
     }
 }
 
@@ -585,133 +762,6 @@ fn compute_twins(ends: &[(usize, usize)]) -> Vec<bool> {
         *counts.entry((a.min(b), a.max(b))).or_insert(0) += 1;
     }
     ends.iter().map(|&(a, b)| counts[&(a.min(b), a.max(b))] > 1).collect()
-}
-
-
-
-/// The controls of the cubic from `a` to `b` that leaves and arrives along the rank axis, and
-/// how many samples flatten it; `None` when the pair is straight down the rank axis.
-fn cubic_controls(a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2], usize)> {
-    if (b[0] - a[0]).abs() < 0.25 {
-        return None;
-    }
-    let dy = b[1] - a[1];
-    let (c1, c2) = ([a[0], a[1] + dy * 0.5], [b[0], b[1] - dy * 0.5]);
-    let len = dist(a, c1) + dist(c1, c2) + dist(c2, b);
-    let steps = (len / 3.0).ceil().clamp(8.0, 96.0) as usize;
-    Some((c1, c2, steps))
-}
-
-/// Tests every 3-point sample along `cubic(a, b)` (ending at `b`) without allocating, stopping at
-/// the first point where `ok` returns `false`.
-fn cubic_samples_ok(a: [f32; 2], b: [f32; 2], mut ok: impl FnMut([f32; 2]) -> bool) -> bool {
-    let seg_ok = |w0: [f32; 2], w1: [f32; 2], ok: &mut dyn FnMut([f32; 2]) -> bool| -> bool {
-        let steps = (dist(w0, w1) / 3.0).ceil().max(1.0) as usize;
-        for k in 0..steps {
-            if !ok(lerp(w0, w1, k as f32 / steps as f32)) {
-                return false;
-            }
-        }
-        true
-    };
-    let Some((c1, c2, steps)) = cubic_controls(a, b) else {
-        return seg_ok(a, b, &mut ok) && ok(b);
-    };
-    let mut prev = a;
-    for s in 1..=steps {
-        let cur = bezier(a, c1, c2, b, s as f32 / steps as f32);
-        if !seg_ok(prev, cur, &mut ok) {
-            return false;
-        }
-        prev = cur;
-    }
-    ok(b)
-}
-
-/// A cubic from `a` to `b` leaving and arriving along the rank axis, flattened.
-pub(crate) fn cubic(a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
-    let Some((c1, c2, steps)) = cubic_controls(a, b) else {
-        return vec![a, b];
-    };
-    (0..=steps).map(|s| bezier(a, c1, c2, b, s as f32 / steps as f32)).collect()
-}
-
-/// The curve through `anchors`, one [`cubic`] per pair.
-pub(crate) fn curve(anchors: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let mut out = vec![anchors[0]];
-    for w in anchors.windows(2) {
-        out.extend(cubic(w[0], w[1]).into_iter().skip(1));
-    }
-    out
-}
-
-/// Port offsets for the ends on one side of a node, `(.., port x, other end's x, ..)` sorted by
-/// port: runs closer than [`PORT_GAP`] spread about their middle, ordered by where their edges
-/// come from, then everything is pushed apart left to right and kept within `c ± reach`.
-fn spread(group: &[(usize, i8, f32, f32, usize, usize)], c: f32, reach: f32) -> Vec<f32> {
-    let mut order: Vec<usize> = (0..group.len()).collect();
-    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-    for k in 0..group.len() {
-        match runs.last_mut() {
-            Some(r) if group[k].2 - group[k - 1].2 < PORT_GAP => r.end = k + 1,
-            _ => runs.push(k..k + 1),
-        }
-    }
-    let mut xs = vec![0.0; group.len()];
-    for r in &runs {
-        order[r.clone()].sort_by(|&a, &b| group[a].3.total_cmp(&group[b].3).then(group[a].4.cmp(&group[b].4)));
-        let mid = group[r.clone()].iter().map(|e| e.2).sum::<f32>() / r.len() as f32;
-        for (n, k) in r.clone().enumerate() {
-            xs[k] = mid + (n as f32 - (r.len() - 1) as f32 / 2.0) * PORT_GAP;
-        }
-    }
-    for k in 1..xs.len() {
-        xs[k] = xs[k].max(xs[k - 1] + PORT_GAP);
-    }
-    let (lo, hi) = (c - reach, c + reach);
-    let span = xs[xs.len() - 1] - xs[0];
-    if span > hi - lo {
-        let n = (xs.len() - 1).max(1) as f32;
-        xs.iter_mut().enumerate().for_each(|(k, x)| *x = lo + (hi - lo) * k as f32 / n);
-    } else {
-        let shift = (lo - xs[0]).max(0.0) + (hi - xs[xs.len() - 1]).min(0.0);
-        xs.iter_mut().for_each(|x| *x += shift);
-    }
-    // Back in the group's order: `xs[k]` is the slot of `group[order[k]]`.
-    let mut out = vec![0.0; group.len()];
-    for (k, &g) in order.iter().enumerate() {
-        out[g] = xs[k];
-    }
-    out
-}
-
-/// Where `pts` crosses the rank coordinate `y`.
-fn along(pts: &[[f32; 2]], y: f32) -> Option<f32> {
-    pts.windows(2).find_map(|w| {
-        let (a, b) = (w[0], w[1]);
-        if (a[1] - y) * (b[1] - y) > 0.0 || (a[1] - b[1]).abs() < 1e-5 {
-            return None;
-        }
-        Some(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]))
-    })
-}
-
-/// Whether rect `r` lies partly inside and partly outside rect `c` (both `[x0, y0, x1, y1]`).
-fn straddles(r: [f32; 4], c: [f32; 4]) -> bool {
-    let overlaps = r[0] < c[2] && r[2] > c[0] && r[1] < c[3] && r[3] > c[1];
-    let within = r[0] >= c[0] && r[2] <= c[2] && r[1] >= c[1] && r[3] <= c[3];
-    overlaps && !within
-}
-
-fn inside(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
-    contains_polygon(poly, p)
-}
-
-fn seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l = dx * dx + dy * dy;
-    let t = if l < 1e-6 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0) };
-    dist(p, [a[0] + dx * t, a[1] + dy * t])
 }
 
 #[cfg(test)]

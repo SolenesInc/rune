@@ -1,14 +1,16 @@
 //! Tests that rune-kit's default accessible names and `TabWords` resolve through
 //! `rune::set_labels`, while names set explicitly on a component still win.
 
+use std::borrow::Cow;
 use std::sync::{Mutex, MutexGuard};
 
 use rune::{Cx, El, Env, Label, Runtime, TextEdit, col, el};
 use rune_kit::shell::{RowStatus, TabItem, TabItemStatus, TabOrientation, TabWords};
 use rune_kit::{
-    Combobox, ComboboxEvent, ComboboxOption, ComboboxState, Dialog, ImageZoom, Kit, Loader,
-    Popover, Preview, SidebarRow, Spinner, Stage, StageZoom, TabStrip, TextField, TextInput,
-    Toast, root,
+    Cell, CodeEditor, CodeView, Combobox, ComboboxEvent, ComboboxOption, ComboboxState, Dialog,
+    FindBar, FoldLabel, FoldRange, ImageZoom, Kit, LineNumberGutter, Loader, Popover, Preview,
+    SidebarRow, Spinner, Stage, StageZoom, TabStrip, Table, TableColumn, TableState, TextField,
+    TextInput, Toast, root,
 };
 
 struct LabelsReset(#[allow(dead_code)] MutexGuard<'static, ()>);
@@ -36,6 +38,7 @@ fn install_german_labels() {
         Label::NeedsAttention => Some("Aufmerksamkeit".into()),
         Label::Unread => Some("Ungelesen".into()),
         Label::Failed => Some("Fehlgeschlagen".into()),
+        Label::Saved => Some("Gespeichert".into()),
         Label::Loading => Some("Wird geladen".into()),
         Label::Search(None) => Some("Suchen".into()),
         Label::Search(Some(name)) => Some(format!("{name} durchsuchen")),
@@ -43,6 +46,12 @@ fn install_german_labels() {
         Label::ZoomOut => Some("Verkleinern".into()),
         Label::ZoomToFit => Some("Anpassen".into()),
         Label::ContextMenu => Some("Kontextmenü".into()),
+        Label::PreviousMatch => Some("Vorheriger Treffer".into()),
+        Label::NextMatch => Some("Nächster Treffer".into()),
+        Label::NoMatches => Some("Keine Treffer".into()),
+        Label::MatchCount(cur, total) => Some(format!("{cur} von {total}")),
+        Label::ExpandFold(line) => Some(format!("Zeile {line} ausklappen")),
+        Label::CollapseFold(line) => Some(format!("Zeile {line} einklappen")),
         _ => None,
     });
 }
@@ -125,6 +134,7 @@ fn kit_accessible_names_and_tab_words_follow_set_labels_and_respect_overrides() 
 
         // TextInput clear & copy, TextField copy.
         let ti_clear = TextInput::new(&s.edit_clear).clear_button().build(&k).key("ti-clear");
+        let ti_clear_cus = TextInput::new(&s.edit_clear).clear_button().clear_button_label("Filter leeren").build(&k).key("ti-clear-cus");
         let ti_copy = TextInput::new(&s.edit_copy).copy_button().build(&k).key("ti-copy");
         let tf_copy = TextField::new("API Key", &s.field_copy).copyable().build(&k).key("tf-copy");
 
@@ -138,10 +148,12 @@ fn kit_accessible_names_and_tab_words_follow_set_labels_and_respect_overrides() 
             TabItem::new("b", "Two").status(Some(TabItemStatus::Attention)),
             TabItem::new("c", "Three").status(Some(TabItemStatus::Unread)),
             TabItem::new("d", "Four").status(Some(TabItemStatus::Failed)),
+            TabItem::new("e", "Five").status(Some(TabItemStatus::Saved)),
         ]).on_close(|_: &mut S, _, _| {}).build(&k);
         let tabs_cus = TabStrip::new("tabs-cus", TabOrientation::Horizontal).tabs(vec![
             TabItem::new("x", "Custom").status(Some(TabItemStatus::Busy)),
-        ]).words(TabWords { close: "Tab zu", busy: "Läuft", ..TabWords::default() })
+            TabItem::new("y", "Custom Saved").status(Some(TabItemStatus::Saved)),
+        ]).words(TabWords { close: "Tab zu", busy: "Läuft", saved: "Gesichert", ..TabWords::default() })
             .on_close(|_: &mut S, _, _| {}).build(&k);
 
         // ImageZoom default vs custom labels + Stage default labels.
@@ -156,7 +168,7 @@ fn kit_accessible_names_and_tab_words_follow_set_labels_and_respect_overrides() 
         let body = col().w_full().h_full().gap(4.0)
             .child(pop).child(cb_def).child(cb_cus).child(toast)
             .child(sb_busy).child(sb_attn).child(sb_unread)
-            .child(ti_clear).child(ti_copy).child(tf_copy)
+            .child(ti_clear).child(ti_clear_cus).child(ti_copy).child(tf_copy)
             .child(spin).child(load)
             .child(tabs_def).child(tabs_cus)
             .child(iz_def).child(iz_cus).child(stage);
@@ -186,6 +198,9 @@ fn kit_accessible_names_and_tab_words_follow_set_labels_and_respect_overrides() 
 
     // TextInput clear/copy & TextField copy.
     assert_eq!(by_path("ti-clear/action").label.as_deref(), Some("Leeren"));
+    assert_eq!(by_path("ti-clear/action").help, None);
+    assert_eq!(by_path("ti-clear-cus/action").label.as_deref(), Some("Filter leeren"));
+    assert_eq!(by_path("ti-clear-cus/action").help.as_deref(), Some("Filter leeren"));
     assert_eq!(by_path("ti-copy/action").label.as_deref(), Some("Kopieren"));
     assert_eq!(by_path("tf-copy/wrapper/copy").label.as_deref(), Some("Kopieren"));
 
@@ -200,19 +215,21 @@ fn kit_accessible_names_and_tab_words_follow_set_labels_and_respect_overrides() 
     assert!(cb_cus_field.is_some(), "Combobox explicit search_label must win");
 
     // TabStrip default TabWords vs explicit overrides.
-    let tab = |strip: &str, key: &str| els.iter().find(|e| e.path.contains(strip) && e.key.as_deref() == Some(key)).unwrap();
+    let tab = |strip: &str, key: &str| els.iter().find(|e| e.path.contains(strip) && e.path.ends_with(&format!("/{key}/pill"))).unwrap();
     assert_eq!(tab("tabs-def", "t-a").description.as_deref(), Some("Arbeitet"));
     assert_eq!(tab("tabs-def", "t-b").description.as_deref(), Some("Aufmerksamkeit"));
     assert_eq!(tab("tabs-def", "t-c").description.as_deref(), Some("Ungelesen"));
     assert_eq!(tab("tabs-def", "t-d").description.as_deref(), Some("Fehlgeschlagen"));
+    assert_eq!(tab("tabs-def", "t-e").description.as_deref(), Some("Gespeichert"));
     let tab_close_def = els.iter().find(|e| e.path.contains("tabs-def") && e.path.contains("t-a/") && e.role == "button").unwrap();
     assert_eq!(tab_close_def.label.as_deref(), Some("Tab schließen"));
     assert_eq!(tab("tabs-cus", "t-x").description.as_deref(), Some("Läuft"));
+    assert_eq!(tab("tabs-cus", "t-y").description.as_deref(), Some("Gesichert"));
     let tab_close_cus = els.iter().find(|e| e.path.contains("tabs-cus") && e.path.contains("t-x/") && e.role == "button").unwrap();
     assert_eq!(tab_close_cus.label.as_deref(), Some("Tab zu"));
 
     // ImageZoom controls (default vs custom).
-    assert_eq!(by_path("iz-def").label.as_deref(), None);
+    assert_eq!(by_path("iz-def").label.as_deref(), Some("Preview"));
     assert_eq!(els.iter().find(|e| e.path.contains("iz-def") && e.key.as_deref() == Some("image-preview-zoom-out")).unwrap().label.as_deref(), Some("Verkleinern"));
     assert_eq!(els.iter().find(|e| e.path.contains("iz-def") && e.key.as_deref() == Some("image-preview-zoom-in")).unwrap().label.as_deref(), Some("Vergrößern"));
     assert_eq!(els.iter().find(|e| e.path.contains("iz-def") && e.key.as_deref() == Some("image-preview-close")).unwrap().label.as_deref(), Some("Schließen"));
@@ -271,4 +288,266 @@ fn drawn_popup_menu_uses_context_menu_and_key_labels() {
     assert_eq!(menu_el.label.as_deref(), Some("Kontextmenü"));
     let sc_el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shortcut")).unwrap();
     assert_eq!(sc_el.text.as_deref(), Some(if cfg!(target_os = "macos") { "⌃⇧S" } else { "Strg+Umschalt+S" }));
+}
+
+#[test]
+fn sortable_list_actions_follow_global_move_labels_and_respect_per_list_override() {
+    let _lock = lock_labels();
+    rune::set_labels(|l| match l {
+        Label::MoveUp => Some("Nach oben".into()),
+        Label::MoveDown => Some("Nach unten".into()),
+        _ => None,
+    });
+
+    use rune_kit::{SortableItem, SortableLabel, SortableList, SortableState};
+
+    #[derive(Default)]
+    struct S {
+        def_state: SortableState,
+        cus_state: SortableState,
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let k = Kit::neutral(true);
+        let def_list = SortableList::new("s-def")
+            .items([
+                SortableItem::new("a", "DefFirst", el().h(24.0)),
+                SortableItem::new("b", "DefSecond", el().h(24.0)),
+            ])
+            .state(&s.def_state, |s: &mut S| &mut s.def_state)
+            .build(&k);
+        let cus_list = SortableList::new("s-cus")
+            .items([
+                SortableItem::new("a", "CusFirst", el().h(24.0)),
+                SortableItem::new("b", "CusSecond", el().h(24.0)),
+            ])
+            .state(&s.cus_state, |s: &mut S| &mut s.cus_state)
+            .labels(|label| match label {
+                SortableLabel::MoveUp => Some("Hoch".into()),
+                SortableLabel::MoveDown => Some("   ".into()), // blank falls back to rune::Label
+                _ => None,
+            })
+            .build(&k);
+        col().size(240.0, 240.0).child(def_list).child(cus_list)
+    }
+
+    let mut rt = Runtime::new(S::default(), view, (240.0, 240.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let tree = rt.accessibility_tree();
+    let actions = |name: &str| -> Vec<String> {
+        tree.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(name))
+            .map(|(_, n)| n.custom_actions().iter().map(|a| a.description.clone()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(actions("DefFirst"), vec!["Nach unten"]);
+    assert_eq!(actions("DefSecond"), vec!["Nach oben"]);
+    assert_eq!(actions("CusFirst"), vec!["Nach unten"]);
+    assert_eq!(actions("CusSecond"), vec!["Hoch"]);
+}
+
+#[test]
+fn find_bar_labels_follow_set_labels_and_respect_overrides() {
+    let _lock = lock_labels();
+    install_german_labels();
+
+    struct S {
+        q: TextEdit,
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let k = Kit::neutral(true);
+        col()
+            .gap(8.0)
+            .child(FindBar::new(&s.q).matches(Some(1), 5).build(&k).key("fb-def"))
+            .child(FindBar::new(&s.q).matches(None, 0).build(&k).key("fb-none"))
+            .child(
+                FindBar::new(&s.q)
+                    .label("Im Chat suchen")
+                    .status_text("Eigener Status")
+                    .previous_label("Zurück")
+                    .next_label("Weiter")
+                    .close_label("Zu")
+                    .build(&k)
+                    .key("fb-cus"),
+            )
+    }
+
+    let mut rt = Runtime::new(S { q: TextEdit::new("abc") }, view, (500.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let in_bar = |bar: &str, key: &str| {
+        els.iter()
+            .find(|e| e.path.contains(bar) && e.key.as_deref() == Some(key))
+            .unwrap()
+            .label
+            .clone()
+    };
+
+    assert_eq!(els.iter().find(|e| e.key.as_deref() == Some("fb-def")).unwrap().label.as_deref(), Some("Suchen"));
+    assert_eq!(in_bar("fb-def", "status").as_deref(), Some("2 von 5"));
+    assert_eq!(in_bar("fb-def", "prev").as_deref(), Some("Vorheriger Treffer"));
+    assert_eq!(in_bar("fb-def", "next").as_deref(), Some("Nächster Treffer"));
+    assert_eq!(in_bar("fb-def", "close").as_deref(), Some("Schließen"));
+    assert_eq!(in_bar("fb-none", "status").as_deref(), Some("Keine Treffer"));
+
+    assert_eq!(els.iter().find(|e| e.key.as_deref() == Some("fb-cus")).unwrap().label.as_deref(), Some("Im Chat suchen"));
+    assert_eq!(in_bar("fb-cus", "status").as_deref(), Some("Eigener Status"));
+    assert_eq!(in_bar("fb-cus", "prev").as_deref(), Some("Zurück"));
+    assert_eq!(in_bar("fb-cus", "next").as_deref(), Some("Weiter"));
+    assert_eq!(in_bar("fb-cus", "close").as_deref(), Some("Zu"));
+}
+
+#[test]
+fn code_editor_fold_labels_follow_set_labels_and_respect_overrides() {
+    let _lock = lock_labels();
+    install_german_labels();
+
+    struct S {
+        code: TextEdit,
+        folds: Vec<FoldRange>,
+    }
+
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let k = Kit::neutral(true);
+        col()
+            .gap(8.0)
+            .child(
+                CodeEditor::new(&s.code)
+                    .width(Some(240.0))
+                    .height(100.0)
+                    .first_line(10)
+                    .folds(&s.folds)
+                    .on_edit(|st: &mut S| &mut st.code)
+                    .on_fold_toggle(|_: &mut S, _, _| {})
+                    .build(&k)
+                    .key("ed-def"),
+            )
+            .child(
+                CodeView::new("a\nb\nc\nd")
+                    .width(Some(240.0))
+                    .first_line(20)
+                    .folds(&s.folds)
+                    .fold_labels(|label| match label {
+                        FoldLabel::Expand(line) => Some(format!("Eigener Ausklapp {line}")),
+                        _ => None,
+                    })
+                    .on_fold_toggle(|_: &mut S, _, _| {})
+                    .build(&k)
+                    .key("cv-cus"),
+            )
+            .child(
+                LineNumberGutter::new("a\nb\nc\nd")
+                    .first_line(30)
+                    .folds(&s.folds)
+                    .on_fold_toggle(|_: &mut S, _, _| {})
+                    .build(&k)
+                    .key("lng-def"),
+            )
+    }
+
+    let mut rt = Runtime::new(
+        S {
+            code: TextEdit::new("a\nb\nc\nd"),
+            folds: vec![FoldRange::expanded(0, 1), FoldRange::collapsed(2, 3)],
+        },
+        view,
+        (320.0, 320.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let els = rt.elements();
+    let in_host = |host: &str, key: &str| {
+        els.iter()
+            .find(|e| e.path.contains(host) && e.key.as_deref() == Some(key))
+            .unwrap()
+            .label
+            .clone()
+    };
+
+    assert_eq!(in_host("ed-def", "fold-0").as_deref(), Some("Zeile 10 einklappen"));
+    assert_eq!(in_host("ed-def", "fold-2").as_deref(), Some("Zeile 12 ausklappen"));
+    assert_eq!(in_host("cv-cus", "fold-0").as_deref(), Some("Zeile 20 einklappen"));
+    assert_eq!(in_host("cv-cus", "fold-2").as_deref(), Some("Eigener Ausklapp 22"));
+    assert_eq!(in_host("lng-def", "fold-0").as_deref(), Some("Zeile 30 einklappen"));
+    assert_eq!(in_host("lng-def", "fold-2").as_deref(), Some("Zeile 32 ausklappen"));
+}
+
+#[test]
+fn table_resize_handle_follows_set_labels_and_column_label() {
+    let _lock = lock_labels();
+
+    struct S {
+        table: TableState,
+        keyboard_resize: bool,
+    }
+
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        let k = Kit::neutral(false);
+        col().size(480.0, 240.0).child(
+            Table::new(
+                |s: &S| &s.table,
+                |s: &mut S| &mut s.table,
+                |_| 2,
+                |_, i| Cow::Owned(format!("r{i}")),
+            )
+            .keyboard_resize(s.keyboard_resize)
+            .column(TableColumn::new("name", "Název").width(160.0))
+            .column(TableColumn::new("num", "#").label("Row").width(80.0))
+            .cell(|_, i, c| Cell::text(format!("{c}-{i}")))
+            .build(s, &k)
+            .h(240.0),
+        )
+    }
+
+    fn find_splitter<'a>(
+        v: &'a rune::rune_json::Value,
+        name: &str,
+    ) -> Option<&'a rune::rune_json::Value> {
+        if v["role"] == "splitter" && v["name"] == name {
+            return Some(v);
+        }
+        v["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_splitter(c, name))
+    }
+
+    let mut rt = Runtime::new(
+        S {
+            table: TableState::new(),
+            keyboard_resize: true,
+        },
+        view,
+        (480.0, 240.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    let en = find_splitter(&tree, "Resize Název").expect("default English label");
+    assert_eq!(en["orientation"], "vertical");
+    assert_eq!(
+        en["description"],
+        "Drag, or use Left and Right arrow keys; Enter fits or resets"
+    );
+    assert!(find_splitter(&tree, "Resize Row").is_some());
+
+    rune::set_labels(|l| match l {
+        Label::ResizeColumn(col) => Some(format!("Změnit šířku sloupce {col}")),
+        Label::ResizeColumnHint => Some("Táhněte nebo použijte šipky".into()),
+        _ => None,
+    });
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    let tree = rt.accessibility_json();
+    let cs = find_splitter(&tree, "Změnit šířku sloupce Název").expect("localized label");
+    assert_eq!(cs["description"], "Táhněte nebo použijte šipky");
+    assert!(find_splitter(&tree, "Změnit šířku sloupce Row").is_some());
+
+    // Hint description is omitted when keyboard_resize is false.
+    rt.update(|s, _| s.keyboard_resize = false);
+    rt.frame(2.0 / 60.0);
+    let tree = rt.accessibility_json();
+    let no_hint = find_splitter(&tree, "Změnit šířku sloupce Název").expect("localized no-hint");
+    assert!(no_hint.get("description").is_none());
 }

@@ -12,7 +12,9 @@ use std::path::PathBuf;
 
 use rune::text::TextSystem;
 use rune::{Cx, El, Env, Runtime, col};
+#[cfg(feature = "syntax")]
 use rune_kit::markdown::{Block, parse};
+#[cfg(feature = "syntax")]
 use rune_kit::syntax;
 use rune_kit::{Markdown, MarkdownStyle};
 
@@ -175,7 +177,7 @@ fn json_str(s: &str) -> String {
 }
 
 fn check(name: &str, actual: String) {
-    serde_json::from_str::<serde_json::Value>(&actual)
+    rune::rune_json::parse(&actual)
         .unwrap_or_else(|e| panic!("golden {name} is not valid JSON: {e}"));
     check_ext(name, "json", actual);
 }
@@ -210,7 +212,12 @@ fn json_str_escapes_valid_json() {
         encoded,
         r#""a\"b\\c'd\u0000\b\f\n\r\t\u001f\u007f•\u202f\u2066hi\u2069\udb40\udc01""#,
     );
-    let decoded: String = serde_json::from_str(&encoded).expect("valid JSON string");
+    let decoded = rune::rune_json::parse(&encoded)
+        .expect("valid JSON string")
+        .root()
+        .as_str()
+        .expect("string")
+        .to_owned();
     assert_eq!(decoded, sample);
 }
 
@@ -240,14 +247,23 @@ fn streaming_fence_light() { check("streaming-fence-light", render(STREAMING_FEN
 
 /// What the element tree can't show: each block's inline spans (emphasis, code, links) and the
 /// built-in highlighter's tokens for the first code fence.
+#[cfg(feature = "syntax")]
 #[test]
 fn parsed_blocks_and_highlights() {
     let blocks = parse(DOC);
     let mut out = format!("{blocks:#?}\n");
     if let Some(Block::Code(code)) = blocks.iter().find(|b| matches!(b, Block::Code(_))) {
         writeln!(out, "-- highlights (ts)").ok();
-        for (range, paint) in syntax::builtin(Some("ts"), code) {
-            writeln!(out, "{range:?} {:?} {paint:?}", &code[range.clone()]).ok();
+        let mut session = syntax::SyntaxSession::new(Some("ts"), code);
+        session.flush();
+        let mut line_hl = Vec::new();
+        for line in 0..session.line_count() {
+            let off = session.line_byte_offset(line).unwrap_or(0);
+            let _ = session.line_highlights_into(line, &mut line_hl);
+            for (range, paint) in &line_hl {
+                let abs = range.start + off..range.end + off;
+                writeln!(out, "{abs:?} {:?} {paint:?}", &code[abs.clone()]).ok();
+            }
         }
     }
     check_ext("blocks", "txt", out);

@@ -7,9 +7,10 @@
 //! reports whether a Rune drop target claimed the drop so `bridge.js` falls back to focused
 //! text-field paste only when no drop target claimed it.
 
+use crate::platform::web::app::WebAppExt as _;
 use std::sync::Arc;
 use wasm_bindgen::{JsValue, prelude::*};
-use winit::window::Window;
+use rune_window::window::Window;
 
 use crate::drag_out::{DragOperation, DragOperations};
 use crate::file_dialog::FileHandle;
@@ -42,17 +43,18 @@ fn format_drop_effect(op: Option<DragOperation>) -> &'static str {
         Some(DragOperation::Move) => "move",
         Some(DragOperation::Link) => "link",
         Some(DragOperation::Ask) => "copy",
+        Some(_) => "copy",
         None => "none",
     }
 }
 
-fn drag_point(rt: &crate::runtime::RuntimeCore, event: &serde_json::Value) -> Option<(f32, f32)> {
+fn drag_point(rt: &crate::runtime::RuntimeCore, event: &rune_json::Value) -> Option<(f32, f32)> {
     let (x, y) = event["x"].as_f64().zip(event["y"].as_f64())?;
     let (vx, vy) = crate::input::host_events::window_point(rt, x as f32, y as f32);
     Some((vx, vy + rt.page_window().0))
 }
 
-fn drag_mods(event: &serde_json::Value) -> crate::Mods {
+fn drag_mods(event: &rune_json::Value) -> crate::Mods {
     crate::input::key_table::web_mods(
         event["shift"].as_bool().unwrap_or(false),
         event["ctrl"].as_bool().unwrap_or(false),
@@ -61,7 +63,7 @@ fn drag_mods(event: &serde_json::Value) -> crate::Mods {
     )
 }
 
-fn claim_drop_handles(files: &serde_json::Value) -> Vec<FileHandle> {
+fn claim_drop_handles(files: &rune_json::Value) -> Vec<FileHandle> {
     let Some(files) = files.as_array() else { return Vec::new() };
     files
         .iter()
@@ -84,12 +86,11 @@ impl Running {
         if self.app.rt().files_held() {
             self.app.frame(0.0);
         }
-        self.apply_frame_requests(window);
-        self.clipboard.flush_core(self.app.rt_mut());
+        self.commit_requests(window);
         self.sync_input(false);
     }
 
-    pub(super) fn handle_file_drop(&mut self, event: &serde_json::Value, window: &Arc<Window>) -> bool {
+    pub(super) fn handle_file_drop(&mut self, event: &rune_json::Value, window: &Arc<Window>) -> bool {
         match event["kind"].as_str() {
             Some("file_drag_over") => {
                 let (at, mods, allowed) = {
@@ -98,7 +99,7 @@ impl Running {
                 };
                 let changed = {
                     let rt = self.app.rt_mut();
-                    if rt.dragging_files() {
+                    if rt.dragging_files() && !rt.dragging_text() {
                         rt.drag_files_to_with(at, mods, allowed)
                     } else {
                         rt.drag_file_handles_with(at, mods, allowed);
@@ -108,7 +109,28 @@ impl Running {
                 if changed {
                     self.commit_drop_frame(window);
                 }
-                let effect = format_drop_effect(self.app.rt().drop_feedback().and_then(|f| f.operation()));
+                let effect = format_drop_effect(self.app.rt().drop_feedback().and_then(|f| f.resolved_operation(mods)));
+                sync_drop(&self.input.handle, effect);
+                changed
+            }
+            Some("text_drag_over") => {
+                let (at, mods, allowed) = {
+                    let rt = self.app.rt();
+                    (drag_point(rt, event), drag_mods(event), parse_effect_allowed(event["allowed"].as_str()))
+                };
+                let changed = {
+                    let rt = self.app.rt_mut();
+                    if rt.dragging_text() {
+                        rt.drag_files_to_with(at, mods, allowed)
+                    } else {
+                        rt.drag_text_with(at, mods, allowed);
+                        true
+                    }
+                };
+                if changed {
+                    self.commit_drop_frame(window);
+                }
+                let effect = format_drop_effect(self.app.rt().drop_feedback().and_then(|f| f.resolved_operation(mods)));
                 sync_drop(&self.input.handle, effect);
                 changed
             }
@@ -127,6 +149,25 @@ impl Running {
                 };
                 let handles = claim_drop_handles(&event["files"]);
                 self.app.rt_mut().drop_file_handles_with(handles, at, mods, allowed, None);
+                self.commit_drop_frame(window);
+                let claimed = self.app.rt_mut().take_last_drop_claimed();
+                sync_drop_claimed(&self.input.handle, claimed);
+                true
+            }
+            Some("text_drop") => {
+                let Some(text) = event["text"].as_str().filter(|s| !s.is_empty()) else {
+                    if self.app.rt().dragging_files() {
+                        self.app.rt_mut().drag_files_leave();
+                        self.commit_drop_frame(window);
+                    }
+                    sync_drop_claimed(&self.input.handle, false);
+                    return false;
+                };
+                let (at, mods, allowed) = {
+                    let rt = self.app.rt();
+                    (drag_point(rt, event), drag_mods(event), parse_effect_allowed(event["allowed"].as_str()))
+                };
+                self.app.rt_mut().drop_text_with(text, at, mods, allowed, None);
                 self.commit_drop_frame(window);
                 let claimed = self.app.rt_mut().take_last_drop_claimed();
                 sync_drop_claimed(&self.input.handle, claimed);

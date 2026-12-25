@@ -1,5 +1,4 @@
 use super::*;
-use crate::render::{KIND_GLYPH, KIND_RECT};
 use crate::{Color, TextStyle};
 use rune_motion::Spring;
 
@@ -23,7 +22,7 @@ fn card(s: &Card, _: &mut Cx<Card>) -> El {
 
 /// The card's drawn top-left (device px).
 fn card_at(rt: &Runtime<Card>) -> [f32; 2] {
-    let r = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).expect("the card's fill").rect;
+    let r = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).expect("the card's fill").rect;
     [r[0], r[1]]
 }
 
@@ -33,7 +32,28 @@ fn ink_at(rt: &Runtime<Card>) -> [f32; 2] {
     let atlas = &rt.text.atlas;
     let size = crate::text::ATLAS_SIZE as usize;
     let (mut sum, mut at) = (0.0f64, [0.0f64; 2]);
-    for i in rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH) {
+    for i in rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)) {
+        if i.radii[3] > 0.0 {
+            let z = i.radii[3];
+            let (rec, hint, radius) = (i.border[0] as u32, i.border[1] as u32, i.border[2]);
+            let hw = 0.5 / z;
+            let (x0, y0) = (i.rect[0].floor() as i32, i.rect[1].floor() as i32);
+            let (x1, y1) = ((i.rect[0] + i.rect[2]).ceil() as i32, (i.rect[1] + i.rect[3]).ceil() as i32);
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                for x in x0..x1 {
+                    let px = x as f32 + 0.5;
+                    let local = [(px - i.radii[0]) / z, (i.radii[1] - py) / z];
+                    let c = crate::text::outline::coverage(&atlas.outlines, rec, hint, local, i.radii[2], radius, hw) as f64;
+                    if c > 0.0 {
+                        sum += c;
+                        at[0] += c * px as f64;
+                        at[1] += c * py as f64;
+                    }
+                }
+            }
+            continue;
+        }
         let data = atlas.page_data(i.params[2] as usize).expect("an atlas page");
         let (u, v) = (i.uv[0] as usize, i.uv[1] as usize);
         for y in 0..i.rect[3] as usize {
@@ -94,7 +114,7 @@ fn text_glides_with_its_box() {
 fn a_glide_keeps_the_atlas_bounded() {
     let mut rt = Runtime::new(Card { at: [0.0; 2], spring: 0.3 }, card, (240.0, 120.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    let glyphs = rt.instances.iter().filter(|i| i.params[1] == KIND_GLYPH).count();
+    let glyphs = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)).count();
     let (_, _, masks) = glide(1, 0.3, 60);
     assert!(masks <= glyphs * crate::text::GLIDE_PHASES as usize, "{masks} new masks for {glyphs} glyphs");
 }
@@ -118,3 +138,34 @@ fn a_glide_lands_on_the_resting_frame() {
     assert!(bytes(&rt) == bytes(&still), "the landed card draws as a still one");
 }
 
+/// A hard settle paints the final masks now. A normal spring still has its
+/// outline landing frame, but here there may never be another frame.
+#[test]
+fn settling_an_outline_glide_draws_the_resting_masks_immediately() {
+    let mut rt = Runtime::new(Card { at: [0.0; 2], spring: 0.3 }, card, (240.0, 120.0), Env::new(true, 2.0));
+    rt.set_font_smoothing(crate::FontSmoothing::WindfoilChromium);
+    rt.frame(0.0);
+    let glyphs = |rt: &Runtime<Card>| {
+        let mut counts = [0, 0];
+        for q in rt.instances.iter().filter(|q| q.kind() == Some(crate::render::Kind::Glyph)) {
+            counts[usize::from(q.radii[3] > 0.0)] += 1;
+        }
+        counts
+    };
+    let still = glyphs(&rt);
+    assert!(still[0] > 0 && still[1] == 0);
+    rt.update(|s, tx| { s.at[0] = 13.0; tx.animated(); });
+    for _ in 0..8 {
+        rt.frame(1.0 / 120.0);
+        if glyphs(&rt)[1] > 0 { break; }
+    }
+    assert!(glyphs(&rt)[1] > 0, "the moving text must draw from outlines");
+    rt.update(|_, tx| tx.settle());
+    let active = rt.frame(1.0 / 120.0);
+    assert_eq!(glyphs(&rt), still, "the first settled paint already uses masks");
+    assert!(!active);
+    assert!(rt.next_wake().is_none());
+    let ink = ink_at(&rt);
+    assert!(!rt.frame(1.0 / 120.0));
+    assert_eq!(ink, ink_at(&rt));
+}

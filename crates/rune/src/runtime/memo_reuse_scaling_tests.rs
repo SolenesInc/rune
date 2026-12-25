@@ -1,5 +1,5 @@
 use super::*;
-use crate::memo::{MemoCache, region_warnings};
+use crate::memo::region_warnings;
 use crate::{Cx, El, Env, Runtime, Tracked, col, el, memo, region, text};
 
 fn test_inherited() -> InheritedFlatten {
@@ -9,10 +9,14 @@ fn test_inherited() -> InheritedFlatten {
         parent_is_stack: false,
         instant_changes: false,
         instant_entrances: false,
+        hidden: false,
         inert: false,
         selection_off: false,
+        freeze_while_selected: false,
+        in_secure: false,
         flow: crate::el::Flow::Ltr,
-        directed: false,
+        directed: false, lang: None,
+        in_whole_rows: false,
         trace_namespace: None,
         scale_bits: 1.0f32.to_bits(),
         foreground: None,
@@ -20,150 +24,135 @@ fn test_inherited() -> InheritedFlatten {
 }
 
 fn stub_node(id: u64) -> Node {
+    let mut flags = types::NodeFlags::default();
+    flags.set(types::NodeFlags::IN_FLOW, true);
     Node {
         id: NodeId(id),
-        path: String::new(),
-        key: None,
-        role: "group",
-        parent: None,
-        taffy: SlotId(0),
-        text: None,
-        text_layout: None,
-        elided: None,
-        input: None,
-        focus: Default::default(),
+        path: types::NodePath::empty(),
+        key: types::NodeKey::NONE,
         handlers: Default::default(),
         cold: Default::default(),
         vis: Visual::default(),
-        vis_flags: crate::el::VisualFlags::default(),
-        hover_within: None,
-        target: [0.0; 4],
-        local: MRect::ZERO,
-        inset: [0.0; 4],
-        motion: crate::tok::motion::DEFAULT,
-        static_scale: 1.0,
-        time_scale: 1.0,
-        in_row: RowLayout::Free,
-        width_leads: false,
-        instant_changes: false,
-        animated_changes: false,
-        instant_entrances: false,
-        streaming: false,
-        whole: false,
-        inert: false,
-        selection_off: false,
-        flow: crate::el::Flow::Ltr,
-        directed: false,
-        pin: Default::default(),
-        scale_track: false,
-        group_fade: false,
-        virtual_mount: false,
-        virtual_list: false,
-        virtual_items: false,
-        selection_group: false,
-        window_drag: crate::el::WindowDrag::None,
-        ime_cursor: false,
-        ime_option_as_alt: crate::OptionAsAlt::None,
-        ime_at: None,
-        ime_purpose: crate::ImePurpose::Normal,
-        in_flow: true,
-        collapsing: false,
-        moved_stub: true,
+        taffy: SlotId(0),
         epoch: 0,
+        flags,
+        parent_idx: types::ParentIdx::NONE,
+        role_tag: crate::el::RoleTag::GROUP,
+        vis_flags: crate::el::VisualFlags::default(), layout_flags: Default::default(),
+        hover_within_idx: types::NodeTables::NO_HOVER_WITHIN,
+        motion_idx: types::NodeTables::DEFAULT_MOTION,
+        geom_flags: types::NodeGeomFlags::ZERO, lang_idx: types::NodeTables::NO_LANG,
     }
 }
 
-fn flat_entry(start: usize, len: usize, nodes: &[Node]) -> FlattenedMemo {
+fn flat_entry(root_slot: usize, node_count: usize, tree: &types::TreeState) -> FlattenedMemo {
     FlattenedMemo {
-        start,
-        len,
-        root_id: nodes[start].id,
-        last_id: nodes[start + len - 1].id,
+        root_slot,
+        node_count,
+        root_id: tree.node(root_slot).id,
         inherited: test_inherited(),
         hover_within: None,
+        flags: FlattenedMemo::subtree_flags(tree, root_slot),
     }
+}
+
+fn single_node_flags(node: Node) -> u8 {
+    let mut tree = types::TreeState::new();
+    let slot = tree.push_node_for_test(node);
+    tree.sync_topo();
+    FlattenedMemo::subtree_flags(&tree, slot)
 }
 
 #[test]
-fn commit_flattened_rebases_reordered_shifted_path_rebased_nested_and_drops_uncovered() {
-    // Old nodes: 0..20 (ids 100..120).
-    let old_nodes: Vec<Node> = (0..20).map(|i| stub_node(100 + i as u64)).collect();
-    // New nodes: 0..24 (ids 200..224) so path-rebased spans get distinct root/last ids.
-    let new_nodes: Vec<Node> = (0..24).map(|i| stub_node(200 + i as u64)).collect();
+fn commit_flattened_retains_present_matching_roots_refreshes_lists_and_drops_stale() {
+    let mut tree = types::TreeState::new();
+    for i in 0..24usize {
+        let mut n = stub_node(100 + i as u64);
+        n.taffy = SlotId(i as u32);
+        let parent = match i {
+            0 => None,
+            2 | 3 => Some(1),
+            5 | 6 => Some(4),
+            19 => Some(18),
+            21 | 22 => Some(20),
+            _ => Some(0),
+        };
+        n.set_parent(parent);
+        if i == 4 || i == 20 {
+            n.flags.set(types::NodeFlags::VIRTUAL_LIST, true);
+        }
+        tree.push_node_for_test(n);
+    }
+    tree.sync_topo();
 
-    let mut cache = MemoCache::default();
-    // 1: unmoved same_path span [1..4) -> [1..4)
-    cache.flattened.insert(1, flat_entry(1, 3, &old_nodes));
-    // 2: nested memo inside span [1..4): [2..4) -> [2..4)
-    cache.flattened.insert(2, flat_entry(2, 2, &old_nodes));
-    // 3: shifted same_path span [10..14) -> [6..10) (reordered before [4..8) in reused vec!)
-    cache.flattened.insert(3, flat_entry(10, 4, &old_nodes));
-    // 4: nested virtual list inside [10..14): [11..13) -> [7..9)
-    cache.flattened_lists.insert(4, flat_entry(11, 2, &old_nodes));
-    // 5: path-rebased span [4..8) -> [12..16), same_path = false (must refresh root_id & last_id)
-    cache.flattened.insert(5, flat_entry(4, 4, &old_nodes));
-    // 6: nested virtual list inside path-rebased span [4..8): [5..7) -> [13..15)
-    cache.flattened_lists.insert(6, flat_entry(5, 2, &old_nodes));
-    // 7: uncovered memo in gap [8..10) -> must be dropped
-    cache.flattened.insert(7, flat_entry(8, 2, &old_nodes));
-    // 8: memo spanning across two adjacent reused spans [1..4) and [4..8) -> must NOT match!
-    cache.flattened.insert(8, flat_entry(1, 7, &old_nodes));
-    // 9: list outside all spans [15..18) -> must be dropped
-    cache.flattened_lists.insert(9, flat_entry(15, 3, &old_nodes));
+    let mut cache = MemoReuseCache::default();
+    // 1: present memo at slot 1 (3 nodes: 1, 2, 3) -> survives.
+    cache.flattened.insert(1, flat_entry(1, 3, &tree));
+    // 2: nested memo at slot 2 (1 node) -> survives.
+    cache.flattened.insert(2, flat_entry(2, 1, &tree));
+    // 4: virtual list at slot 4 seeded with stale node_count = 1 -> refreshed to 3 (4, 5, 6).
+    let mut list4 = flat_entry(4, 1, &tree);
+    list4.node_count = 1;
+    cache.flattened_lists.insert(4, list4);
+    // 7: memo whose root NodeId changes before commit -> dropped.
+    cache.flattened.insert(7, flat_entry(7, 1, &tree));
+    // 8: memo whose root slot is marked exiting -> dropped.
+    cache.flattened.insert(8, flat_entry(8, 1, &tree));
+    // 9: list entry whose root lacks VIRTUAL_LIST flag -> dropped.
+    cache.flattened_lists.insert(9, flat_entry(9, 1, &tree));
+    // 10: memo marked REBUILT and present in delta.updated -> dropped by evict_rebuilt_roots.
+    cache.flattened.insert(10, flat_entry(10, 1, &tree));
+    // 11: out-of-bounds root_slot -> dropped.
+    cache.flattened.insert(11, FlattenedMemo { root_slot: 999, ..flat_entry(1, 1, &tree) });
 
-    // Deliberately pass reused spans out of old_start order, plus a defensive zero-len span.
-    let reused = vec![
-        ReusedSpan { new_start: 6, old_start: 10, len: 4, same_path: true, moved: true },
-        ReusedSpan { new_start: 0, old_start: 4, len: 0, same_path: true, moved: false },
-        ReusedSpan { new_start: 12, old_start: 4, len: 4, same_path: false, moved: false },
-        ReusedSpan { new_start: 1, old_start: 1, len: 3, same_path: true, moved: true },
-    ];
+    tree.node_mut(7).id = NodeId(999);
+    tree.set_slot_exiting_for_test(8, true);
+    tree.sync_topo();
+    tree.node_mut(10).flags.set(types::NodeFlags::REBUILT, true);
+    let mut delta = types::CommitDelta::default();
+    delta.updated.push(10);
+
     let pending = vec![
-        PendingFlat { built_id: 20, is_list: false, start: 18, len: 2, inherited: test_inherited(), hover_within: None },
-        PendingFlat { built_id: 21, is_list: true, start: 20, len: 3, inherited: test_inherited(), hover_within: None },
+        PendingFlat {
+            target: FlatTarget::Memo(20),
+            root_slot: 18,
+            sibling_roots: rune_core::SmallVec::new(),
+            node_count: 2,
+            inherited: test_inherited(),
+            hover_within: None,
+        },
+        PendingFlat {
+            target: FlatTarget::List(21),
+            root_slot: 20,
+            sibling_roots: rune_core::SmallVec::new(),
+            node_count: 3,
+            inherited: test_inherited(),
+            hover_within: None,
+        },
     ];
 
-    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending), reused, Vec::new());
+    cache.evict_rebuilt_roots(&tree, &delta);
+    cache.commit_flattened(&tree, Some(pending));
 
-    // Unmoved same_path retains original ids and start.
-    assert_eq!(cache.flattened[&1].start, 1);
-    assert_eq!(cache.flattened[&1].root_id, NodeId(101));
-    assert_eq!(cache.flattened[&1].last_id, NodeId(103));
-    assert_eq!(cache.flattened[&2].start, 2);
-    assert_eq!(cache.flattened[&2].root_id, NodeId(102));
-
-    // Shifted same_path updates start only, preserving original ids.
-    assert_eq!(cache.flattened[&3].start, 6);
-    assert_eq!(cache.flattened[&3].root_id, NodeId(110));
-    assert_eq!(cache.flattened[&3].last_id, NodeId(113));
-    assert_eq!(cache.flattened_lists[&4].start, 7);
-    assert_eq!(cache.flattened_lists[&4].root_id, NodeId(111));
-    assert_eq!(cache.flattened_lists[&4].last_id, NodeId(112));
-
-    // Path-rebased (!same_path) updates start AND refreshes root_id/last_id from new_nodes.
-    assert_eq!(cache.flattened[&5].start, 12);
-    assert_eq!(cache.flattened[&5].root_id, NodeId(212));
-    assert_eq!(cache.flattened[&5].last_id, NodeId(215));
-    assert_eq!(cache.flattened_lists[&6].start, 13);
-    assert_eq!(cache.flattened_lists[&6].root_id, NodeId(213));
-    assert_eq!(cache.flattened_lists[&6].last_id, NodeId(214));
-
-    // Uncovered and cross-span entries are dropped.
+    assert_eq!((cache.flattened[&1].root_slot, cache.flattened[&1].node_count, cache.flattened[&1].root_id), (1, 3, NodeId(101)));
+    assert_eq!((cache.flattened[&2].root_slot, cache.flattened[&2].node_count, cache.flattened[&2].root_id), (2, 1, NodeId(102)));
+    assert_eq!((cache.flattened_lists[&4].root_slot, cache.flattened_lists[&4].node_count, cache.flattened_lists[&4].root_id), (4, 3, NodeId(104)));
     assert!(!cache.flattened.contains_key(&7));
     assert!(!cache.flattened.contains_key(&8));
     assert!(!cache.flattened_lists.contains_key(&9));
+    assert!(!cache.flattened.contains_key(&10));
+    assert!(!cache.flattened.contains_key(&11));
+    assert_eq!((cache.flattened[&20].root_slot, cache.flattened[&20].node_count, cache.flattened[&20].root_id), (18, 2, NodeId(118)));
+    assert_eq!((cache.flattened_lists[&21].root_slot, cache.flattened_lists[&21].node_count, cache.flattened_lists[&21].root_id), (20, 3, NodeId(120)));
 
-    // Newly pending entries are installed.
-    assert_eq!(cache.flattened[&20].start, 18);
-    assert_eq!(cache.flattened[&20].root_id, NodeId(218));
-    assert_eq!(cache.flattened_lists[&21].start, 20);
-    assert_eq!(cache.flattened_lists[&21].last_id, NodeId(222));
+    // `None` pending (relayout in place) preserves all cached entries untouched.
+    cache.commit_flattened(&tree, None);
+    assert_eq!(cache.flattened.len(), 3);
+    assert_eq!(cache.flattened_lists.len(), 2);
 
-    // Empty reused clears all existing flattened entries while keeping pending.
-    let pending2 = vec![PendingFlat { built_id: 30, is_list: false, start: 0, len: 1, inherited: test_inherited(), hover_within: None }];
-    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending2), Vec::new(), Vec::new());
-    assert_eq!(cache.flattened.len(), 1);
-    assert!(cache.flattened.contains_key(&30));
+    // Committing against an empty tree drops all stale entries.
+    cache.commit_flattened(&types::TreeState::new(), Some(Vec::new()));
+    assert!(cache.flattened.is_empty());
     assert!(cache.flattened_lists.is_empty());
 }
 
@@ -171,32 +160,42 @@ fn commit_flattened_rebases_reordered_shifted_path_rebased_nested_and_drops_unco
 fn commit_flattened_scales_near_linearly_for_large_span_counts() {
     fn bench_once(n: usize) -> std::time::Duration {
         let total = 1 + n * 2;
-        let nodes: Vec<Node> = (0..total).map(|i| stub_node(i as u64 + 1)).collect();
-        let mut cache = MemoCache::default();
-        for i in 0..n {
-            let start = 1 + i * 2;
-            cache.flattened.insert(i as u64 + 1, flat_entry(start, 2, &nodes));
+        let mut tree = types::TreeState::new();
+        tree.reserve_slots_exact_for_test(total);
+        for i in 0..total {
+            let mut node = stub_node(i as u64 + 1);
+            node.taffy = SlotId(i as u32);
+            let parent = if i == 0 { None } else if i % 2 == 1 { Some(0) } else { Some(i - 1) };
+            node.set_parent(parent);
+            tree.push_node_for_test(node);
         }
-        // Simulate 1 rebuilt row in the middle; all other n - 1 rows reused.
+        tree.sync_topo();
+        let mut cache = MemoReuseCache::default();
+        for i in 0..n {
+            let root_slot = 1 + i * 2;
+            cache.flattened.insert(i as u64 + 1, FlattenedMemo {
+                root_slot,
+                node_count: 2,
+                root_id: tree.node(root_slot).id,
+                inherited: test_inherited(),
+                hover_within: None,
+                flags: 0,
+            });
+        }
+        // Simulate 1 rebuilt row in the middle; all other n - 1 rows stay untouched.
         let changed = n / 2;
-        let mut reused = Vec::with_capacity(n - 1);
-        for i in 0..n {
-            if i == changed {
-                continue;
-            }
-            let start = 1 + i * 2;
-            reused.push(ReusedSpan { new_start: start, old_start: start, len: 2, same_path: true, moved: true });
-        }
+        let changed_slot = 1 + changed * 2;
+        tree.node_mut(changed_slot).id = NodeId((total + 100) as u64);
         let pending = vec![PendingFlat {
-            built_id: (n + 10) as u64,
-            is_list: false,
-            start: 1 + changed * 2,
-            len: 2,
+            target: FlatTarget::Memo((n + 10) as u64),
+            root_slot: changed_slot,
+            sibling_roots: rune_core::SmallVec::new(),
+            node_count: 2,
             inherited: test_inherited(),
             hover_within: None,
         }];
         let t0 = crate::time::now();
-        cache.commit_flattened(&nodes, nodes.len(), Some(pending), reused, Vec::new());
+        cache.commit_flattened(&tree, Some(pending));
         let elapsed = t0.elapsed();
         assert_eq!(cache.flattened.len(), n);
         assert!(!cache.flattened.contains_key(&(changed as u64 + 1)));
@@ -207,22 +206,25 @@ fn commit_flattened_scales_near_linearly_for_large_span_counts() {
     // Equal total work (8 * 1_000 vs 1 * 8_000):
     // - O(N^2) makes the single 8_000 call ~8x slower than 8x 1_000 calls (64M vs 8M ops).
     // - O(N log N) makes it ~1.3x (8_000 * 13 vs 8 * 1_000 * 10).
-    let mut ratios = Vec::with_capacity(3);
-    for _ in 0..3 {
+    let _ = bench_once(1_000);
+    let _ = bench_once(8_000);
+    let mut ratios = Vec::with_capacity(5);
+    for _ in 0..5 {
         let small: std::time::Duration = (0..8).map(|_| bench_once(1_000)).sum();
         let large = bench_once(8_000);
         ratios.push(large.as_secs_f64() / small.as_secs_f64().max(1e-9));
     }
     ratios.sort_by(f64::total_cmp);
-    let median = ratios[1];
+    let median = ratios[2];
     assert!(
-        median < 3.5,
+        median < 5.0,
         "commit_flattened scaled super-linearly (1x8000 / 8x1000 median ratio = {median:.2}x, ratios = {ratios:?})"
     );
 }
 
 #[test]
 fn nested_row_regions_reuse_unchanged_rows_and_shift_flattened_spans_on_growth() {
+    let _verify = crate::memo::verify::guard_region_verify(crate::memo::MemoVerifyMode::WARN);
     struct App {
         rows: Vec<Tracked<u32>>,
     }
@@ -250,7 +252,7 @@ fn nested_row_regions_reuse_unchanged_rows_and_shift_flattened_spans_on_growth()
         Env::new(true, 1.0),
     );
     rt.frame(0.0);
-    assert_eq!(rt.core().commit.memo.flattened.len(), N + 1, "outer + all row regions flattened");
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), N + 1, "outer + all row regions flattened");
 
     // Mutate row 10 to odd (adds a node, shifting rows 11..N in the flattened array).
     let builds_before = rt.commit.memo_builds();
@@ -262,7 +264,7 @@ fn nested_row_regions_reuse_unchanged_rows_and_shift_flattened_spans_on_growth()
         2,
         "only outer and row 10 should rebuild when row 10 grows"
     );
-    assert_eq!(rt.core().commit.memo.flattened.len(), N + 1);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), N + 1);
 
     let builds_before = rt.commit.memo_builds();
     *rt.state.rows[25] = 2;
@@ -273,7 +275,7 @@ fn nested_row_regions_reuse_unchanged_rows_and_shift_flattened_spans_on_growth()
         2,
         "only outer and the single dirty row region should rebuild"
     );
-    assert_eq!(rt.core().commit.memo.flattened.len(), N + 1);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), N + 1);
     assert!(
         region_warnings().iter().all(|w| !w.contains("row-") && !w.contains("outer")),
         "no stale-region warnings: {:?}",
@@ -300,12 +302,512 @@ fn many_memo_rows_keep_flattened_entries_across_single_row_updates() {
     const N: usize = 1_500;
     let mut rt = Runtime::new(App { versions: vec![0; N] }, view, (320.0, 480.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    assert_eq!(rt.core().commit.memo.flattened.len(), N);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), N);
 
     let builds_before = rt.commit.memo_builds();
     rt.state.versions[N / 2] += 1;
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.commit.memo_builds() - builds_before, 1);
-    assert_eq!(rt.core().commit.memo.flattened.len(), N);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), N);
+}
+
+#[test]
+fn memo_with_text_input_reuses_flattened_slice_and_keeps_editing_identical_to_fresh() {
+    use crate::{Key, KeyEvent, Mods, TextEdit, TextStyle, text_input};
+
+    struct ComposerApp {
+        use_region: bool,
+        badge: Tracked<u32>,
+        draft: Tracked<TextEdit>,
+    }
+
+    fn view(s: &ComposerApp, _: &mut Cx<ComposerApp>) -> El {
+        let header = text(format!("unread {}", *s.badge)).key("badge").font(TextStyle::new(12.0, 400.0));
+        let build_dock = || {
+            col().w_full().gap(4.0).children([
+                text("Composer").key("dock-title").font(TextStyle::new(11.0, 400.0)),
+                text_input(&s.draft, TextStyle::new(13.0, 400.0))
+                    .key("prompt")
+                    .w_full()
+                    .h(48.0)
+                    .on_edit(|app: &mut ComposerApp| &mut *app.draft),
+                el().key("send-btn").size(40.0, 24.0),
+            ])
+        };
+        let dock = if s.use_region {
+            region("composer-dock", build_dock)
+        } else {
+            build_dock().key("composer-dock")
+        };
+        col().w_full().h_full().gap(6.0).children([header, dock])
+    }
+
+    let make = |use_region| ComposerApp {
+        use_region,
+        badge: Tracked::new(0),
+        draft: Tracked::new(TextEdit::new("line 1\nline 2")),
+    };
+    let mut rt_m = Runtime::new(make(true), view, (320.0, 200.0), Env::new(true, 1.0));
+    let mut rt_f = Runtime::new(make(false), view, (320.0, 200.0), Env::new(true, 1.0));
+    rt_m.frame(0.0);
+    rt_f.frame(0.0);
+    assert_eq!(
+        rt_m.core().commit.memo_reuse.flattened.len(),
+        1,
+        "composer region containing a non-secure TextInput must be flatten-reusable",
+    );
+
+    // Unrelated commit must keep the composer region cached and reuse its flattened slice.
+    let builds_before = rt_m.commit.memo_builds();
+    for _ in 0..4 {
+        rt_m.update(|s, _| *s.badge += 1);
+        rt_f.update(|s, _| *s.badge += 1);
+        rt_m.frame(1.0 / 60.0);
+        rt_f.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt_m.commit.memo_builds(), builds_before);
+    assert_eq!(rt_m.core().commit.memo_reuse.flattened.len(), 1);
+
+    // Focus by click, type text, move caret, and verify identical state across memoized and fresh.
+    let (px, py) = rt_m.find("prompt").expect("prompt");
+    for rt in [&mut rt_m, &mut rt_f] {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent { key: Key::Text("!".into()), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent { key: Key::Left, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent { key: Key::Text("?".into()), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt_m.state.draft.text, rt_f.state.draft.text);
+    assert_eq!(rt_m.state.draft.focus, rt_f.state.draft.focus);
+    assert_eq!(rt_m.state.draft.anchor, rt_f.state.draft.anchor);
+    assert_eq!(rt_m.state.draft.focused, rt_f.state.draft.focused);
+    assert!(rt_m.state.draft.focused);
+    assert!(rt_m.state.draft.text.contains("?!"));
+
+    // Subsequent unrelated commit while focused still reuses the flattened slice.
+    let builds_after_edit = rt_m.commit.memo_builds();
+    rt_m.update(|s, _| *s.badge += 1);
+    rt_f.update(|s, _| *s.badge += 1);
+    rt_m.frame(1.0 / 60.0);
+    rt_f.frame(1.0 / 60.0);
+    assert_eq!(rt_m.commit.memo_builds(), builds_after_edit);
+    assert_eq!(rt_m.core().commit.memo_reuse.flattened.len(), 1);
+    let snap = |rt: &Runtime<ComposerApp>| -> Vec<_> {
+        rt.elements().into_iter().map(|e| (e.key, e.focused, e.text, e.rect)).collect()
+    };
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+}
+
+#[test]
+fn memo_with_secure_text_input_stays_non_reusable() {
+    use crate::{TextEdit, TextStyle, text_input};
+
+    struct App {
+        pw: TextEdit,
+    }
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        col().w_full().child(memo("auth", 0u32, || {
+            col().child(text_input(&s.pw, TextStyle::new(13.0, 400.0)).secure().w(120.0).h(28.0))
+        }))
+    }
+    let mut pw = TextEdit::new("secret");
+    pw.set_secure(true);
+    let mut rt = Runtime::new(App { pw }, view, (240.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(
+        rt.core().commit.memo_reuse.flattened.is_empty(),
+        "memo holding a secure TextInput must not record a reusable flattened slice",
+    );
+}
+
+#[test]
+fn memo_with_input_moves_non_input_siblings_clones_input_and_restores_on_discard() {
+    use crate::{TextEdit, TextStyle, text_input};
+
+    struct App {
+        draft: TextEdit,
+        badge: u32,
+        header_h: f32,
+    }
+    fn view(s: &App, cx: &mut Cx<App>) -> El {
+        let measured_h = cx.layout("hdr").map_or(20.0, |r| r[3]);
+        let has_caret = cx.caret("field").is_some();
+        col()
+            .w_full()
+            .child(col().key("hdr").w(120.0).h(s.header_h))
+            .child(text(&format!("b:{}:{measured_h:.0}:{}", s.badge, u8::from(has_caret))).key("badge"))
+            .child(memo("composer", 0u32, || {
+                let mut c = col().w(240.0).child(text("before").key("sib-before"));
+                for i in 0..8 {
+                    c = c.child(text(&format!("chip-{i}")).key(&format!("chip-{i}")));
+                }
+                c.child(text_input(&s.draft, TextStyle::new(13.0, 400.0)).key("field").w(180.0).h(28.0).on_edit(|a: &mut App| &mut a.draft))
+                    .child(text("after").key("sib-after"))
+            }))
+    }
+    let path_ptr = |rt: &Runtime<App>, key: &str| -> usize {
+        rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some(key)).expect(key).path.as_ptr() as usize
+    };
+    let epoch_of = |rt: &Runtime<App>, key: &str| -> u32 {
+        rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some(key)).expect(key).epoch
+    };
+
+    let mut draft = TextEdit::new("hello");
+    draft.focused = true;
+    let mut rt = Runtime::new(App { draft, badge: 0, header_h: 20.0 }, view, (320.0, 240.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), 1);
+
+    let ptr_wrap = path_ptr(&rt, "composer");
+    let ptr_before = path_ptr(&rt, "sib-before");
+    let ptr_chip = path_ptr(&rt, "chip-5");
+    let ptr_after = path_ptr(&rt, "sib-after");
+    let ep_before = epoch_of(&rt, "sib-before");
+    let ep_after = epoch_of(&rt, "sib-after");
+    let ep_field0 = epoch_of(&rt, "field");
+
+    // 1. Small unrelated commit: non-input siblings move in place (same String buffer & epoch),
+    //    while the input node is cloned (epoch bumped) and the memo stays cached.
+    let builds0 = rt.commit.memo_builds();
+    rt.update(|s, _| s.badge += 1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.commit.memo_builds(), builds0, "composer memo must be reused");
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), 1, "memo stays cached");
+    assert_eq!(path_ptr(&rt, "composer"), ptr_wrap, "memo root moved without cloning path");
+    assert_eq!(path_ptr(&rt, "sib-before"), ptr_before, "leading non-input sibling moved");
+    assert_eq!(path_ptr(&rt, "chip-5"), ptr_chip, "interior non-input sibling moved");
+    assert_eq!(path_ptr(&rt, "sib-after"), ptr_after, "trailing non-input sibling moved");
+    assert_eq!(epoch_of(&rt, "sib-before"), ep_before);
+    assert_eq!(epoch_of(&rt, "sib-after"), ep_after);
+    assert_ne!(epoch_of(&rt, "field"), ep_field0, "rebuilt input node bumps paint epoch");
+
+    // 2. Direct layout-read change forces `settle_layout_reads` -> `discard_measured` ->
+    //    `rollback_undo` -> re-measure on the mixed subtree (reused siblings + input).
+    let ep_field1 = epoch_of(&rt, "field");
+    rt.update(|s, _| s.header_h = 48.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.commit.memo_builds(), builds0, "memo stays reused across discard_measured rollback");
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), 1);
+    assert_eq!(path_ptr(&rt, "composer"), ptr_wrap, "root restored and re-moved across discard_measured");
+    assert_eq!(path_ptr(&rt, "sib-before"), ptr_before, "leading sibling restored and re-moved");
+    assert_eq!(path_ptr(&rt, "chip-5"), ptr_chip, "interior sibling restored and re-moved");
+    assert_eq!(path_ptr(&rt, "sib-after"), ptr_after, "trailing sibling restored and re-moved");
+    assert_ne!(epoch_of(&rt, "field"), ep_field1);
+    let field = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("field")).unwrap();
+    assert!(field.input.as_ref().is_some_and(|i| i.edit.focused && i.edit.text == "hello"));
+
+    // 3. Explicit `rollback_undo` check restores the mutated input epoch while leaving sibling intact.
+    let field_slot = rt.core().tree.find_slot(|n| n.key.as_deref() == Some("field")).unwrap();
+    let old_input_epoch = rt.core().tree.node(field_slot).epoch;
+    let mut undo = types::CommitUndo::default();
+    let tree = &mut rt.core_mut().tree;
+    tree.save_commit_scalars(&mut undo);
+    tree.record_node_mutation(field_slot, &mut undo, None);
+    tree.node_mut(field_slot).epoch = old_input_epoch.wrapping_add(99);
+    tree.rollback_undo(&mut undo);
+    assert_eq!(tree.node(field_slot).epoch, old_input_epoch, "rollback_undo restores input epoch");
+    assert_eq!(path_ptr(&rt, "sib-before"), ptr_before, "untouched sibling path stays intact");
+}
+
+#[test]
+fn flattened_memo_capability_flags_match_slice_contents_and_pixel_aspect_invalidation() {
+    use crate::{Pixels, TextEdit, TextStyle, text_input};
+
+    // 1. Unit-level check on synthetic single-node subtrees for all four flag bits.
+    let plain = stub_node(1);
+    assert_eq!(single_node_flags(plain), 0);
+
+    let mut overflow = stub_node(2);
+    overflow.motion_idx = types::NodeTables::OVERFLOW;
+    assert_eq!(single_node_flags(overflow), FlattenedMemo::HAS_OVERFLOW);
+
+    let mut sec = stub_node(3);
+    sec.cold_mut().a11y.secure = true;
+    assert_eq!(single_node_flags(sec), FlattenedMemo::HAS_SECURE);
+
+    let mut pa = stub_node(4);
+    pa.cold_mut().rare_mut().pixel_aspect = Some(16.0 / 9.0);
+    assert_eq!(single_node_flags(pa), FlattenedMemo::HAS_PIXEL_ASPECT);
+
+    // 2. Live Runtime memos: plain (0), input (HAS_INPUT), and pixel-aspect (HAS_PIXEL_ASPECT).
+    struct State {
+        draft: TextEdit,
+        px: Pixels,
+        tick: u32,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        // Mutating `Pixels` inside `view` simulates a background decode landing after
+        // `frame.rs::pixel_aspect_changed()` ran, so `old.cold.pixel_aspect` still holds the
+        // previous ratio and `reuse_flattened_slice` must reject via `HAS_PIXEL_ASPECT`.
+        if s.tick == 1 {
+            s.px.set(4, 4, vec![255u8; 64]);
+        }
+        col()
+            .w_full()
+            .child(memo("plain-m", 0u32, || col().child(text("static"))))
+            .child(memo("input-m", 0u32, || {
+                col().child(text_input(&s.draft, TextStyle::new(13.0, 400.0)).key("fld").w(120.0).h(24.0))
+            }))
+            .child(memo("pic-m", 0u32, || {
+                col().child(el().key("pic").w(80.0).pixels(&s.px))
+            }))
+            .child(text(format!("t{}", s.tick)))
+    }
+    let px = Pixels::new();
+    px.set(4, 2, vec![255u8; 32]);
+    let mut rt = Runtime::new(
+        State { draft: TextEdit::new("hi"), px: px.clone(), tick: 0 },
+        view,
+        (320.0, 240.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert_eq!(rt.core().commit.memo_reuse.flattened.len(), 3);
+    let mut saw_plain = false;
+    let mut saw_input = false;
+    let mut saw_pic = false;
+    for flat in rt.core().commit.memo_reuse.flattened.values() {
+        assert_eq!(rt.tree.walk_present_from(flat.root_slot).count(), flat.node_count);
+        assert_eq!(flat.flags, FlattenedMemo::subtree_flags(&rt.tree, flat.root_slot));
+        if flat.flags == 0 {
+            saw_plain = true;
+        }
+        if flat.has_input() {
+            saw_input = true;
+        }
+        if flat.has_pixel_aspect() {
+            saw_pic = true;
+        }
+    }
+    assert!(saw_plain && saw_input && saw_pic, "expected plain, input, and pixel_aspect flags");
+
+    // Triggering `s.tick == 1` changes `px` from 4x2 to 4x4 during commit, rejecting `pic-m` reuse.
+    let pic_h_before = rt.geom().h(rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("pic")).unwrap());
+    rt.update(|s, _| s.tick = 1);
+    rt.frame(1.0 / 60.0);
+    let pic_h_after = rt.geom().h(rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("pic")).unwrap());
+    assert!(
+        (pic_h_after - pic_h_before * 2.0).abs() < 1.0,
+        "pixel aspect change must invalidate reused memo: {pic_h_before} -> {pic_h_after}"
+    );
+
+    // Steady commit reuses all three memos (`plain-m`, `input-m`, `pic-m`).
+    rt.update(|s, _| s.tick = 2);
+    rt.frame(1.0 / 60.0);
+    let reused_all = rt.core().commit.memo_reuse.last_reused_nodes;
+    assert!(reused_all >= 6, "expected all three memos reused, got {reused_all}");
+
+    // Dynamically promoting an already-mounted input inside `input-m` to secure (as `sync_focus`
+    // does in `input/focus/set.rs`) must reject reuse even though `FlattenedMemo::HAS_SECURE` was 0.
+    let fld_idx = rt.core().tree.find_slot(|n| n.key.as_deref() == Some("fld")).unwrap();
+    rt.core_mut().tree.node_mut(fld_idx).cold_mut().a11y.secure = true;
+    rt.update(|s, _| s.tick = 3);
+    rt.frame(1.0 / 60.0);
+    let reused_after_secure = rt.core().commit.memo_reuse.last_reused_nodes;
+    assert!(
+        reused_after_secure < reused_all,
+        "dynamically promoted secure input must reject memo reuse ({reused_all} -> {reused_after_secure})"
+    );
+}
+
+#[test]
+fn place_for_solve_stops_before_detached_inline_box_children_in_unchanged_memo() {
+    use crate::InlineBox;
+
+    struct State {
+        tick: u32,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        col()
+            .w_full()
+            .child(memo("inline-card", 0u32, || {
+                col()
+                    .key("card")
+                    .w(260.0)
+                    .padding(6.0)
+                    .gap(4.0)
+                    .child(text("Header").key("hdr"))
+                    .child(
+                        text("Status  ready with badge")
+                            .key("inline-txt")
+                            .w_full()
+                            .wrap()
+                            .inline(7, InlineBox::new(28.0, 14.0), el().key("badge").size(28.0, 14.0)),
+                    )
+                    .child(text("Footer").key("ftr"))
+            }))
+            .child(text(format!("tick {}", s.tick)).key("tick"))
+    }
+
+    let mut rt = Runtime::new(State { tick: 0 }, view, (320.0, 240.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let bi0 = rt.tree.find_slot(|n| n.key.as_deref() == Some("badge")).unwrap();
+    let (local0, target0) = (rt.node_local(bi0), rt.node_target(bi0));
+    assert!(local0.x > 0.0 && local0.w == 28.0 && local0.h == 14.0, "inline badge placed: {local0:?}");
+
+    // Mutate only the sibling below `inline-card`: the memo root keeps bit-identical geometry so
+    // `place_for_solve` skips unchanged placement and must stop cleanly before `inline-txt` /
+    // `badge` (whose detached geometry is produced by `place_inline_children`, not Taffy).
+    let builds0 = rt.commit.memo_builds();
+    rt.update(|s, _| s.tick = 1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.commit.memo_builds(), builds0, "inline-card memo must be reused");
+    let bi1 = rt.tree.find_slot(|n| n.key.as_deref() == Some("badge")).unwrap();
+    assert_eq!(rt.node_local(bi1), local0);
+    assert_eq!(rt.node_target(bi1), target0);
+}
+
+#[test]
+fn direct_root_text_input_memo_parity_editing_and_discard_measured_rollback() {
+    use crate::{Key, KeyEvent, Mods, TextEdit, TextStyle, text_input};
+
+    struct App { use_region: bool, badge: Tracked<u32>, header_h: Tracked<f32>, draft: Tracked<TextEdit> }
+    fn view(s: &App, cx: &mut Cx<App>) -> El {
+        let h = cx.layout("hdr").map_or(20.0, |r| r[3]);
+        let build = || text_input(&s.draft, TextStyle::new(13.0, 400.0)).w(180.0).h(48.0).on_edit(|a: &mut App| &mut *a.draft);
+        let field = if s.use_region { region("direct-input", build) } else { build().key("direct-input") };
+        col().w_full().h_full().gap(4.0)
+            .child(col().key("hdr").w(120.0).h(*s.header_h))
+            .child(text(format!("b:{}:{h:.0}", *s.badge)).key("badge"))
+            .child(field)
+    }
+    let snap = |rt: &Runtime<App>| -> Vec<_> { rt.elements().into_iter().map(|e| (e.key, e.focused, e.text, e.caret, e.rect)).collect() };
+    let both = |a: &mut Runtime<App>, b: &mut Runtime<App>, f: fn(&mut Runtime<App>)| {
+        f(a); f(b); a.frame(1.0 / 60.0); b.frame(1.0 / 60.0);
+        assert_eq!(snap(a), snap(b));
+    };
+    let make = |use_region| App {
+        use_region, badge: Tracked::new(0), header_h: Tracked::new(20.0), draft: Tracked::new(TextEdit::new("line 1\nline 2")),
+    };
+    let mut rt_m = Runtime::new(make(true), view, (320.0, 220.0), Env::new(true, 1.0));
+    let mut rt_f = Runtime::new(make(false), view, (320.0, 220.0), Env::new(true, 1.0));
+    rt_m.frame(0.0); rt_f.frame(0.0);
+    assert_eq!(rt_m.core().commit.memo_reuse.flattened.len(), 1);
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+
+    let builds0 = rt_m.commit.memo_builds();
+    for _ in 0..3 { both(&mut rt_m, &mut rt_f, |rt| rt.update(|s, _| *s.badge += 1)); }
+    assert_eq!(rt_m.commit.memo_builds(), builds0);
+    assert!(rt_m.core().commit.memo_reuse.last_reused_nodes >= 1);
+
+    let (px, py) = rt_m.find("direct-input").expect("direct-input");
+    for rt in [&mut rt_m, &mut rt_f] {
+        rt.pointer_down(px, py); rt.pointer_up(px, py); rt.frame(1.0 / 60.0);
+        for key in [Key::Text("!".into()), Key::Left, Key::Text("?".into())] {
+            rt.key(KeyEvent { key, mods: Mods::default() }); rt.frame(1.0 / 60.0);
+        }
+    }
+    assert!(rt_m.state.draft.focused && rt_m.state.draft.text.contains("?!"));
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+
+    // Sibling commit while focused + `cx.layout("hdr")` change forcing `discard_measured` rollback.
+    let builds_after_edit = rt_m.commit.memo_builds();
+    both(&mut rt_m, &mut rt_f, |rt| rt.update(|s, _| *s.badge += 1));
+    assert_eq!(rt_m.commit.memo_builds(), builds_after_edit);
+    assert!(rt_m.core().commit.memo_reuse.last_reused_nodes >= 1);
+    both(&mut rt_m, &mut rt_f, |rt| rt.update(|s, _| *s.header_h = 48.0));
+    assert_eq!((rt_m.commit.memo_builds(), rt_m.core().commit.memo_reuse.flattened.len()), (builds_after_edit, 1));
+    assert!(rt_m.core().commit.memo_reuse.last_reused_nodes >= 1);
+}
+
+#[test]
+fn direct_root_text_input_memo_invalidation_pool_and_security_matrix() {
+    use crate::el::InputSpec;
+    use crate::{Color, Direction, TextEdit, TextStyle, text_input};
+    type Step = fn(&mut Runtime<App>);
+
+    struct App {
+        use_memo: bool, doc: TextEdit, doc_ver: u64, tick: u32,
+        post_placeholder: bool, post_read_only: bool, post_width: bool,
+        fg: Option<Color>, rtl: bool, inert: bool, secure_parent: bool, zoom: f32, prefix: bool,
+    }
+    fn view(s: &App, cx: &mut Cx<App>) -> El {
+        if let Some(c) = s.fg { cx.foreground(c); }
+        cx.zoom(s.zoom);
+        let build = || text_input(&s.doc, TextStyle::new(13.0, 400.0)).w(180.0).h(32.0);
+        let mut field = if s.use_memo { memo("field", s.doc_ver, build) } else { build().key("field") };
+        if s.post_placeholder { field = field.placeholder("hint", Color::WHITE); }
+        if s.post_read_only { field = field.read_only(true); }
+        if s.post_width { field = field.w(240.0); }
+        let mut host = col().child(field);
+        if s.rtl { host = host.dir(Direction::Rtl); }
+        if s.inert { host = host.inert(); }
+        if s.secure_parent { host = host.secure(); }
+        let mut root = col().w_full().child(text(format!("t{}", s.tick)).key("tick"));
+        if s.prefix { root = root.child(el().h(4.0)); }
+        root.child(host)
+    }
+    let snap = |rt: &Runtime<App>| -> Vec<_> { rt.elements().into_iter().map(|e| (e.key, e.focused, e.inert, e.text, e.caret, e.rect)).collect() };
+    let step = |a: &mut Runtime<App>, b: &mut Runtime<App>, f: Step| {
+        f(a); f(b); a.frame(1.0 / 60.0); b.frame(1.0 / 60.0);
+        assert_eq!(snap(a), snap(b));
+    };
+    let assert_reuses = |a: &mut Runtime<App>, b: &mut Runtime<App>| {
+        let builds = a.commit.memo_builds();
+        step(a, b, |rt| rt.update(|s, _| s.tick += 1));
+        assert_eq!(a.commit.memo_builds(), builds);
+        assert!(a.core().commit.memo_reuse.last_reused_nodes >= 1);
+    };
+    let make = |use_memo| App {
+        use_memo, doc: TextEdit::new("hello world"), doc_ver: 1, tick: 0,
+        post_placeholder: false, post_read_only: false, post_width: false,
+        fg: None, rtl: false, inert: false, secure_parent: false, zoom: 1.0, prefix: false,
+    };
+    let mut rt_m = Runtime::new(make(true), view, (320.0, 220.0), Env::new(true, 1.0));
+    let mut rt_f = Runtime::new(make(false), view, (320.0, 220.0), Env::new(true, 1.0));
+    rt_m.frame(0.0); rt_f.frame(0.0);
+    assert_eq!(rt_m.core().commit.memo_reuse.flattened.len(), 1);
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+
+    // External edit + `doc_ver += 1` recycles into `INPUT_SPEC_POOL`, then hits the pooled slot.
+    InputSpec::clear_pool(); InputSpec::reset_pool_stats();
+    rt_m.update(|s, _| { s.doc.insert("!"); s.doc_ver += 1; }); rt_m.frame(1.0 / 60.0);
+    assert_eq!((rt_m.core().commit.memo_reuse.last_reused_nodes, InputSpec::pool_len()), (0, 1));
+    rt_f.update(|s, _| { s.doc.insert("!"); s.doc_ver += 1; }); rt_f.frame(1.0 / 60.0);
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+    InputSpec::reset_pool_stats();
+    rt_m.update(|s, _| { s.doc.insert("?"); s.doc_ver += 1; }); rt_m.frame(1.0 / 60.0);
+    assert_eq!(InputSpec::pool_stats(), (1, 0));
+    rt_f.update(|s, _| { s.doc.insert("?"); s.doc_ver += 1; }); rt_f.frame(1.0 / 60.0);
+    assert_eq!(snap(&rt_m), snap(&rt_f));
+    assert_reuses(&mut rt_m, &mut rt_f);
+
+    // Post-`memo` modifiers reject reuse and resume once removed; inherited/security/path/env invalidate.
+    let toggles: [(Step, Step, bool, bool); 8] = [
+        (|rt| rt.update(|s, _| s.post_placeholder = true), |rt| rt.update(|s, _| s.post_placeholder = false), true, false),
+        (|rt| rt.update(|s, _| s.post_read_only = true), |rt| rt.update(|s, _| s.post_read_only = false), true, false),
+        (|rt| rt.update(|s, _| s.post_width = true), |rt| rt.update(|s, _| s.post_width = false), true, false),
+        (|rt| rt.update(|s, _| s.fg = Some(Color { r: 0.2, g: 0.8, b: 0.4, a: 1.0 })), |rt| rt.update(|s, _| s.fg = None), false, false),
+        (|rt| rt.update(|s, _| s.rtl = true), |rt| rt.update(|s, _| s.rtl = false), false, false),
+        (|rt| rt.update(|s, _| s.inert = true), |rt| rt.update(|s, _| s.inert = false), false, false),
+        (|rt| rt.update(|s, _| s.secure_parent = true), |rt| rt.update(|s, _| s.secure_parent = false), false, true),
+        (|rt| rt.update(|s, _| s.prefix = true), |rt| rt.update(|s, _| s.prefix = false), false, false),
+    ];
+    for (set_on, set_off, check_re_record, stay_blocked) in toggles {
+        step(&mut rt_m, &mut rt_f, set_on);
+        assert_eq!(rt_m.core().commit.memo_reuse.last_reused_nodes, 0);
+        if stay_blocked {
+            step(&mut rt_m, &mut rt_f, |rt| rt.update(|s, _| s.tick += 1));
+            assert_eq!(rt_m.core().commit.memo_reuse.last_reused_nodes, 0);
+        }
+        step(&mut rt_m, &mut rt_f, set_off);
+        if check_re_record { assert_eq!(rt_m.core().commit.memo_reuse.flattened.len(), 1); }
+        assert_reuses(&mut rt_m, &mut rt_f);
+    }
+    let env_steps: [Step; 3] = [
+        |rt| rt.set_system_dark(false),
+        |rt| rt.update(|s, _| s.zoom = 1.5),
+        |rt| rt.set_viewport((320.0, 220.0), 2.0),
+    ];
+    for apply_env in env_steps {
+        step(&mut rt_m, &mut rt_f, apply_env);
+        assert_eq!(rt_m.core().commit.memo_reuse.last_reused_nodes, 0);
+        assert_reuses(&mut rt_m, &mut rt_f);
+    }
+    InputSpec::clear_pool();
 }

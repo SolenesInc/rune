@@ -1,17 +1,129 @@
 //! Private compiler mirror management for guarded hot-patch builds.
 
+mod bins;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
-use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
+use rune_toml::{DocumentMut, Value};
 
 use crate::CliError;
+use crate::args::error_fmt;
 use crate::config::{canonical_or_self, find_workspace_root, parse_toml};
 use crate::glob;
-use crate::watch::{Snapshot, walk_files};
+use crate::watch::{
+    ArcSnapshot, FileCache, FileWatcher, IDLE_LIVENESS_INTERVAL, SETTLE_WINDOW, Snapshot,
+    SnapshotDiff, WatchEvent, diff_arc_snapshots, scan_incremental_paths, scan_sources_arc,
+    walk_files,
+};
+
+pub(super) use bins::{resolve_package_crate_key_map, touch_bin_entries_map};
+pub use bins::{resolve_bin_entry_keys, resolve_package_crate_key, touch_bin_entries};
+
+#[derive(Debug, Default)]
+pub(super) enum PendingScan {
+    #[default]
+    None,
+    Paths(Vec<PathBuf>),
+    Full,
+}
+
+impl PendingScan {
+    /// Waits for the next watcher batch, or settles and merges follow-up events while retrying a
+    /// mid-save scan. Returns `None` on idle timeout so callers can re-check child liveness,
+    /// `Some(Some(paths))` for an incremental scan, or `Some(None)` for a full layout rescan.
+    pub(super) fn wait(&mut self, watcher: &FileWatcher) -> Option<Option<Vec<PathBuf>>> {
+        match std::mem::take(self) {
+            Self::None => match watcher.wait_for_events(IDLE_LIVENESS_INTERVAL) {
+                WatchEvent::Timeout => None,
+                WatchEvent::Paths(paths) => Some(Some(paths)),
+                WatchEvent::FullRescan => Some(None),
+            },
+            Self::Paths(mut paths) => match watcher.wait_for_events(SETTLE_WINDOW) {
+                WatchEvent::Timeout => Some(Some(paths)),
+                WatchEvent::Paths(more) => {
+                    for p in more {
+                        if !paths.contains(&p) {
+                            paths.push(p);
+                        }
+                    }
+                    Some(Some(paths))
+                }
+                WatchEvent::FullRescan => Some(None),
+            },
+            Self::Full => {
+                drop(watcher.wait_for_events(SETTLE_WINDOW));
+                Some(None)
+            }
+        }
+    }
+
+    pub(super) fn retry(&mut self, scan_paths: Option<Vec<PathBuf>>) {
+        *self = match scan_paths {
+            Some(paths) => Self::Paths(paths),
+            None => Self::Full,
+        };
+    }
+}
+
+/// Applies watcher-reported `paths` incrementally to `snapshot` via [`scan_incremental_paths`],
+/// falling back to a full [`scan_sources_arc`] walk on `None` (`FullRescan`), directory events,
+/// or non-directory paths (missing, replaced by a regular file, or replaced by a symlink) whose
+/// prefix matches tracked keys in `snapshot`.
+///
+/// Mirrors `dev::cdylib::scan_cdylib_changes`, and also triggers a full scan when a tracked
+/// directory is replaced in place by a non-directory.
+pub(super) fn scan_layout_changes(
+    layout: &ProjectLayout,
+    cache: &mut FileCache,
+    snapshot: &mut ArcSnapshot,
+    paths: Option<&[PathBuf]>,
+) -> io::Result<SnapshotDiff> {
+    if let Some(changed_paths) = paths {
+        let mut candidates: Vec<(String, PathBuf)> = Vec::with_capacity(changed_paths.len());
+        let mut needs_full = false;
+        for path in changed_paths {
+            let is_real_dir = fs::symlink_metadata(path)
+                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir());
+            if is_real_dir {
+                needs_full = true;
+                break;
+            }
+            let Some(key) = layout.key_for_path(path) else {
+                continue;
+            };
+            let dir_prefix = [key.as_str(), "/"].concat();
+            let has_tracked_descendant =
+                snapshot.keys().any(|k| k.starts_with(dir_prefix.as_str()));
+            if has_tracked_descendant {
+                needs_full = true;
+                break;
+            }
+            candidates.push((key, path.clone()));
+        }
+        if !needs_full {
+            if candidates.is_empty() {
+                return Ok(SnapshotDiff {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    modified: Vec::new(),
+                });
+            }
+            return scan_incremental_paths(cache, snapshot, &candidates);
+        }
+    }
+
+    let current_sources = layout.source_entries();
+    let current = scan_sources_arc(cache, &current_sources)?;
+    let diff = diff_arc_snapshots(snapshot, &current);
+    if !diff.is_empty() {
+        *snapshot = current;
+    }
+    Ok(diff)
+}
 
 const WORKSPACE_TOP_FILES: &[&str] = &[
     "Cargo.toml",
@@ -39,7 +151,7 @@ impl ProjectLayout {
         for top in &self.top_files {
             let host = join_posix(&self.base, top);
             if host.is_file() {
-                map.insert(format!("external/{top}"), host);
+                map.insert(["external/", top.as_str()].concat(), host);
             }
         }
         for pkg in &self.package_dirs {
@@ -50,15 +162,109 @@ impl ProjectLayout {
             };
             for rel in walk_files(&pkg_root) {
                 let key = if pkg.is_empty() {
-                    format!("external/{rel}")
+                    ["external/", rel.as_str()].concat()
                 } else {
-                    format!("external/{pkg}/{rel}")
+                    ["external/", pkg.as_str(), "/", rel.as_str()].concat()
                 };
                 let host = join_posix(&pkg_root, &rel);
                 map.insert(key, host);
             }
         }
         map.into_iter().collect()
+    }
+
+    /// Returns `(recursive_dirs, non_recursive_dirs)` covering every source file in this layout
+    /// for OS event-driven file watching without registering recursive watches on project roots
+    /// (preventing `target/`, `.git/`, `node_modules/`, and `__pycache__/` from flooding OS watch
+    /// buffers or exhausting `max_user_watches`).
+    pub(crate) fn watch_roots(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut recursive = Vec::new();
+        let mut non_recursive = Vec::with_capacity(self.package_dirs.len() + 1);
+
+        for pkg in &self.package_dirs {
+            let dir = if pkg.is_empty() {
+                self.base.clone()
+            } else {
+                join_posix(&self.base, pkg)
+            };
+            if !non_recursive.contains(&dir) {
+                non_recursive.push(dir.clone());
+            }
+            crate::watch::collect_watchable_child_dirs(&dir, &mut recursive);
+        }
+
+        for top in &self.top_files {
+            let host = join_posix(&self.base, top);
+            if let Some(parent) = host.parent()
+                && parent.is_dir()
+                && !non_recursive.iter().any(|d| d.as_path() == parent)
+                && !recursive.iter().any(|r| parent.starts_with(r))
+            {
+                non_recursive.push(parent.to_path_buf());
+            }
+        }
+
+        (recursive, non_recursive)
+    }
+
+    /// Maps a host filesystem path to its normalized mirror key (`external/...`) if it falls
+    /// within this layout's tracked package directories or top-level workspace files.
+    pub(crate) fn key_for_path(&self, path: &Path) -> Option<String> {
+        let rel = self.relative_posix(path)?;
+        if rel.is_empty() {
+            return None;
+        }
+        if self.top_files.iter().any(|top| top == &rel) {
+            return Some(["external/", rel.as_str()].concat());
+        }
+        for pkg in &self.package_dirs {
+            let inside_rel = if pkg.is_empty() {
+                Some(rel.as_str())
+            } else {
+                rel.strip_prefix(pkg.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            if let Some(sub) = inside_rel {
+                if sub
+                    .split('/')
+                    .any(|seg| crate::watch::is_skip_dir_name(std::ffi::OsStr::new(seg)))
+                {
+                    return None;
+                }
+                return Some(["external/", rel.as_str()].concat());
+            }
+        }
+        if WORKSPACE_TOP_FILES.iter().any(|name| *name == rel) {
+            return Some(["external/", rel.as_str()].concat());
+        }
+        None
+    }
+
+    fn relative_posix(&self, path: &Path) -> Option<String> {
+        let stripped = crate::config::strip_windows_verbatim(path.to_path_buf());
+        if let Ok(rel) = stripped.strip_prefix(&self.base) {
+            return Some(glob::normalize_rel(&rel.to_string_lossy()));
+        }
+        // On symlinked temp roots or workspaces, notify may report a
+        // non-canonical path while `self.base` is canonicalized. Canonicalize the path (or its
+        // parent when the file was just deleted) as a fallback.
+        let is_symlink =
+            fs::symlink_metadata(&stripped).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !is_symlink && let Ok(canon) = fs::canonicalize(&stripped) {
+            let canon = crate::config::strip_windows_verbatim(canon);
+            if let Ok(rel) = canon.strip_prefix(&self.base) {
+                return Some(glob::normalize_rel(&rel.to_string_lossy()));
+            }
+        } else if let (Some(parent), Some(file_name)) = (stripped.parent(), stripped.file_name())
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+        {
+            let canon_parent = crate::config::strip_windows_verbatim(canon_parent);
+            if let Ok(rel_parent) = canon_parent.strip_prefix(&self.base) {
+                let joined = rel_parent.join(file_name);
+                return Some(glob::normalize_rel(&joined.to_string_lossy()));
+            }
+        }
+        None
     }
 }
 
@@ -80,20 +286,23 @@ pub fn discover_layout(manifest_path: &Path) -> Result<ProjectLayout, CliError> 
             continue;
         }
         let pkg_manifest = pkg.join("Cargo.toml");
-        if !pkg_manifest.is_file() {
-            return Err(CliError::new(format!(
-                "path dependency {} has no Cargo.toml",
-                pkg.display()
-            )));
-        }
+        let text = match fs::read_to_string(&pkg_manifest) {
+            Ok(text) => text,
+            Err(err) if is_missing_or_dir(&err, &pkg_manifest) => {
+                return Err(error_fmt(format_args!(
+                    "path dependency {} has no Cargo.toml",
+                    pkg.display()
+                )));
+            }
+            Err(err) => {
+                return Err(error_fmt(format_args!(
+                    "failed to read {}: {err}",
+                    pkg_manifest.display()
+                )));
+            }
+        };
         packages.push(pkg.clone());
 
-        let text = fs::read_to_string(&pkg_manifest).map_err(|err| {
-            CliError::new(format!(
-                "failed to read {}: {err}",
-                pkg_manifest.display()
-            ))
-        })?;
         let doc = parse_toml(&text, &pkg_manifest)?;
         for dep in path_dependencies(&doc, &pkg) {
             if !packages.contains(&dep) {
@@ -105,8 +314,7 @@ pub fn discover_layout(manifest_path: &Path) -> Result<ProjectLayout, CliError> 
         if !roots.contains(&ws_root) {
             roots.push(ws_root.clone());
             let ws_manifest = ws_root.join("Cargo.toml");
-            if ws_manifest.is_file()
-                && let Ok(ws_text) = fs::read_to_string(&ws_manifest)
+            if let Ok(ws_text) = fs::read_to_string(&ws_manifest)
                 && let Ok(ws_doc) = parse_toml(&ws_text, &ws_manifest)
             {
                 for dep in path_dependencies(&ws_doc, &ws_root) {
@@ -118,9 +326,7 @@ pub fn discover_layout(manifest_path: &Path) -> Result<ProjectLayout, CliError> 
         }
     }
 
-    let mut all_paths = packages.clone();
-    all_paths.extend(roots.iter().cloned());
-    let base = common_ancestor(&all_paths).ok_or_else(|| {
+    let base = common_ancestor(packages.iter().chain(&roots)).ok_or_else(|| {
         CliError::new(
             "could not compute a common ancestor directory for the app and its local path dependencies (they may live on different Windows drives)",
         )
@@ -181,7 +387,7 @@ pub fn cache_root() -> PathBuf {
 
 /// Computes a stable short hash directory name for `manifest_path`.
 pub fn mirror_dir_for(manifest_path: &Path) -> PathBuf {
-    let hash = blake3::hash(manifest_path.to_string_lossy().as_bytes());
+    let hash = rune_core::blake3::hash(manifest_path.to_string_lossy().as_bytes());
     let short = &hash.to_hex()[..12];
     cache_root().join(format!("mirror-{short}"))
 }
@@ -204,6 +410,15 @@ pub fn sync_generated_lockfile(
     workspace_root: &Path,
     snapshot: &Snapshot,
 ) -> Result<bool, CliError> {
+    sync_generated_lockfile_map(mirror_dir, layout, workspace_root, snapshot)
+}
+
+pub(super) fn sync_generated_lockfile_map<V: AsRef<[u8]>>(
+    mirror_dir: &Path,
+    layout: &ProjectLayout,
+    workspace_root: &Path,
+    snapshot: &BTreeMap<String, V>,
+) -> Result<bool, CliError> {
     let host_lock = workspace_root.join("Cargo.lock");
     if host_lock.exists() {
         return Ok(false);
@@ -223,15 +438,16 @@ pub fn sync_generated_lockfile(
         format!("external/{ws_rel}/Cargo.lock")
     };
     let mirror_lock = join_posix(mirror_dir, &mirror_lock_key);
-    if !mirror_lock.is_file() {
-        return Ok(false);
-    }
-    let bytes = fs::read(&mirror_lock).map_err(|err| {
-        CliError::new(format!(
-            "failed to read generated {}: {err}",
-            mirror_lock.display()
-        ))
-    })?;
+    let bytes = match fs::read(&mirror_lock) {
+        Ok(bytes) => bytes,
+        Err(err) if is_missing_or_dir(&err, &mirror_lock) => return Ok(false),
+        Err(err) => {
+            return Err(error_fmt(format_args!(
+                "failed to read generated {}: {err}",
+                mirror_lock.display()
+            )));
+        }
+    };
     atomic_write(&host_lock, &bytes)?;
     Ok(true)
 }
@@ -241,15 +457,15 @@ pub fn sync_generated_lockfile(
 pub fn prune_workspace_manifest(ws_toml: &str, staged_dirs: &[String]) -> Result<String, CliError> {
     let mut doc = ws_toml
         .parse::<DocumentMut>()
-        .map_err(|err| CliError::new(format!("invalid workspace Cargo.toml: {err}")))?;
+        .map_err(|err| error_fmt(format_args!("invalid workspace Cargo.toml: {err}")))?;
 
-    let Some(ws) = doc.get_mut("workspace").and_then(Item::as_table_like_mut) else {
+    let Some(ws) = doc.get_key("workspace").filter(|v| v.is_table()) else {
         return Ok(ws_toml.to_string());
     };
 
     let excluded: BTreeSet<String> = ws
         .get("exclude")
-        .and_then(Item::as_array)
+        .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
@@ -258,8 +474,9 @@ pub fn prune_workspace_manifest(ws_toml: &str, staged_dirs: &[String]) -> Result
         })
         .unwrap_or_default();
 
+    let mut updates: Vec<(&str, Value)> = Vec::new();
     for key in ["default-members", "members"] {
-        let Some(patterns) = ws.get(key).and_then(Item::as_array).map(|arr| {
+        let Some(patterns) = ws.get(key).and_then(Value::as_array).map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
                 .map(glob::normalize_rel)
@@ -273,14 +490,15 @@ pub fn prune_workspace_manifest(ws_toml: &str, staged_dirs: &[String]) -> Result
             .filter(|d| !excluded.contains(*d) && patterns.iter().any(|pat| glob::matches(d, pat)))
             .cloned()
             .collect();
-        kept.sort();
+        rune_core::sort::small_sort_unstable_by(&mut kept, |a, b| a < b);
         kept.dedup();
 
-        let mut new_arr = Array::new();
-        for item in kept {
-            new_arr.push(item);
-        }
-        ws.insert(key, Item::Value(Value::Array(new_arr)));
+        updates.push((key, Value::Array(kept.into_iter().map(Value::String).collect())));
+    }
+
+    for (key, value) in updates {
+        doc.set(&["workspace", key], value)
+            .map_err(|err| error_fmt(format_args!("invalid workspace Cargo.toml: {err}")))?;
     }
 
     Ok(doc.to_string())
@@ -293,8 +511,16 @@ pub fn sync_mirror(
     crate_key: &str,
     snapshot: &Snapshot,
 ) -> Result<(), CliError> {
+    sync_mirror_map(mirror_dir, crate_key, snapshot)
+}
+
+pub(super) fn sync_mirror_map<V: AsRef<[u8]>>(
+    mirror_dir: &Path,
+    crate_key: &str,
+    snapshot: &BTreeMap<String, V>,
+) -> Result<(), CliError> {
     fs::create_dir_all(mirror_dir).map_err(|err| {
-        CliError::new(format!(
+        error_fmt(format_args!(
             "failed to create mirror {}: {err}",
             mirror_dir.display()
         ))
@@ -302,11 +528,15 @@ pub fn sync_mirror(
 
     let inputs_manifest = mirror_dir.join(".inputs.json");
     if let Ok(old_text) = fs::read_to_string(&inputs_manifest)
-        && let Ok(old_keys) = serde_json::from_str::<Vec<String>>(&old_text)
+        && let Ok(doc) = rune_json::parse(&old_text)
+        && let Some(arr) = doc.root().iter_array()
+        && let Some(old_keys) = arr
+            .map(rune_json::Node::as_str)
+            .collect::<Option<Vec<&str>>>()
     {
         for old_key in old_keys {
-            if !snapshot.contains_key(&old_key) {
-                let stale = join_posix(mirror_dir, &old_key);
+            if !snapshot.contains_key(old_key) {
+                let stale = join_posix(mirror_dir, old_key);
                 fs::remove_file(stale).ok();
             }
         }
@@ -314,259 +544,48 @@ pub fn sync_mirror(
 
     let overrides = compute_workspace_overrides(crate_key, snapshot)?;
     for (key, data) in snapshot {
-        let bytes = overrides.get(key).unwrap_or(data);
+        let bytes = overrides.get(key).map_or(data.as_ref(), Vec::as_slice);
         let dest = join_posix(mirror_dir, key);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|err| {
-                CliError::new(format!(
+                error_fmt(format_args!(
                     "failed to create {}: {err}",
                     parent.display()
                 ))
             })?;
         }
-        let unchanged = fs::read(&dest).is_ok_and(|existing| existing == *bytes);
+        let unchanged = fs::read(&dest).is_ok_and(|existing| existing.as_slice() == bytes);
         if !unchanged {
             atomic_write(&dest, bytes)?;
         }
     }
 
-    let keys: Vec<&String> = snapshot.keys().collect();
-    let json = serde_json::to_vec(&keys)
-        .map_err(|err| CliError::new(format!("failed to serialize mirror index: {err}")))?;
+    let mut json = Vec::new();
+    let mut writer = rune_json::JsonWriter::compact(&mut json);
+    let ser_err = |err: rune_json::JsonError| {
+        error_fmt(format_args!("failed to serialize mirror index: {err}"))
+    };
+    writer.begin_array().map_err(ser_err)?;
+    for key in snapshot.keys() {
+        writer.str(key).map_err(ser_err)?;
+    }
+    writer.end_array().map_err(ser_err)?;
+    writer.finish().map_err(ser_err)?;
     atomic_write(&inputs_manifest, &json)?;
     Ok(())
 }
 
-/// Finds the mirrored crate key owning `package`, falling back to `default_crate_key`.
-pub fn resolve_package_crate_key(
-    default_crate_key: &str,
-    snapshot: &Snapshot,
-    package: Option<&str>,
-) -> String {
-    let default_key = default_crate_key.trim_end_matches('/');
-    let Some(target_pkg) = package else {
-        return default_key.to_string();
-    };
-    if manifest_package_name(snapshot, &format!("{default_key}/Cargo.toml")).as_deref()
-        == Some(target_pkg)
-    {
-        return default_key.to_string();
-    }
-    for key in snapshot.keys() {
-        let Some(pkg_key) = key.strip_suffix("/Cargo.toml") else {
-            continue;
-        };
-        if manifest_package_name(snapshot, key).as_deref() == Some(target_pkg) {
-            return pkg_key.to_string();
-        }
-    }
-    default_key.to_string()
-}
-
-/// Resolves the mirrored entry source file key(s) for the target binary in `crate_key`.
-///
-/// Honors explicit `[[bin]]` targets (with explicit or Cargo-inferred paths),
-/// `[package].default-run`, `[package].autobins`, and Cargo's standard `src/main.rs`,
-/// `src/bin/<name>.rs`, and `src/bin/<name>/main.rs` locations.
-pub fn resolve_bin_entry_keys(
-    crate_key: &str,
-    snapshot: &Snapshot,
-    bin: Option<&str>,
-) -> Vec<String> {
-    let prefix = crate_key.trim_end_matches('/');
-    let manifest_key = format!("{prefix}/Cargo.toml");
-    let doc = snapshot
-        .get(&manifest_key)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| text.parse::<DocumentMut>().ok());
-
-    let pkg_table = doc
-        .as_ref()
-        .and_then(|d| d.get("package"))
-        .and_then(Item::as_table_like);
-    let pkg_name = pkg_table
-        .and_then(|p| p.get("name"))
-        .and_then(Item::as_str)
-        .map(ToString::to_string);
-    let default_run = pkg_table
-        .and_then(|p| p.get("default-run"))
-        .and_then(Item::as_str)
-        .map(ToString::to_string);
-    let autobins = pkg_table
-        .and_then(|p| p.get("autobins"))
-        .and_then(Item::as_bool)
-        .unwrap_or(true);
-
-    let mut candidates: Vec<(Option<String>, String)> = Vec::new();
-    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
-
-    if let Some(bins) = doc
-        .as_ref()
-        .and_then(|d| d.get("bin"))
-        .and_then(Item::as_array_of_tables)
-    {
-        for tbl in bins.iter() {
-            let name = tbl
-                .get("name")
-                .and_then(Item::as_str)
-                .map(ToString::to_string);
-            let explicit_path = tbl.get("path").and_then(Item::as_str);
-            let key = if let Some(rel) = explicit_path {
-                let norm = glob::normalize_rel(rel);
-                let full = format!("{prefix}/{norm}");
-                snapshot.contains_key(&full).then_some(full)
-            } else if let Some(ref bin_name) = name {
-                infer_named_bin_key(prefix, snapshot, pkg_name.as_deref(), bin_name)
-            } else {
-                None
-            };
-            if let Some(entry_key) = key {
-                seen_keys.insert(entry_key.clone());
-                candidates.push((name, entry_key));
-            }
-        }
-    }
-
-    if autobins {
-        let main_key = format!("{prefix}/src/main.rs");
-        if snapshot.contains_key(&main_key) && seen_keys.insert(main_key.clone()) {
-            candidates.push((pkg_name.clone(), main_key));
-        }
-        let bin_dir_prefix = format!("{prefix}/src/bin/");
-        for key in snapshot.keys() {
-            let Some(rest) = key.strip_prefix(&bin_dir_prefix) else {
-                continue;
-            };
-            let inferred_name = if !rest.contains('/') {
-                rest.strip_suffix(".rs").map(ToString::to_string)
-            } else if let Some((dir, file)) = rest.split_once('/')
-                && file == "main.rs"
-                && !dir.contains('/')
-            {
-                Some(dir.to_string())
-            } else {
-                None
-            };
-            if let Some(bin_name) = inferred_name
-                && seen_keys.insert(key.clone())
-            {
-                candidates.push((Some(bin_name), key.clone()));
-            }
-        }
-    }
-
-    let wanted = bin.or(default_run.as_deref());
-    if let Some(target_name) = wanted {
-        let mut matched: Vec<String> = candidates
-            .iter()
-            .filter(|(name, _)| name.as_deref() == Some(target_name))
-            .map(|(_, key)| key.clone())
-            .collect();
-        matched.sort();
-        matched.dedup();
-        if !matched.is_empty() {
-            return matched;
-        }
-    }
-
-    if !candidates.is_empty() {
-        let mut all: Vec<String> = candidates.into_iter().map(|(_, key)| key).collect();
-        all.sort();
-        all.dedup();
-        return all;
-    }
-
-    let fallback = format!("{prefix}/src/main.rs");
-    if snapshot.contains_key(&fallback) {
-        vec![fallback]
-    } else {
-        Vec::new()
-    }
-}
-
-/// Rewrites the mirrored binary entry file(s) with identical bytes and advances their mtime so
-/// Cargo always recompiles and relinks the target binary on each `dx serve --hot-patch` launch.
-///
-/// Without a fresh link step, `dx` never intercepts `rustc` into `dx/.captured-args` and fails
-/// with `Missing rustc capture` on a warm `CARGO_TARGET_DIR`. Dependencies stay cached.
-pub fn touch_bin_entries(
-    mirror_dir: &Path,
-    crate_key: &str,
-    snapshot: &Snapshot,
-    package: Option<&str>,
-    bin: Option<&str>,
-) -> Result<Vec<PathBuf>, CliError> {
-    let target_crate = resolve_package_crate_key(crate_key, snapshot, package);
-    let keys = resolve_bin_entry_keys(&target_crate, snapshot, bin);
-    let mut touched = Vec::with_capacity(keys.len());
-    for key in keys {
-        let dest = join_posix(mirror_dir, &key);
-        if dest.is_file() {
-            touch_mirror_file(&dest)?;
-            touched.push(dest);
-        }
-    }
-    Ok(touched)
-}
-
-fn touch_mirror_file(path: &Path) -> Result<(), CliError> {
-    let old_mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    let bytes = fs::read(path)
-        .map_err(|err| CliError::new(format!("failed to read {}: {err}", path.display())))?;
-    atomic_write(path, &bytes)?;
-    let new_mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    if let (Some(old), Some(new)) = (old_mtime, new_mtime)
-        && new <= old
-    {
-        for bump in [Duration::from_millis(10), Duration::from_secs(1)] {
-            if let Some(target) = old.checked_add(bump)
-                && let Ok(file) = fs::OpenOptions::new().write(true).open(path)
-                && file.set_modified(target).is_ok()
-                && fs::metadata(path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .is_some_and(|m| m > old)
-            {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn manifest_package_name(snapshot: &Snapshot, manifest_key: &str) -> Option<String> {
-    let bytes = snapshot.get(manifest_key)?;
-    let text = std::str::from_utf8(bytes).ok()?;
-    let doc = text.parse::<DocumentMut>().ok()?;
-    doc.get("package")
-        .and_then(Item::as_table_like)
-        .and_then(|p| p.get("name"))
-        .and_then(Item::as_str)
-        .map(ToString::to_string)
-}
-
-fn infer_named_bin_key(
-    prefix: &str,
-    snapshot: &Snapshot,
-    pkg_name: Option<&str>,
-    bin_name: &str,
-) -> Option<String> {
-    let mut candidates = Vec::with_capacity(3);
-    if pkg_name == Some(bin_name) {
-        candidates.push(format!("{prefix}/src/main.rs"));
-    }
-    candidates.push(format!("{prefix}/src/bin/{bin_name}.rs"));
-    candidates.push(format!("{prefix}/src/bin/{bin_name}/main.rs"));
-    candidates
-        .into_iter()
-        .find(|key| snapshot.contains_key(key))
+fn is_missing_or_dir(err: &io::Error, path: &Path) -> bool {
+    err.kind() == io::ErrorKind::NotFound
+        || err.kind() == io::ErrorKind::IsADirectory
+        || (cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied && path.is_dir())
 }
 
 /// Atomically writes `bytes` to `dest` via a sibling temporary file.
 pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), CliError> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| {
-            CliError::new(format!(
+            error_fmt(format_args!(
                 "failed to create {}: {err}",
                 parent.display()
             ))
@@ -577,19 +596,19 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), CliError> {
         dest.file_name().and_then(|s| s.to_str()).unwrap_or("file")
     ));
     fs::write(&tmp, bytes)
-        .map_err(|err| CliError::new(format!("failed to write {}: {err}", tmp.display())))?;
+        .map_err(|err| error_fmt(format_args!("failed to write {}: {err}", tmp.display())))?;
     fs::rename(&tmp, dest).map_err(|err| {
         fs::remove_file(&tmp).ok();
-        CliError::new(format!(
+        error_fmt(format_args!(
             "failed to replace {}: {err}",
             dest.display()
         ))
     })
 }
 
-fn compute_workspace_overrides(
+fn compute_workspace_overrides<V: AsRef<[u8]>>(
     crate_key: &str,
-    snapshot: &Snapshot,
+    snapshot: &BTreeMap<String, V>,
 ) -> Result<BTreeMap<String, Vec<u8>>, CliError> {
     let mut overrides = BTreeMap::new();
     let Some(ws_key) = find_staged_workspace_key(crate_key, snapshot) else {
@@ -601,21 +620,22 @@ fn compute_workspace_overrides(
         if k == &ws_key || !k.ends_with("/Cargo.toml") {
             continue;
         }
-        let Some(rest) = k.strip_prefix(&format!("{ws_prefix}/")) else {
+        // Two borrowed strips match `"{ws_prefix}/"` without formatting a key per entry.
+        let Some(rest) = k.strip_prefix(ws_prefix).and_then(|r| r.strip_prefix('/')) else {
             continue;
         };
         let Some(pkg_rel) = rest.strip_suffix("/Cargo.toml") else {
             continue;
         };
-        if let Ok(text) = std::str::from_utf8(bytes)
-            && let Ok(doc) = text.parse::<DocumentMut>()
+        if let Ok(text) = std::str::from_utf8(bytes.as_ref())
+            && let Ok(doc) = rune_toml::parse(text)
             && doc.get("package").is_some()
         {
             staged.push(glob::normalize_rel(pkg_rel));
         }
     }
     if let Some(ws_bytes) = snapshot.get(&ws_key)
-        && let Ok(ws_text) = std::str::from_utf8(ws_bytes)
+        && let Ok(ws_text) = std::str::from_utf8(ws_bytes.as_ref())
     {
         let pruned = prune_workspace_manifest(ws_text, &staged)?;
         overrides.insert(ws_key, pruned.into_bytes());
@@ -623,66 +643,61 @@ fn compute_workspace_overrides(
     Ok(overrides)
 }
 
-fn find_staged_workspace_key(crate_key: &str, snapshot: &Snapshot) -> Option<String> {
-    let mut cur = crate_key.to_string();
+fn find_staged_workspace_key<V: AsRef<[u8]>>(
+    crate_key: &str,
+    snapshot: &BTreeMap<String, V>,
+) -> Option<String> {
+    let mut cur = crate_key;
     loop {
-        let key = format!("{cur}/Cargo.toml");
+        let key = [cur, "/Cargo.toml"].concat();
         if let Some(bytes) = snapshot.get(&key)
-            && let Ok(text) = std::str::from_utf8(bytes)
-            && let Ok(doc) = text.parse::<DocumentMut>()
+            && let Ok(text) = std::str::from_utf8(bytes.as_ref())
+            && let Ok(doc) = rune_toml::parse(text)
             && doc.get("workspace").is_some()
         {
             return Some(key);
         }
-        if cur == "external" || !cur.contains('/') {
-            return None;
-        }
-        if let Some((parent, _)) = cur.rsplit_once('/') {
-            cur = parent.to_string();
-        } else {
-            return None;
-        }
+        cur = cur.rsplit_once('/')?.0;
     }
 }
 
 fn path_dependencies(doc: &DocumentMut, dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    collect_paths_from_table(doc.as_table(), dir, false, &mut found);
+    collect_paths_from_table(doc.as_value(), dir, false, &mut found);
     found
 }
 
 fn collect_paths_from_table(
-    tbl: &dyn TableLike,
+    tbl: &Value,
     dir: &Path,
     inside: bool,
     out: &mut Vec<PathBuf>,
 ) {
     if inside
-        && let Some(p) = tbl.get("path").and_then(Item::as_str)
+        && let Some(p) = tbl.get("path").and_then(Value::as_str)
         && let Ok(canon) = canonical_or_self(&dir.join(p))
     {
         out.push(canon);
     }
-    for (key, item) in tbl.iter() {
+    let Some(entries) = tbl.as_table() else {
+        return;
+    };
+    for (key, item) in entries {
         let child_inside = inside
             || key.ends_with("dependencies")
             || key == "patch"
             || key == "replace";
-        if let Some(sub) = item.as_table_like() {
-            collect_paths_from_table(sub, dir, child_inside, out);
+        if item.is_table() {
+            collect_paths_from_table(item, dir, child_inside, out);
         }
     }
 }
 
-fn common_ancestor(paths: &[PathBuf]) -> Option<PathBuf> {
-    let first = paths.first()?;
+fn common_ancestor<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> Option<PathBuf> {
+    let first = paths.next()?;
     let mut common: Vec<Component<'_>> = first.components().collect();
-    for path in &paths[1..] {
-        let comps: Vec<Component<'_>> = path.components().collect();
-        let mut matched = 0;
-        while matched < common.len() && matched < comps.len() && common[matched] == comps[matched] {
-            matched += 1;
-        }
+    for path in paths {
+        let matched = common.iter().copied().zip(path.components()).take_while(|(a, b)| a == b).count();
         common.truncate(matched);
         if common.is_empty() {
             return None;

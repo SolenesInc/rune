@@ -5,6 +5,7 @@ use crate::{TextEdit, TextStyle, memo, row, text, text_input};
 use std::cell::Cell;
 
 mod live;
+mod text_epoch;
 
 thread_local! {
     static VIEWS: Cell<u32> = const { Cell::new(0) };
@@ -38,16 +39,16 @@ fn paragraphs(n: &u32, _: &mut Cx<u32>) -> El {
 }
 
 fn node<'a, S>(rt: &'a Runtime<S>, key: &str) -> &'a Node {
-    rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap()
+    rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some(key)).unwrap()
 }
 
 fn content<S>(rt: &Runtime<S>, key: &str) -> String {
-    node(rt, key).text.as_ref().unwrap().content.clone()
+    node(rt, key).text().unwrap().content.to_string()
 }
 
 /// Every node's path, layout rect and text line count.
 fn layout<S>(rt: &Runtime<S>) -> Vec<(String, [f32; 4], usize)> {
-    rt.tree.nodes.iter().map(|n| (n.path.clone(), n.target, n.text_layout.as_ref().and_then(crate::text::TextLayout::single).map_or(0, |l| l.len()))).collect()
+    rt.tree.walk_nodes().map(|(i, n)| (n.path.to_string(), rt.core().node_target(i), n.text_layout().and_then(crate::text::TextLayout::single).map_or(0, |l| l.len()))).collect()
 }
 
 #[test]
@@ -61,24 +62,22 @@ fn a_resize_alone_lays_the_tree_out_again_without_the_view_as_a_full_commit_woul
         full.invalidate();
         assert_eq!(resize(&mut full, w, 2.0), 1);
         assert_eq!(layout(&rt), layout(&full), "at {w}");
-        if w == 300.0 { assert!(node(&rt, "t0").text_layout.as_ref().and_then(crate::text::TextLayout::single).unwrap().len() > 1, "the narrow window wrapped the text"); }
+        if w == 300.0 { assert!(node(&rt, "t0").text_layout().and_then(crate::text::TextLayout::single).unwrap().len() > 1, "the narrow window wrapped the text"); }
     }
 }
 
-/// A resize lays out into the node buffer the last commit let go of, as a flatten does.
+/// A resize lays out into the node slot buffer in place without swapping or reallocating.
 #[test]
 fn a_resize_reuses_the_last_commits_node_buffer() {
     let mut rt = Runtime::new(0, paragraphs, (700.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    // The first commit let go of an empty buffer.
     rt.invalidate();
     rt.frame(1.0 / 120.0);
+    let ptr = rt.tree.storage_ptr();
     for w in [600.0, 420.0, 300.0] {
-        let (spare, last) = (rt.tree.spare_nodes.as_ptr(), rt.tree.nodes.as_ptr());
-        assert!(rt.tree.spare_nodes.capacity() >= rt.tree.nodes.len());
+        assert!(rt.tree.slots_capacity_for_test() >= rt.tree.live_len());
         assert_eq!(resize(&mut rt, w, 2.0), 0, "at {w}");
-        assert_eq!(rt.tree.nodes.as_ptr(), spare, "at {w}");
-        assert_eq!(rt.tree.spare_nodes.as_ptr(), last, "at {w}");
+        assert_eq!(rt.tree.storage_ptr(), ptr, "at {w}");
     }
 }
 
@@ -203,7 +202,7 @@ fn a_narrowing_window_lets_go_of_rows_the_overscan_no_longer_holds() {
     for w in (1..=80).map(|k| 700.0 - 5.0 * k as f32) {
         ran += resize(&mut rt, w, 2.0);
         let v = &rt.commit.virtuals["#0/scroll/rows"];
-        let offset = rt.scroll.scrolls[&rt.tree.path_ids["#0/scroll"]].offset as f32 - v.top;
+        let offset = rt.scroll.scrolls[&rt.tree.path_ids["#0/scroll"]].offset - v.top;
         assert!(v.spare(offset, false) <= v.viewport, "at {w}");
     }
     assert!((1..20).contains(&ran), "the view ran {ran} times in 80 steps");
@@ -238,7 +237,7 @@ fn text_leaving_at_a_breakpoint_keeps_its_layout() {
     let wide = node(&rt, "wide").id;
     resize(&mut rt, 400.0, 2.0);
     assert!(rt.is_exiting(wide));
-    assert!(node(&rt, "wide").text_layout.is_some(), "the exiting text still has lines to draw");
+    assert!(node(&rt, "wide").text_layout().is_some(), "the exiting text still has lines to draw");
 }
 
 /// A view sized from `Cx::layout_size` runs when the resize changes the size it read, and
@@ -309,7 +308,7 @@ fn crossing_a_breakpoint_runs_the_view_and_resizing_within_one_does_not() {
     let mut rt = Runtime::new(0, view, (700.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
     rt.frame(1.0 / 120.0);
-    let stacked = |rt: &Runtime<u32>| node(rt, "b").target[1] > node(rt, "a").target[1];
+    let stacked = |rt: &Runtime<u32>| rt.node_target(rt.tree.find_slot(|n| n.key.as_deref() == Some("b")).unwrap())[1] > rt.node_target(rt.tree.find_slot(|n| n.key.as_deref() == Some("a")).unwrap())[1];
     assert!(!stacked(&rt));
     assert_eq!(resize(&mut rt, 600.0, 2.0), 0, "still wide");
     assert!(resize(&mut rt, 400.0, 2.0) >= 1, "crossed the breakpoint");
@@ -691,22 +690,20 @@ fn nested_virtual_rows_scroll_remounts_without_rebuilding_view_or_outer_row() {
 
     // Verify every mounted nested node's geometry matches a fresh rebuild at the same scroll offset.
     let scroll_path = rt.commit.virtuals[&inner_path].scroll_path.clone();
-    let scroll_id = rt.tree.path_ids[&scroll_path];
+    let scroll_id = rt.tree.path_ids[scroll_path.as_str()];
     let inner_nodes_remount: Vec<(String, [f32; 4])> = rt
         .tree
-        .nodes
-        .iter()
-        .filter(|n| n.path.starts_with(&inner_path))
-        .map(|n| (n.path.clone(), n.target))
+        .walk_nodes()
+        .filter(|(_, n)| n.path.starts_with(&inner_path))
+        .map(|(i, n)| (n.path.to_string(), rt.node_target(i)))
         .collect();
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     let inner_nodes_fresh: std::collections::HashMap<String, [f32; 4]> = rt
         .tree
-        .nodes
-        .iter()
-        .filter(|n| n.path.starts_with(&inner_path))
-        .map(|n| (n.path.clone(), n.target))
+        .walk_nodes()
+        .filter(|(_, n)| n.path.starts_with(&inner_path))
+        .map(|(i, n)| (n.path.to_string(), rt.node_target(i)))
         .collect();
     for (path, rect) in &inner_nodes_remount {
         assert_eq!(inner_nodes_fresh.get(path), Some(rect), "remounted geometry for {path} must match full rebuild");

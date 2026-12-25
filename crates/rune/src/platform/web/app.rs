@@ -1,78 +1,247 @@
-//! Non-generic boundary between the web host (`Browser`, `Running`) and the typed `App<S>`,
-//! `Runtime<S>`, `Shared<S>` and `Compositor<S>`.
+//! Non-generic browser-side wrapper over `crate::platform::target_hooks::web::app::WebApp`.
 
+#[allow(unused_imports)]
+use crate::runtime::web_ext::*;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use wasm_bindgen::JsValue;
 
-use crate::app::{OnWindow, Shared, SharedCore};
-use crate::compose::Compositor;
+use crate::app::{OnWindow, SharedCore};
 use crate::frame::clock::FrameClock;
-use crate::runtime::{AppDriver, Runtime, RuntimeCore};
+use crate::platform::target_hooks::web::app::{ErasedWebApp, RawStartFn};
+use crate::runtime::{AppDriver, RuntimeCore};
 use crate::time::Instant;
-use crate::{App, Env, Waker};
+use crate::{Env, Waker};
 
-/// Non-generic arguments passed to [`WebApp::render_compositor`], which constructs
-/// [`crate::compose::Frame<'_, S>`] in place through [`crate::frame::compositor::render`].
-pub(super) type CompositorFrame<'a> = crate::frame::compositor::CompositorArgs<'a>;
+mod shared;
+#[allow(unused_imports)]
+pub(super) use crate::platform::target_hooks::web::app::{CompositorFrame, StartedWebApp, WebApp};
 
-/// What [`PendingApp::start`] produces once fonts (and any initial GPU) are ready.
-pub(super) struct StartedWebApp {
-    pub(super) app: Box<dyn WebApp>,
-    pub(super) menus: crate::native_menu::MenuGuard,
-    pub(super) shortcuts: crate::shortcuts::Guard,
-    pub(super) fonts: &'static [&'static [u8]],
-    pub(super) observability: crate::frame::stage::HostObservability,
+pub(super) type StartFn =
+    Box<dyn FnOnce(Vec<Vec<u8>>, (f32, f32), Env, Waker, Waker) -> StartedWebApp>;
+
+pub(super) fn wrap_start_with_startup_drain(raw: RawStartFn) -> StartFn {
+    Box::new(move |fonts, viewport, env, wake, live_wake| {
+        let mut started = raw(fonts, viewport, env, wake, live_wake);
+        // Drain updates queued before launch (matching native `Host::resume::drain_startup`)
+        // so initial state `S` and `Tx::wake_after` / `Tx::wake_at` deadlines land before
+        // Frame 0 commits for both primary web apps and web islands.
+        {
+            let _no_island = super::panic_hook::enter_no_island();
+            let _phase = super::panic_hook::enter_phase(crate::PanicPhase::Update);
+            super::super::web_math::drain_web_startup_updates(
+                &started.shortcuts,
+                &mut *started.app,
+                |app| app.drain_updates(),
+                |app| app.rt_mut().schedule_pending_wakes(),
+            );
+        }
+        started
+    })
 }
-
-pub(super) type StartFn = Box<dyn FnOnce(Vec<Vec<u8>>, (f32, f32), Env, Waker, Waker) -> StartedWebApp>;
 
 /// Everything `Browser` holds of an `App<S>` before `start_app` constructs its `Runtime<S>`.
 pub(super) struct PendingApp {
-    pub(super) title: &'static str,
+    pub(super) title: Cow<'static, str>,
     pub(super) size: (f32, f32),
+    pub(super) window_key: String,
     pub(super) canvas_id: Option<String>,
+    pub(super) primary_registry_key: Option<String>,
+    pub(super) canvas: Option<web_sys::HtmlCanvasElement>,
     pub(super) embedded: bool,
     pub(super) document: bool,
     pub(super) fit_height: bool,
     pub(super) transparent: bool,
+    pub(super) click_through_empty: bool,
+    pub(super) preserve_host_focus: bool,
     pub(super) srgb_blend: bool,
+    pub(super) prewarm_effects: crate::PrewarmEffects,
     pub(super) keep_awake: bool,
+    pub(super) inhibit_shortcuts: bool,
+    pub(super) confirm_leave: bool,
+    pub(super) ambient_period: Option<std::time::Duration>,
+    pub(super) unfocused_period: Option<std::time::Duration>,
+    pub(super) rest_after: std::time::Duration,
+    pub(super) web_idle_surface_reconfigure: Option<std::time::Duration>,
+    pub(super) whole_frames: bool,
     pub(super) cpu_first: crate::CpuFirst,
     pub(super) gpu_loss_policy: crate::GpuLossPolicy,
     pub(super) font_urls: Vec<String>,
     pub(super) late_font_urls: Vec<String>,
+    pub(super) on_demand_fonts: Vec<crate::text::LazyFont>,
     pub(super) on_ready: Option<OnWindow>,
+    /// `App::on_frame_encoded`, told about each frame the page draws.
+    pub(super) on_frame_encoded: Option<crate::frame::encoded::OnFrameEncoded>,
     pub(super) same_tab_router: Option<Box<dyn Fn(&str) -> bool>>,
     pub(super) on_gpu_fallback: Option<crate::app::OnGpuFallback>,
     pub(super) gpu: Option<crate::render::Gpu>,
-    pub(super) compositor_features: wgpu::Features,
+    pub(super) compositor_features: rune_gpu::Features,
     pub(super) shared: Arc<SharedCore>,
     pub(super) initial_windows: Vec<super::islands::PendingIsland>,
+    pub(super) initial_in_canvas: Vec<crate::AnyWindowSpec>,
+    pub(super) initial_overlays: Vec<super::web_math::in_canvas::PendingWebOverlay>,
+    pub(super) overlay_defaults: super::web_math::in_canvas::WebOverlayDefaults,
     #[cfg(debug_assertions)]
     pub(super) dev_state_key: Option<String>,
     start: StartFn,
 }
 
+
 impl PendingApp {
-    pub(super) fn check(
-        has_overlays: bool,
-        unsupported_window_mode: bool,
-        shared_islands_unsupported: bool,
-    ) -> Result<(), String> {
-        if has_overlays {
-            return Err("web does not support overlays".into());
+    pub(super) fn from_erased(
+        mut app: ErasedWebApp,
+        primary_registry_key: Option<String>,
+        canvas: Option<web_sys::HtmlCanvasElement>,
+    ) -> Result<PendingApp, String> {
+        app.check()?;
+        let shared_targets = app.pending_shared_island_targets();
+        let ErasedWebApp {
+            title,
+            size,
+            primary_window_key: window_key,
+            canvas_id,
+            web_inline,
+            document,
+            web_automation,
+            fit_height,
+            transparent,
+            click_through_empty,
+            preserve_host_focus,
+            srgb_blend,
+            prewarm_effects,
+            keep_awake,
+            inhibit_shortcuts,
+            confirm_leave,
+            ambient_period,
+            unfocused_period,
+            rest_after,
+            web_idle_surface_reconfigure,
+            whole_frames,
+            cpu_first,
+            gpu_loss_policy,
+            font_urls,
+            late_font_urls,
+            on_demand_fonts,
+            on_ready,
+            on_frame_encoded,
+            same_tab_router,
+            on_gpu_fallback,
+            gpu,
+            compositor_features,
+            shared,
+            windows: raw_windows,
+            web_overlays: initial_overlays,
+            overlay_defaults,
+            #[cfg(debug_assertions)]
+            has_dev_state,
+            mut launcher,
+            ..
+        } = app;
+        let mut initial_windows = Vec::new();
+        let mut initial_in_canvas = Vec::new();
+        for window in raw_windows {
+            if window.has_canvas_id() {
+                let (cid, wkey, child_app, control) = window.into_web_island()?;
+                let is_direct = child_app
+                    .canvas_id
+                    .as_deref()
+                    .is_some_and(crate::app::web_island::is_direct_canvas);
+                let reg_key = super::canvas::next_registry_key(&cid, is_direct);
+                initial_windows.push(super::islands::pending_from_erased(
+                    cid, reg_key, wkey, child_app, control, false,
+                )?);
+            } else {
+                initial_in_canvas.push(window);
+            }
         }
-        if unsupported_window_mode {
-            return Err("web does not support windowless apps or native window hooks".into());
+        let mut seen_keys: Vec<String> = primary_registry_key.iter().cloned().collect();
+        let mut seen_canvases: Vec<web_sys::HtmlCanvasElement> = canvas.iter().cloned().collect();
+        for extra in &mut initial_windows {
+            if let Err(err) =
+                super::canvas::validate_pending_tree(extra, &mut seen_keys, &mut seen_canvases, false)
+            {
+                launcher.fail_pending_islands(&err);
+                return Err(err);
+            }
         }
-        if shared_islands_unsupported {
-            return Err("web shared-state islands do not support custom compositors, on_frame_drawn, or playground".into());
+        if let Err(err) = super::canvas::validate_shared_targets(
+            &shared_targets,
+            &mut seen_keys,
+            &mut seen_canvases,
+            false,
+        ) {
+            launcher.fail_pending_islands(&err);
+            return Err(err);
         }
-        Ok(())
+        let automation = resolve_web_automation(web_automation);
+        let embedded = web_inline && !document;
+        #[cfg(debug_assertions)]
+        let dev_state_key =
+            has_dev_state.then(|| super::dev_state::storage_key(&title, canvas_id.as_deref()));
+        #[cfg(debug_assertions)]
+        let restore_key = dev_state_key.clone();
+        let start = wrap_start_with_startup_drain(launcher.into_start(
+            Some(window_key.clone()),
+            automation,
+            keep_awake,
+            inhibit_shortcuts,
+            #[cfg(debug_assertions)]
+            restore_key,
+        ));
+        Ok(PendingApp {
+            title,
+            size,
+            window_key,
+            canvas_id,
+            primary_registry_key,
+            canvas,
+            embedded,
+            document,
+            fit_height,
+            transparent,
+            click_through_empty,
+            preserve_host_focus,
+            srgb_blend,
+            prewarm_effects,
+            keep_awake,
+            inhibit_shortcuts,
+            confirm_leave,
+            ambient_period,
+            unfocused_period,
+            rest_after,
+            web_idle_surface_reconfigure,
+            whole_frames,
+            cpu_first,
+            gpu_loss_policy,
+            font_urls,
+            late_font_urls,
+            on_demand_fonts,
+            on_ready,
+            on_frame_encoded,
+            same_tab_router,
+            on_gpu_fallback,
+            gpu,
+            compositor_features,
+            shared,
+            initial_windows,
+            initial_in_canvas,
+            initial_overlays,
+            overlay_defaults,
+            #[cfg(debug_assertions)]
+            dev_state_key,
+            start,
+        })
     }
 
-    pub(super) fn start(self, fonts: Vec<Vec<u8>>, viewport: (f32, f32), env: Env, wake: Waker, live_wake: Waker) -> StartedWebApp {
+    pub(super) fn start(
+        self,
+        fonts: Vec<Vec<u8>>,
+        viewport: (f32, f32),
+        env: Env,
+        wake: Waker,
+        live_wake: Waker,
+    ) -> StartedWebApp {
         (self.start)(fonts, viewport, env, wake, live_wake)
     }
 }
@@ -87,443 +256,402 @@ pub(super) fn resolve_web_automation(default: bool) -> bool {
         return default;
     }
     if let Some(s) = val.as_string() {
-        !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off")
+        let trimmed = s.trim();
+        !(trimmed.is_empty()
+            || trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("false")
+            || trimmed.eq_ignore_ascii_case("off"))
     } else {
         val.is_truthy()
     }
 }
 
-fn with_fonts(mut fonts: &'static [&'static [u8]], extra: Vec<Vec<u8>>) -> &'static [&'static [u8]] {
-    for bytes in extra {
-        fonts = crate::app::with_font(fonts, bytes);
+/// Reads `globalThis.RUNE_IDLE_SURFACE_RECONFIGURE` into an `IdleReconfigureJsOverride`.
+pub(super) fn read_idle_surface_reconfigure_override(
+) -> super::web_math::idle_surface::IdleReconfigureJsOverride {
+    use super::web_math::idle_surface::{
+        IdleReconfigureJsOverride, parse_idle_reconfigure_override_number,
+        parse_idle_reconfigure_override_str,
+    };
+    let Ok(val) = js_sys::Reflect::get(&js_sys::global(), &"RUNE_IDLE_SURFACE_RECONFIGURE".into()) else {
+        return IdleReconfigureJsOverride::Unset;
+    };
+    if val.is_undefined() || val.is_null() {
+        return IdleReconfigureJsOverride::Unset;
     }
-    fonts
+    if let Some(b) = val.as_bool() {
+        return if b { IdleReconfigureJsOverride::Enable } else { IdleReconfigureJsOverride::Disable };
+    }
+    if let Some(n) = val.as_f64() {
+        return parse_idle_reconfigure_override_number(n);
+    }
+    if let Some(s) = val.as_string() {
+        return parse_idle_reconfigure_override_str(&s);
+    }
+    IdleReconfigureJsOverride::Unset
 }
 
-/// Everything the non-generic web host needs of its typed app state `S`.
-pub(super) trait WebApp {
-    fn rt(&self) -> &RuntimeCore;
-    fn rt_mut(&mut self) -> &mut RuntimeCore;
-    fn with_driver(&mut self, f: &mut dyn FnMut(&mut RuntimeCore, &mut dyn AppDriver));
 
-    fn drain_updates(&mut self) -> bool;
-    fn has_compositor(&self) -> bool;
-    fn compositor_features(&self) -> wgpu::Features;
-    fn compositor_animating(&self) -> bool;
-    fn compositor_draws_own(&self) -> bool;
-    fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool;
-    fn release_compositor_gpu(&mut self);
-    fn inspect_frame(&mut self);
-    fn paste_event(&mut self, clipboard: &crate::clipboard::Client, content: crate::ClipboardContent, image: Option<&JsValue>);
-    fn state_group(&self) -> Option<u64> { None }
-    fn sync_shared_state(&mut self) -> bool { false }
-    fn install_state_notify(&mut self, _notify: Box<dyn Fn(u64)>) {}
-    fn take_queued_web_islands(&mut self) -> Vec<super::islands::PendingIsland> { Vec::new() }
-    #[cfg(debug_assertions)]
-    fn save_dev_state(&self) -> Option<Vec<u8>>;
+fn driver<R>(
+    web_app: &mut (dyn WebApp + '_),
+    f: impl FnOnce(&mut RuntimeCore, &mut dyn AppDriver) -> R,
+) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    web_app.with_driver(&mut |core, app| {
+        out = Some(f.take().unwrap()(core, app));
+    });
+    out.unwrap()
 }
 
-impl dyn WebApp + '_ {
-    fn driver<R>(&mut self, f: impl FnOnce(&mut RuntimeCore, &mut dyn AppDriver) -> R) -> R {
-        let mut f = Some(f);
-        let mut out = None;
-        self.with_driver(&mut |core, app| {
-            out = Some(f.take().unwrap()(core, app));
-        });
-        out.unwrap()
-    }
-
-    pub(super) fn frame(&mut self, dt: f64) -> bool {
-        self.driver(|rt, app| rt.frame(app, dt))
-    }
-
-    pub(super) fn covered_wake(&mut self) {
-        self.driver(|rt, app| { rt.covered_wake(app); });
-    }
-
-    pub(super) fn poll_hidden(&mut self) -> bool {
-        self.driver(|rt, app| rt.poll_hidden(app))
-    }
-
-    pub(super) fn clock_advance(&mut self, clock: &mut FrameClock, at: Instant, compositing: bool) -> (bool, f64) {
-        self.driver(|rt, app| clock.advance_core(rt, app, at, compositing))
-    }
-
-    pub(super) fn content_height(&mut self) -> f32 {
-        self.driver(|rt, app| rt.content_height(app))
-    }
-
-    pub(super) fn copy_text(&mut self) -> Option<String> {
-        self.driver(|rt, app| rt.copy_text(app))
-    }
-
-    pub(super) fn cancel_frame_captures(&mut self, error: crate::CaptureError) {
-        self.driver(|rt, app| rt.cancel_frame_captures(app, error));
-    }
-
-    pub(super) fn apply_init(
+/// Extension methods over `rune_host`'s erased [`WebApp`] trait object calling into
+/// `crates/rune`'s `web_math`, `clipboard`, and `rune_runtime_a11y` web extension helpers
+/// without violating the orphan rule (`E0116`).
+pub(super) trait WebAppExt {
+    fn frame(&mut self, dt: f64) -> bool;
+    fn covered_wake(&mut self) -> bool;
+    fn poll_hidden(&mut self) -> bool;
+    fn resting_wake(&mut self) -> Option<bool>;
+    fn apply_app_wake(
+        &mut self,
+        input: super::web_math::raf_wake::WebAppWakeInput,
+        poll_scope: impl FnOnce(&mut dyn FnMut() -> Option<bool>) -> Option<bool>,
+    ) -> super::web_math::raf_wake::WebAppWakeOutcome;
+    fn clock_advance(&mut self, clock: &mut FrameClock, at: Instant, compositing: bool) -> (bool, f64);
+    fn content_height(&mut self) -> f32;
+    fn copy_text(&mut self) -> Option<String>;
+    fn cancel_frame_captures(&mut self, error: crate::CaptureError);
+    fn cancel_after_presented(&mut self);
+    fn apply_init(
         &mut self,
         shared: &SharedCore,
-        event: &serde_json::Value,
+        event: &rune_json::Value,
+        viewport_changed: bool,
+        pointer_changed: bool,
+    ) -> super::web_math::platform_events::InitOutcome;
+    fn set_window_focus(&mut self, focused: bool);
+    fn deliver_gpu_resource_reads(
+        &mut self,
+        usage: Option<crate::render::GpuResourceUsage>,
+    ) -> bool;
+    fn set_network_status(&mut self, status: crate::NetworkStatus) -> bool;
+    fn apply_focus(
+        &mut self,
+        event: &rune_json::Value,
+    ) -> super::web_math::platform_events::FocusChange;
+    fn apply_native_view_focus_events(
+        &mut self,
+        events: Vec<crate::native_view::focus::PlatformFocusEvent>,
+    ) -> bool;
+    fn apply_visibility(
+        &mut self,
+        shared: &SharedCore,
+        event: &rune_json::Value,
+    ) -> super::web_math::platform_events::VisibilityAction;
+    fn apply_url_change(&mut self, url: &str) -> bool;
+    fn has_on_service_worker_update(&mut self) -> bool;
+    fn apply_service_worker_update(&mut self) -> bool;
+    fn apply_popstate(&mut self, url: &str) -> bool;
+    fn apply_clock_change(&mut self, event: &rune_json::Value) -> bool;
+    fn resolve_popup(&mut self, picked: Option<&str>) -> Result<(), crate::PopupMenuError>;
+    fn pointer_move(&mut self, x: f32, y: f32);
+    fn map_window_point(&mut self, x: f32, y: f32) -> Option<(f32, f32)>;
+    fn observe_pointer(&mut self, x: f32, y: f32) -> bool;
+    fn observe_physical_pointer(&mut self, x: f64, y: f64) -> bool;
+    fn has_pointer_map(&mut self) -> bool;
+    fn release_off_plane(&mut self, button: crate::PointerButton) -> bool;
+    fn mouse_button(
+        &mut self,
+        input: crate::input::host_events::MouseButtonInput,
+        control_click: &mut bool,
+    ) -> crate::input::host_events::ButtonAction;
+    fn sync_modifiers(&mut self, mods: &mut rune_window::keyboard::ModifiersState, next: rune_window::keyboard::ModifiersState) -> bool;
+    fn keyboard(
+        &mut self,
+        event: &rune_window::event::KeyEvent,
+        mods: rune_window::keyboard::ModifiersState,
+    ) -> bool;
+    fn touch_at_with(
+        &mut self,
+        touch: &rune_window::event::Touch,
+        time: f64,
+        telemetry: Option<crate::el::PointerTelemetry>,
+    );
+    fn confirm_touch_hold(&mut self, attempt: crate::machine::Attempt) -> bool;
+    fn host_touch_hold(&mut self, id: u64) -> bool;
+    fn touch_handle_grab(&mut self, handle: crate::TouchSelectionHandle, x: f32, y: f32) -> bool;
+    fn touch_handle_drag(&mut self, x: f32, y: f32) -> bool;
+    fn touch_handle_release(&mut self);
+    fn open_selection_text_menu_at(&mut self, anchor: (f32, f32)) -> bool;
+    fn web_focus_field(&mut self) -> bool;
+    fn web_edit_context(&mut self, mirror: &mut crate::runtime::web_runtime::Mirror) -> Option<bool>;
+    fn web_key(&mut self, event: &rune_json::Value) -> bool;
+    fn web_tab_enter(&mut self, backward: bool) -> bool;
+    fn web_ime(&mut self, event: &rune_json::Value, mirror: &mut crate::runtime::web_runtime::Mirror) -> bool;
+    fn web_edit(&mut self, event: &rune_json::Value, mirror: &mut crate::runtime::web_runtime::Mirror);
+    fn web_field_clipboard(&mut self, key: &str, cut: bool, mirror: &mut crate::runtime::web_runtime::Mirror) -> Option<String>;
+    fn web_secure_replace(&mut self, key: &str, text: String);
+    fn web_autofill(&mut self, key: &str, text: String, secure: bool);
+    fn paste_event(
+        &mut self,
+        clipboard: &crate::clipboard::Client,
+        content: crate::ClipboardContent,
+        image: Option<&JsValue>,
+    );
+    fn take_queued_web_islands(&mut self) -> Vec<super::islands::PendingIsland>;
+}
+
+impl WebAppExt for dyn WebApp + '_ {
+    fn frame(&mut self, dt: f64) -> bool {
+        driver(self, |rt, app| rt.frame(app, dt))
+    }
+
+    fn covered_wake(&mut self) -> bool {
+        driver(self, |rt, app| rt.covered_wake(app))
+    }
+
+    fn poll_hidden(&mut self) -> bool {
+        driver(self, |rt, app| rt.poll_hidden(app))
+    }
+
+    fn resting_wake(&mut self) -> Option<bool> {
+        driver(self, |rt, app| rt.resting_wake(app))
+    }
+
+    fn apply_app_wake(
+        &mut self,
+        input: super::web_math::raf_wake::WebAppWakeInput,
+        poll_scope: impl FnOnce(&mut dyn FnMut() -> Option<bool>) -> Option<bool>,
+    ) -> super::web_math::raf_wake::WebAppWakeOutcome {
+        driver(self, |rt, app| super::web_math::raf_wake::apply_web_app_wake_with(rt, app, input, poll_scope))
+    }
+
+    fn clock_advance(&mut self, clock: &mut FrameClock, at: Instant, compositing: bool) -> (bool, f64) {
+        driver(self, |rt, app| clock.advance_core(rt, app, at, compositing))
+    }
+
+    fn content_height(&mut self) -> f32 {
+        driver(self, |rt, app| rt.content_height(app))
+    }
+
+    fn copy_text(&mut self) -> Option<String> {
+        driver(self, |rt, app| rt.copy_text(app))
+    }
+
+    fn cancel_frame_captures(&mut self, error: crate::CaptureError) {
+        driver(self, |rt, app| rt.cancel_frame_captures(app, error));
+    }
+
+    fn cancel_after_presented(&mut self) {
+        driver(self, |rt, app| rt.cancel_after_presented(app));
+    }
+
+    fn apply_init(
+        &mut self,
+        shared: &SharedCore,
+        event: &rune_json::Value,
         viewport_changed: bool,
         pointer_changed: bool,
     ) -> super::web_math::platform_events::InitOutcome {
-        self.driver(|rt, app| {
+        driver(self, |rt, app| {
             super::web_math::platform_events::apply_init(rt, app, shared, event, viewport_changed, pointer_changed)
         })
     }
 
-    pub(super) fn apply_focus(
-        &mut self,
-        event: &serde_json::Value,
-    ) -> super::web_math::platform_events::FocusChange {
-        self.driver(|rt, app| super::web_math::platform_events::apply_focus(rt, app, event))
+    fn set_window_focus(&mut self, focused: bool) {
+        driver(self, |rt, app| { let _ = rt.window_focus(app, focused); });
     }
 
-    pub(super) fn apply_visibility(
+    fn deliver_gpu_resource_reads(
+        &mut self,
+        usage: Option<crate::render::GpuResourceUsage>,
+    ) -> bool {
+        driver(self, |rt, app| rt.deliver_gpu_resource_reads(app, usage))
+    }
+
+    fn set_network_status(&mut self, status: crate::NetworkStatus) -> bool {
+        driver(self, |rt, app| rt.set_network_status(app, status))
+    }
+
+    fn apply_focus(
+        &mut self,
+        event: &rune_json::Value,
+    ) -> super::web_math::platform_events::FocusChange {
+        driver(self, |rt, app| super::web_math::platform_events::apply_focus(rt, app, event))
+    }
+
+    fn apply_native_view_focus_events(
+        &mut self,
+        events: Vec<crate::native_view::focus::PlatformFocusEvent>,
+    ) -> bool {
+        driver(self, |rt, app| rt.apply_native_view_focus_events(app, events))
+    }
+
+    fn apply_visibility(
         &mut self,
         shared: &SharedCore,
-        event: &serde_json::Value,
+        event: &rune_json::Value,
     ) -> super::web_math::platform_events::VisibilityAction {
-        self.driver(|rt, app| super::web_math::platform_events::apply_visibility(rt, app, shared, event))
+        driver(self, |rt, app| super::web_math::platform_events::apply_visibility(rt, app, shared, event))
     }
 
-    pub(super) fn resolve_popup(&mut self, picked: Option<&str>) -> Result<(), crate::PopupMenuError> {
-        self.driver(|rt, app| rt.resolve_popup(app, picked))
+    fn apply_url_change(&mut self, url: &str) -> bool {
+        driver(self, |rt, app| rt.notify_url_change(app, url))
     }
 
-    pub(super) fn pointer_move(&mut self, x: f32, y: f32) {
-        self.driver(|rt, app| rt.pointer_move(app, x, y));
+    fn has_on_service_worker_update(&mut self) -> bool {
+        driver(self, |_, app| app.has_on_service_worker_update())
     }
 
-    pub(super) fn observe_pointer(&mut self, x: f32, y: f32) -> bool {
-        self.driver(|rt, app| rt.observe_pointer(app, x, y))
+    fn apply_service_worker_update(&mut self) -> bool {
+        driver(self, |rt, app| rt.notify_service_worker_update(app))
     }
 
-    pub(super) fn mouse_button(
+    fn apply_popstate(&mut self, url: &str) -> bool {
+        driver(self, |rt, app| rt.notify_popstate(app, url))
+    }
+
+    fn apply_clock_change(&mut self, event: &rune_json::Value) -> bool {
+        driver(self, |rt, app| super::web_math::platform_events::apply_clock_change(rt, app, event))
+    }
+
+    fn resolve_popup(&mut self, picked: Option<&str>) -> Result<(), crate::PopupMenuError> {
+        driver(self, |rt, app| rt.resolve_popup(app, picked))
+    }
+
+    fn pointer_move(&mut self, x: f32, y: f32) {
+        driver(self, |rt, app| rt.pointer_move(app, x, y));
+    }
+
+    fn map_window_point(&mut self, x: f32, y: f32) -> Option<(f32, f32)> {
+        driver(self, |rt, app| rt.map_window_point(app, x, y))
+    }
+
+    fn observe_pointer(&mut self, x: f32, y: f32) -> bool {
+        driver(self, |rt, app| rt.observe_pointer(app, x, y))
+    }
+
+    fn observe_physical_pointer(&mut self, x: f64, y: f64) -> bool {
+        driver(self, |rt, app| rt.observe_physical_pointer(app, x, y))
+    }
+
+    fn has_pointer_map(&mut self) -> bool {
+        driver(self, |_, app| app.has_pointer_map())
+    }
+
+    fn release_off_plane(&mut self, button: crate::PointerButton) -> bool {
+        driver(self, |rt, app| rt.release_off_plane(app, button))
+    }
+
+    fn mouse_button(
         &mut self,
         input: crate::input::host_events::MouseButtonInput,
         control_click: &mut bool,
     ) -> crate::input::host_events::ButtonAction {
-        self.driver(|rt, app| crate::input::host_events::mouse_button_core(rt, app, input, control_click))
+        driver(self, |rt, app| crate::input::host_events::mouse_button_core(rt, app, input, control_click))
     }
 
-    pub(super) fn sync_modifiers(&mut self, mods: &mut winit::keyboard::ModifiersState, next: winit::keyboard::ModifiersState) -> bool {
-        self.driver(|rt, app| crate::input::host_events::sync_modifiers(rt, app, mods, next))
+    fn sync_modifiers(&mut self, mods: &mut rune_window::keyboard::ModifiersState, next: rune_window::keyboard::ModifiersState) -> bool {
+        driver(self, |rt, app| crate::input::host_events::sync_modifiers(rt, app, mods, next))
     }
 
-    pub(super) fn keyboard(
+    fn keyboard(
         &mut self,
-        event: &winit::event::KeyEvent,
-        mods: winit::keyboard::ModifiersState,
+        event: &rune_window::event::KeyEvent,
+        mods: rune_window::keyboard::ModifiersState,
     ) -> bool {
-        self.driver(|rt, app| crate::input::host_events::keyboard(rt, app, event, mods, None, false))
+        driver(self, |rt, app| crate::input::host_events::keyboard(rt, app, event, mods, None, false))
     }
 
-    pub(super) fn touch_at(&mut self, touch: &winit::event::Touch, time: f64) {
-        self.driver(|rt, app| crate::window::touch_core_at(rt, app, touch, time));
+    fn touch_at_with(
+        &mut self,
+        touch: &rune_window::event::Touch,
+        time: f64,
+        telemetry: Option<crate::el::PointerTelemetry>,
+    ) {
+        driver(self, |rt, app| {
+            let prev = rt.replace_pointer_telemetry(telemetry);
+            crate::window::touch_core_at(rt, app, touch, time);
+            let _ = rt.replace_pointer_telemetry(prev);
+        });
     }
 
-    pub(super) fn confirm_touch_hold(&mut self, attempt: crate::machine::Attempt) -> bool {
-        self.driver(|rt, app| rt.confirm_touch_hold(app, attempt))
+    fn confirm_touch_hold(&mut self, attempt: crate::machine::Attempt) -> bool {
+        driver(self, |rt, app| rt.confirm_touch_hold(app, attempt))
     }
 
-    pub(super) fn host_touch_hold(&mut self, id: u64) -> bool {
-        self.driver(|rt, app| rt.host_touch_hold(app, id))
+    fn host_touch_hold(&mut self, id: u64) -> bool {
+        driver(self, |rt, app| rt.host_touch_hold(app, id))
     }
 
-    pub(super) fn web_focus_field(&mut self) -> bool {
-        self.driver(|rt, app| rt.web_focus_field(app))
+    fn touch_handle_grab(&mut self, handle: crate::TouchSelectionHandle, x: f32, y: f32) -> bool {
+        self.rt_mut().touch_handle_grab(handle, x, y)
     }
 
-    pub(super) fn web_edit_context(&mut self, mirror: &mut crate::runtime::web_runtime::Mirror) -> Option<bool> {
-        self.driver(|rt, app| rt.web_edit_context(app, mirror))
+    fn touch_handle_drag(&mut self, x: f32, y: f32) -> bool {
+        driver(self, |rt, app| rt.touch_handle_drag(app, x, y))
     }
 
-    pub(super) fn web_key(&mut self, event: &serde_json::Value) -> bool {
-        self.driver(|rt, app| rt.web_key(app, event))
+    fn touch_handle_release(&mut self) {
+        self.rt_mut().touch_handle_release();
     }
 
-    pub(super) fn web_edit(&mut self, event: &serde_json::Value, mirror: &mut crate::runtime::web_runtime::Mirror) {
-        self.driver(|rt, app| rt.web_edit(app, event, mirror));
+    fn open_selection_text_menu_at(&mut self, anchor: (f32, f32)) -> bool {
+        driver(self, |rt, app| rt.open_selection_text_menu_at(app, anchor))
     }
 
-    pub(super) fn web_secure_replace(&mut self, key: &str, text: String) {
-        self.driver(|rt, app| rt.web_secure_replace(app, key, text));
+    fn web_focus_field(&mut self) -> bool {
+        driver(self, |rt, app| rt.web_focus_field(app))
     }
 
-    pub(super) fn web_autofill(&mut self, key: &str, text: String, secure: bool) {
-        self.driver(|rt, app| rt.web_autofill(app, key, text, secure));
-    }
-}
-
-fn pasted_image_fn(handle: &JsValue) -> impl FnOnce() -> js_sys::Promise + '_ {
-    move || super::input::pasted_image_promise(handle)
-}
-
-/// The only per-state-type structure owned by a running web host.
-pub(super) struct TypedWebApp<S: 'static> {
-    rt: Runtime<S>,
-    shared: Arc<Shared<S>>,
-    compositor: Option<Box<dyn Compositor<S>>>,
-    on_frame_drawn: Option<crate::frame::encoded::OnFrameDrawn<S>>,
-    #[cfg(debug_assertions)]
-    dev_state: Option<crate::app::DevState<S>>,
-}
-
-impl<S: 'static> TypedWebApp<S> {
-    pub(super) fn build_start(
-        mut app: App<S>,
-        window_key: Option<&'static str>,
-        automation: bool,
-        keep_awake: bool,
-        #[cfg(debug_assertions)] restore_key: Option<String>,
-    ) -> StartFn {
-        let use_shared = app.compositor.is_none() && app.on_frame_drawn.is_none() && app.playground.is_none();
-        let initial_shared = std::mem::take(&mut app.web_islands);
-        let families = app.spec.families;
-        let srgb_blend = app.runtime.srgb_blend;
-        let test_id_attribute = app.runtime.test_id_attribute.clone();
-        Box::new(move |fonts, viewport, env, wake, live_wake| {
-            app.spec.fonts = with_fonts(app.spec.fonts, fonts);
-            let observability = crate::frame::stage::HostObservability::new(app.observability.take(), window_key);
-            #[cfg(debug_assertions)]
-            let restored = restore_key.as_deref().and_then(super::dev_state::take_stored);
-            #[cfg(debug_assertions)]
-            let ((mut rt, shared, compositor, on_frame_drawn, spec_fonts), dev_state) = {
-                let _startup = observability.scope_stages(None);
-                super::super::web_math::start_web_runtime_with_dev_state(
-                    app, viewport, env, wake.clone(), live_wake, restored,
-                )
-            };
-            #[cfg(not(debug_assertions))]
-            let (mut rt, shared, compositor, on_frame_drawn, spec_fonts) = {
-                let _startup = observability.scope_stages(None);
-                super::super::web_math::start_web_runtime(app, viewport, env, wake.clone(), live_wake)
-            };
-            rt.core_mut().set_subtree_capture_hosted(true);
-            rt.core_mut().host.keep_awake = keep_awake;
-            rt.core_mut().host.web_automation = automation;
-            let menus = crate::native_menu::MenuGuard::attach(&shared, false);
-            let shortcuts = crate::shortcuts::Guard::attach(&shared, wake, false, false);
-            let boxed: Box<dyn WebApp> = if use_shared {
-                let shared_core = shared.core.clone();
-                let defaults = super::web_math::islands::SharedIslandDefaults {
-                    fonts: spec_fonts,
-                    families,
-                    srgb_blend,
-                    test_id_attribute,
-                    web_automation: automation,
-                    keep_awake,
-                };
-                let shared_rt = super::web_math::islands::SharedIslandRuntime::from_primary(
-                    rt,
-                    shared,
-                    defaults,
-                    #[cfg(debug_assertions)]
-                    dev_state,
-                );
-                Box::new(SharedWebApp {
-                    rt: shared_rt,
-                    shared_core,
-                    initial_shared,
-                })
-            } else {
-                Box::new(TypedWebApp {
-                    rt,
-                    shared,
-                    compositor,
-                    on_frame_drawn,
-                    #[cfg(debug_assertions)]
-                    dev_state,
-                })
-            };
-            StartedWebApp {
-                app: boxed,
-                menus,
-                shortcuts,
-                fonts: spec_fonts,
-                observability,
-            }
-        })
+    fn web_edit_context(&mut self, mirror: &mut crate::runtime::web_runtime::Mirror) -> Option<bool> {
+        driver(self, |rt, app| rt.web_edit_context(app, mirror))
     }
 
-    pub(super) fn pending(mut app: App<S>) -> Result<PendingApp, String> {
-        let shared_islands_unsupported = !app.web_islands.is_empty()
-            && (app.compositor.is_some() || app.on_frame_drawn.is_some() || app.playground.is_some());
-        PendingApp::check(
-            app.has_overlays,
-            !app.open || app.on_window.is_some() || app.on_window_released.is_some(),
-            shared_islands_unsupported,
-        )?;
-        let raw_windows = std::mem::take(&mut app.windows);
-        let mut initial_windows = Vec::with_capacity(raw_windows.len());
-        for window in raw_windows {
-            initial_windows.push(window.into_web_island()?);
-        }
-        let document = app.web_document;
-        let automation = resolve_web_automation(app.web_automation);
-        let embedded = app.web_inline() && !document;
-        let title = app.spec.title;
-        let size = app.spec.size;
-        let canvas_id = app.canvas_id.take();
-        let fit_height = app.fit_content_height;
-        let transparent = app.window_options.transparent;
-        let srgb_blend = app.runtime.srgb_blend;
-        let keep_awake = app.keep_awake;
-        let cpu_first = app.cpu_first;
-        let gpu_loss_policy = app.gpu_loss_policy;
-        let font_urls = std::mem::take(&mut app.font_urls);
-        let late_font_urls = std::mem::take(&mut app.late_font_urls);
-        let on_ready = app.on_ready.take();
-        let same_tab_router = app.same_tab_router.take();
-        let on_gpu_fallback = app.on_gpu_fallback.take();
-        let gpu = app.gpu.take();
-        let compositor_features = app.compositor.as_ref().map_or(wgpu::Features::empty(), |c| c.features());
-        let shared = app.shared.core.clone();
-        #[cfg(debug_assertions)]
-        let dev_state_key = app
-            .dev_state
-            .is_some()
-            .then(|| super::dev_state::storage_key(title, canvas_id.as_deref()));
-        #[cfg(debug_assertions)]
-        let restore_key = dev_state_key.clone();
-        let start = Self::build_start(
-            app,
-            Some("main"),
-            automation,
-            keep_awake,
-            #[cfg(debug_assertions)]
-            restore_key,
-        );
-        Ok(PendingApp {
-            title,
-            size,
-            canvas_id,
-            embedded,
-            document,
-            fit_height,
-            transparent,
-            srgb_blend,
-            keep_awake,
-            cpu_first,
-            gpu_loss_policy,
-            font_urls,
-            late_font_urls,
-            on_ready,
-            same_tab_router,
-            on_gpu_fallback,
-            gpu,
-            compositor_features,
-            shared,
-            initial_windows,
-            #[cfg(debug_assertions)]
-            dev_state_key,
-            start,
-        })
-    }
-}
-
-impl<S: 'static> WebApp for TypedWebApp<S> {
-    fn rt(&self) -> &RuntimeCore { self.rt.core() }
-
-    fn rt_mut(&mut self) -> &mut RuntimeCore { self.rt.core_mut() }
-
-    fn with_driver(&mut self, f: &mut dyn FnMut(&mut RuntimeCore, &mut dyn AppDriver)) {
-        let (core, mut driver) = self.rt.split_mut();
-        f(core, &mut driver);
+    fn web_key(&mut self, event: &rune_json::Value) -> bool {
+        driver(self, |rt, app| rt.web_key(app, event))
     }
 
-    fn drain_updates(&mut self) -> bool {
-        let updates = self.shared.take_updates();
-        let had_updates = !updates.is_empty();
-        for update in updates {
-            self.rt.update_if(update);
-        }
-        had_updates
+    fn web_tab_enter(&mut self, backward: bool) -> bool {
+        driver(self, |rt, app| rt.web_tab_enter(app, backward))
     }
 
-    fn has_compositor(&self) -> bool { self.compositor.is_some() }
-
-    fn compositor_features(&self) -> wgpu::Features {
-        self.compositor.as_ref().map_or(wgpu::Features::empty(), |c| c.features())
+    fn web_ime(&mut self, event: &rune_json::Value, mirror: &mut crate::runtime::web_runtime::Mirror) -> bool {
+        driver(self, |rt, app| rt.web_ime(app, event, mirror))
     }
 
-    fn compositor_animating(&self) -> bool {
-        self.compositor.as_ref().is_some_and(|c| c.animating()) || self.rt.frame.compositor_redraw_requested()
+    fn web_edit(&mut self, event: &rune_json::Value, mirror: &mut crate::runtime::web_runtime::Mirror) {
+        driver(self, |rt, app| rt.web_edit(app, event, mirror));
     }
 
-    fn compositor_draws_own(&self) -> bool {
-        self.compositor.as_ref().is_some_and(|c| c.draws_own())
+    fn web_field_clipboard(&mut self, key: &str, cut: bool, mirror: &mut crate::runtime::web_runtime::Mirror) -> Option<String> {
+        driver(self, |rt, app| rt.web_field_clipboard(app, key, cut, mirror))
     }
 
-    fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool {
-        crate::frame::compositor::render(self.compositor.as_deref_mut(), &mut self.rt, args)
+    fn web_secure_replace(&mut self, key: &str, text: String) {
+        driver(self, |rt, app| rt.web_secure_replace(app, key, text));
     }
 
-    fn release_compositor_gpu(&mut self) {
-        if let Some(c) = self.compositor.as_mut() {
-            c.release_gpu();
-        }
+    fn web_autofill(&mut self, key: &str, text: String, secure: bool) {
+        driver(self, |rt, app| rt.web_autofill(app, key, text, secure));
     }
 
-    fn inspect_frame(&mut self) {
-        if let Some(hook) = self.on_frame_drawn.as_mut() {
-            hook(&self.rt);
-        }
+    fn paste_event(
+        &mut self,
+        clipboard: &crate::clipboard::Client,
+        content: crate::ClipboardContent,
+        image: Option<&JsValue>,
+    ) {
+        clipboard.paste_event_core(self.rt_mut(), content, image.map(pasted_image_fn));
     }
 
-    fn paste_event(&mut self, clipboard: &crate::clipboard::Client, content: crate::ClipboardContent, image: Option<&JsValue>) {
-        clipboard.paste_event(&mut self.rt, content, image.map(pasted_image_fn));
-    }
-
-    #[cfg(debug_assertions)]
-    fn save_dev_state(&self) -> Option<Vec<u8>> {
-        self.dev_state.as_ref().map(|ds| ds.save(&self.rt.state))
-    }
-}
-
-/// Web host adapter for apps and sibling islands that share one state `S` via
-/// [`super::web_math::islands::SharedIslandRuntime`].
-pub(super) struct SharedWebApp<S: 'static> {
-    pub(super) rt: super::web_math::islands::SharedIslandRuntime<S>,
-    pub(super) shared_core: Arc<SharedCore>,
-    pub(super) initial_shared: Vec<(crate::WebIsland<S>, crate::IslandHandle)>,
-}
-
-impl<S: 'static> WebApp for SharedWebApp<S> {
-    fn rt(&self) -> &RuntimeCore { self.rt.rt() }
-    fn rt_mut(&mut self) -> &mut RuntimeCore { self.rt.rt_mut() }
-    fn with_driver(&mut self, f: &mut dyn FnMut(&mut RuntimeCore, &mut dyn AppDriver)) {
-        self.rt.with_driver(f);
-    }
-    fn drain_updates(&mut self) -> bool { self.rt.drain_updates() }
-    fn has_compositor(&self) -> bool { false }
-    fn compositor_features(&self) -> wgpu::Features { wgpu::Features::empty() }
-    fn compositor_animating(&self) -> bool { false }
-    fn compositor_draws_own(&self) -> bool { false }
-    fn render_compositor(&mut self, _args: CompositorFrame<'_>) -> bool { false }
-    fn release_compositor_gpu(&mut self) {}
-    fn inspect_frame(&mut self) {}
-    fn paste_event(&mut self, clipboard: &crate::clipboard::Client, content: crate::ClipboardContent, image: Option<&JsValue>) {
-        clipboard.paste_event_core(self.rt.rt_mut(), content, image.map(pasted_image_fn));
-    }
-    fn state_group(&self) -> Option<u64> { Some(self.rt.state_group()) }
-    fn sync_shared_state(&mut self) -> bool { self.rt.sync_from_shared() }
-    fn install_state_notify(&mut self, notify: Box<dyn Fn(u64)>) { self.rt.set_on_mutate(notify); }
     fn take_queued_web_islands(&mut self) -> Vec<super::islands::PendingIsland> {
-        let mut queued = std::mem::take(&mut self.initial_shared);
-        queued.extend(self.rt.take_queued_islands());
-        if queued.is_empty() {
-            return Vec::new();
-        }
-        queued
+        self.take_queued_erased_web_islands()
             .into_iter()
-            .map(|(island, handle)| {
-                super::islands::pending_from_shared(&self.rt, island, handle, self.shared_core.clone())
-            })
+            .map(super::islands::PendingIsland::from_queued)
             .collect()
     }
-    #[cfg(debug_assertions)]
-    fn save_dev_state(&self) -> Option<Vec<u8>> { self.rt.save_dev_state() }
+}
+fn pasted_image_fn(handle: &JsValue) -> impl FnOnce() -> js_sys::Promise + '_ {
+    move || super::input::pasted_image_promise(handle)
 }

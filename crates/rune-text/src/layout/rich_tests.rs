@@ -3,7 +3,7 @@ use super::*;
 const TOKEN: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const WORDS: &str = "a plain sentence that wraps at spaces across a few short lines";
 
-fn lines(l: &Layout<Ink>) -> Vec<std::ops::Range<usize>> {
+fn lines(l: &BrokenParagraph) -> Vec<std::ops::Range<usize>> {
     l.lines().map(|line| line.text_range()).collect()
 }
 
@@ -68,7 +68,7 @@ fn reference_mono_tab_widening(
         }
         let probe = TextStyle { family: default_family, size: sz, weight: wt, italic: it, ..style };
         let l = ts.layout_rich(" ", &[], probe, scale, None);
-        let col_pt = parley::Cluster::from_byte_index(&l, 0).map_or(0.0, |c| c.advance() / scale);
+        let col_pt = BrokenParagraph::cluster_at_byte(&l, 0).map_or(0.0, |c| c.advance() / scale);
         if col_pt <= 0.0 {
             continue;
         }
@@ -91,7 +91,7 @@ fn mono_tab_widening_scans_spans_linearly_and_preserves_overlap_precedence() {
     let n = 600usize;
     let text = "A\t".repeat(n);
     let spans: Vec<Span> = (0..n).map(|i| Span::new(i * 2, i * 2 + 2).mono().size(12.0)).collect();
-    let tabs = mono_tab_stops(&text, &spans, false);
+    let tabs = mono_tab_stops(&text, &spans, false, DEFAULT_MONO_TAB_COLUMNS);
     assert_eq!(tabs.len(), n);
     let _ = super::super::span_map::take_span_scan_steps();
     let got = ts.mono_tab_widening(&tabs, &spans, style, scale);
@@ -112,7 +112,7 @@ fn mono_tab_widening_scans_spans_linearly_and_preserves_overlap_precedence() {
         Span::new(2, 10).mono().italic(),
         Span::new(0, 6).mono().weight(400.0),
     ];
-    let overlap_tabs = mono_tab_stops(overlap_text, &overlap_spans, false);
+    let overlap_tabs = mono_tab_stops(overlap_text, &overlap_spans, false, DEFAULT_MONO_TAB_COLUMNS);
     let expected = reference_mono_tab_widening(&mut ts, &overlap_tabs, &overlap_spans, style, scale);
     let actual = ts.mono_tab_widening(&overlap_tabs, &overlap_spans, style, scale);
     assert_eq!(actual, expected, "overlapping/unsorted spans must match brute-force tab widening");
@@ -172,7 +172,7 @@ fn layout_rich_scans_spans_linearly_for_routed_and_spacing() {
     let l_flat = ts.layout_rich(mixed, &flat_spans, style, scale, None);
     assert!((l_raw.full_width() - l_flat.full_width()).abs() < 1e-3);
     assert!((l_raw.height() - l_flat.height()).abs() < 1e-3);
-    let line_metrics = |l: &Layout<Ink>| -> Vec<(usize, f32, f32)> {
+    let line_metrics = |l: &BrokenParagraph| -> Vec<(usize, f32, f32)> {
         l.lines()
             .flat_map(|line| line.runs().map(|r| (r.text_range().start, r.font_size(), r.advance())).collect::<Vec<_>>())
             .collect()
@@ -245,7 +245,7 @@ fn letter_spacing_skips_bidi_and_zero_width_format_controls() {
                     unwrapped.full_width(),
                 );
                 let control_byte = "alpha beta".len();
-                let cl = parley::Cluster::from_byte_index(&unwrapped, control_byte).expect("control cluster");
+                let cl = BrokenParagraph::cluster_at_byte(&unwrapped, control_byte).expect("control cluster");
                 assert_eq!(
                     cl.advance(),
                     0.0,
@@ -265,7 +265,7 @@ fn letter_spacing_skips_bidi_and_zero_width_format_controls() {
                 "spanned line with consecutive controls must stay on one line (tracking={tracking}, scale={scale})",
             );
             for offset in [0, 3, 16, 19] {
-                let cl = parley::Cluster::from_byte_index(&sp_single, offset).expect("control cluster");
+                let cl = BrokenParagraph::cluster_at_byte(&sp_single, offset).expect("control cluster");
                 assert_eq!(cl.advance(), 0.0, "spanned control at byte {offset} must have 0 advance");
             }
         }
@@ -354,7 +354,7 @@ fn layout_cut_rich_preserves_pills_inline_images_and_padded_span_boxes() {
             .lines()
             .flat_map(|l| l.items())
             .filter_map(|it| match it {
-                PositionedLayoutItem::InlineBox(b) if b.id & SPAN_BOX != 0 => Some(b.width),
+                PositionedItem::InlineBox(b) if b.id & SPAN_BOX != 0 => Some(b.width),
                 _ => None,
             })
             .sum();
@@ -406,11 +406,11 @@ fn byte_order_ltr_ignores_bidi_override_and_reorders_nothing() {
     }
 
     // Collect visual cluster byte starts left-to-right for both layouts.
-    let visual_bytes = |l: &parley::Layout<Ink>| -> Vec<usize> {
+    let visual_bytes = |l: &crate::BrokenParagraph| -> Vec<usize> {
         let mut out = Vec::new();
         for line in l.lines() {
             for item in line.items() {
-                if let parley::PositionedLayoutItem::GlyphRun(gr) = item {
+                if let crate::PositionedItem::GlyphRun(gr) = item {
                     for c in gr.run().visual_clusters() {
                         let r = c.text_range();
                         if !r.is_empty() {
@@ -445,8 +445,8 @@ fn byte_order_ltr_ignores_bidi_override_and_reorders_nothing() {
     // Caret x positions are monotonically non-decreasing across every char boundary.
     let mut prev_x = -1.0f32;
     for (i, _) in spoof.char_indices().chain(std::iter::once((spoof.len(), '\0'))) {
-        let c = parley::Cursor::from_byte_index(&byte_ord, i, parley::Affinity::Downstream);
-        let x = crate::cursor_geometry(&c, &byte_ord, 1.0).x0 as f32;
+        let c = crate::Cursor::from_byte_index(&byte_ord, i, crate::Affinity::Downstream);
+        let x = crate::cursor_geometry(&c, &byte_ord, 1.0).x0;
         assert!(x >= prev_x - 1e-3, "caret x regressed at byte {i}: {x} < {prev_x}");
         prev_x = x;
     }
@@ -454,8 +454,8 @@ fn byte_order_ltr_ignores_bidi_override_and_reorders_nothing() {
     // Hit-testing midpoints of 'a', 'd', 'e', 'f' returns exact logical bytes in order.
     for ch in ['a', 'b', 'c', 'd', 'e', 'f'] {
         let b = spoof.find(ch).unwrap();
-        let x0 = crate::cursor_geometry(&parley::Cursor::from_byte_index(&byte_ord, b, parley::Affinity::Downstream), &byte_ord, 1.0).x0 as f32;
-        let x1 = crate::cursor_geometry(&parley::Cursor::from_byte_index(&byte_ord, b + 1, parley::Affinity::Downstream), &byte_ord, 1.0).x0 as f32;
+        let x0 = crate::cursor_geometry(&crate::Cursor::from_byte_index(&byte_ord, b, crate::Affinity::Downstream), &byte_ord, 1.0).x0;
+        let x1 = crate::cursor_geometry(&crate::Cursor::from_byte_index(&byte_ord, b + 1, crate::Affinity::Downstream), &byte_ord, 1.0).x0;
         assert!(x1 > x0, "char '{ch}' must have positive LTR advance: {x0}..{x1}");
         let hit = crate::cursor_from_point(&byte_ord, x0 + (x1 - x0) * 0.25, 4.0);
         assert_eq!(hit.index(), b, "clicking left quarter of '{ch}' must hit byte {b}");
@@ -498,7 +498,7 @@ fn byte_order_ltr_keeps_mixed_latin_hebrew_and_arabic_in_logical_order() {
         let mut starts = Vec::new();
         for line in byte_ord.lines() {
             for item in line.items() {
-                if let parley::PositionedLayoutItem::GlyphRun(gr) = item {
+                if let crate::PositionedItem::GlyphRun(gr) = item {
                     for c in gr.run().visual_clusters() {
                         if !c.text_range().is_empty() {
                             starts.push(c.text_range().start);
@@ -532,8 +532,467 @@ fn byte_order_ltr_multi_paragraph_layout_preserves_logical_order() {
     let line2_end = content.find("\nمرحبا").unwrap();
     for (rel, _) in content[line2_start..line2_end].char_indices() {
         let byte = line2_start + rel;
-        let x = flow.caret(byte, parley::Affinity::Downstream, 1.0).x0 as f32;
+        let x = flow.caret(byte, crate::Affinity::Downstream, 1.0).x0;
         assert!(x >= prev_x - 1e-3, "line 2 caret x must not regress at byte {byte}: {x} < {prev_x}");
         prev_x = x;
     }
+}
+#[test]
+fn mono_tab_stops_respects_configured_column_widths() {
+    let nz = |n: u8| std::num::NonZeroU8::new(n).unwrap();
+    // Column 0, mid-stop, exact stop boundary, consecutive tabs, and newline reset.
+    assert_eq!(mono_tab_stops("\tx", &[], true, nz(1)), vec![(0, 1)]);
+    assert_eq!(mono_tab_stops("\tx", &[], true, nz(2)), vec![(0, 2)]);
+    assert_eq!(mono_tab_stops("\tx", &[], true, nz(4)), vec![(0, 4)]);
+    assert_eq!(mono_tab_stops("\tx", &[], true, nz(8)), vec![(0, 8)]);
+
+    assert_eq!(mono_tab_stops("a\tx", &[], true, nz(2)), vec![(1, 1)]);
+    assert_eq!(mono_tab_stops("ab\tx", &[], true, nz(2)), vec![(2, 2)]);
+    assert_eq!(mono_tab_stops("\t\tx", &[], true, nz(2)), vec![(0, 2), (1, 2)]);
+    assert_eq!(mono_tab_stops("a\t\tx", &[], true, nz(3)), vec![(1, 2), (2, 3)]);
+    assert_eq!(mono_tab_stops("a\tb\ncd\t\te", &[], true, nz(8)), vec![(1, 7), (6, 6), (7, 8)]);
+
+    // Proportional text ignores tabs outside inline `Span::mono` runs.
+    assert!(mono_tab_stops("\ta\tb", &[], false, nz(2)).is_empty());
+    let mixed = "hi a\tb\tc end";
+    let spans = [Span::new(3, 8).mono()];
+    assert_eq!(mono_tab_stops(mixed, &spans, false, nz(2)), vec![(4, 1), (6, 1)]);
+    assert_eq!(mono_tab_stops(mixed, &spans, false, nz(4)), vec![(4, 3), (6, 3)]);
+}
+
+#[test]
+fn rich_layout_options_mono_tab_columns_shapes_measures_hit_tests_and_keys_apart() {
+    let nz = |n: u8| std::num::NonZeroU8::new(n).unwrap();
+    let mut ts = TextSystem::default();
+    let style = TextStyle::new(14.0, 400.0).family(Family::Mono);
+    let scale = 2.0;
+
+    let space_layout = ts.layout_rich(" ", &[], style, scale, None);
+    let space_adv = BrokenParagraph::cluster_at_byte(&space_layout, 0)
+        .expect("space cluster")
+        .advance();
+    assert!(space_adv > 0.0, "space advance must be positive");
+
+    // Default `RichLayoutOptions` matches `DEFAULT_MONO_TAB_COLUMNS` (4) and shares the cached Rc.
+    let l_default = ts.layout_rich("\tx", &[], style, scale, None);
+    let l_opt_default = ts.layout_rich_with("\tx", &[], style, scale, None, RichLayoutOptions::new());
+    let l_opt_4 = ts.layout_rich_with(
+        "\tx",
+        &[],
+        style,
+        scale,
+        None,
+        RichLayoutOptions::new().mono_tab_columns(DEFAULT_MONO_TAB_COLUMNS),
+    );
+    assert!(std::rc::Rc::ptr_eq(&l_default, &l_opt_default));
+    assert!(std::rc::Rc::ptr_eq(&l_default, &l_opt_4));
+
+    // `mix_mono_tab_columns` leaves default keys bit-identical and distinguishes non-default widths.
+    let base_key = crate::shape_key("\tx", &[], style, scale, false, &[]);
+    assert_eq!(crate::mix_mono_tab_columns(base_key, DEFAULT_MONO_TAB_COLUMNS), base_key);
+    assert_ne!(crate::mix_mono_tab_columns(base_key, nz(2)), base_key);
+    assert_ne!(crate::mix_mono_tab_columns(base_key, nz(2)), crate::mix_mono_tab_columns(base_key, nz(8)));
+
+    // Tab advances and widths match `columns` spaces for 1, 2, 4, and 8 while keeping `\t` as byte 0..1.
+    for cols in [1u8, 2, 4, 8] {
+        let opts = RichLayoutOptions::new().mono_tab_columns(nz(cols));
+        let laid = ts.layout_rich_with("\tx", &[], style, scale, None, opts);
+        if cols != 4 {
+            assert!(!std::rc::Rc::ptr_eq(&laid, &l_default), "cols={cols} must not collide with default 4");
+        }
+        let tab_cluster = BrokenParagraph::cluster_at_byte(&laid, 0).expect("tab cluster");
+        assert_eq!(tab_cluster.text_range(), 0..1, "tab must remain a single authored byte cluster");
+        let want_tab_adv = space_adv * f32::from(cols);
+        assert!(
+            (tab_cluster.advance() - want_tab_adv).abs() < 0.5,
+            "cols={cols}: tab advance {} != expected {want_tab_adv}",
+            tab_cluster.advance()
+        );
+        let x_cluster = BrokenParagraph::cluster_at_byte(&laid, 1).expect("x cluster");
+        assert_eq!(x_cluster.text_range(), 1..2, "'x' must remain at byte 1..2");
+
+        let spaces = format!("{}x", " ".repeat(usize::from(cols)));
+        let ref_laid = ts.layout_rich(&spaces, &[], style, scale, None);
+        assert!(
+            (laid.full_width() - ref_laid.full_width()).abs() < 0.5,
+            "cols={cols}: full_width {} != spaced {}",
+            laid.full_width(),
+            ref_laid.full_width()
+        );
+
+        // Hit-testing inside the leading quarter and trailing quarter of the widened tab maps to byte 0 / 1.
+        let mid_y = laid.get(0).expect("line 0").metrics().line_height * 0.5;
+        let hit_lead = crate::cursor_from_point(&laid, want_tab_adv * 0.15, mid_y);
+        let hit_trail = crate::cursor_from_point(&laid, want_tab_adv * 0.85, mid_y);
+        assert_eq!(hit_lead.index(), 0, "cols={cols}: leading click in tab must map to byte 0");
+        assert_eq!(hit_trail.index(), 1, "cols={cols}: trailing click in tab must map to byte 1");
+
+        // `measure_with` and `content_widths_with` agree with the expanded space equivalent.
+        let (mw, _) = crate::lend(&mut ts, || crate::measure_with("\tx", &[], style, None, opts));
+        let (sw, _) = crate::lend(&mut ts, || crate::measure(&spaces, &[], style, None));
+        assert!((mw - sw).abs() < 0.5, "cols={cols}: measure_with {mw} != spaced {sw}");
+
+        let (_, max_c) = crate::lend(&mut ts, || crate::content_widths_with("a\tx", &[], style, opts));
+        let fill = usize::from(cols) - (1 % usize::from(cols));
+        let mid_spaces = format!("a{}x", " ".repeat(fill));
+        let (_, ref_max_c) = crate::lend(&mut ts, || crate::content_widths(&mid_spaces, &[], style));
+        assert!((max_c - ref_max_c).abs() < 0.5, "cols={cols}: content_widths_with {max_c} != spaced {ref_max_c}");
+    }
+
+    // Inline `Span::mono` inside proportional text also obeys `mono_tab_columns`.
+    let sans = TextStyle::new(14.0, 400.0);
+    let inline = "x \ty";
+    let mono_span = [Span::new(2, 4).mono()];
+    let w2 = ts.layout_rich_with(inline, &mono_span, sans, 1.0, None, RichLayoutOptions::new().mono_tab_columns(nz(2))).full_width();
+    let w8 = ts.layout_rich_with(inline, &mono_span, sans, 1.0, None, RichLayoutOptions::new().mono_tab_columns(nz(8))).full_width();
+    assert!(w8 > w2 + 10.0, "inline mono span must widen from tab=2 ({w2}) to tab=8 ({w8})");
+}
+
+#[test]
+fn multi_paragraph_layout_honors_and_invalidates_mono_tab_columns() {
+    let nz = |n: u8| std::num::NonZeroU8::new(n).unwrap();
+    let mut ts = TextSystem::default();
+    let style = TextStyle::new(14.0, 400.0).family(Family::Mono);
+    let content = "\tfirst\n\tsecond";
+
+    let spec2 = TextInput {
+        by_paragraph: true,
+        mono_tab_columns: nz(2),
+        ..TextInput::plain(content, &[], style)
+    };
+    let spec8 = TextInput {
+        by_paragraph: true,
+        mono_tab_columns: nz(8),
+        ..TextInput::plain(content, &[], style)
+    };
+    let laid2 = ts.layout_text(&spec2, true, 1.0, Some(600.0), Alignment::Start, None);
+    let laid8 = ts.layout_text(&spec8, true, 1.0, Some(600.0), Alignment::Start, Some(&laid2));
+
+    let x2 = laid2.view().caret(1, crate::Affinity::Downstream, 1.0).x0;
+    let x8 = laid8.view().caret(1, crate::Affinity::Downstream, 1.0).x0;
+    assert!(x8 > x2 * 3.5, "tab=8 caret x ({x8}) must be ~4x tab=2 caret x ({x2}) even when reusing prev layout");
+
+    let line2_byte = content.find("second").unwrap();
+    let x2_b = laid2.view().caret(line2_byte, crate::Affinity::Downstream, 1.0).x0;
+    let x8_b = laid8.view().caret(line2_byte, crate::Affinity::Downstream, 1.0).x0;
+    assert!((x2 - x2_b).abs() < 0.25 && (x8 - x8_b).abs() < 0.25);
+}
+
+#[derive(Debug, PartialEq)]
+struct LineSnap {
+    metrics_debug: String,
+    advance: u32,
+    height: u32,
+    baseline: u32,
+    block_min: u32,
+    block_max: u32,
+    runs: Vec<(std::ops::Range<usize>, u32, u32, u32, u32, Vec<(u32, u32, u32, u32)>)>,
+}
+
+fn snapshot_layout(l: &BrokenParagraph) -> Vec<LineSnap> {
+    l.lines()
+        .map(|line| {
+            let m = line.metrics();
+            let runs = line
+                .items()
+                .filter_map(|item| match item {
+                    crate::PositionedItem::GlyphRun(gr) => {
+                        let glyphs = gr
+                            .glyphs()
+                            .map(|g| (g.id, g.x.to_bits(), g.y.to_bits(), g.advance.to_bits()))
+                            .collect();
+                        Some((
+                            gr.run().text_range(),
+                            gr.run().font_size().to_bits(),
+                            gr.offset().to_bits(),
+                            gr.baseline().to_bits(),
+                            gr.advance().to_bits(),
+                            glyphs,
+                        ))
+                    }
+                    crate::PositionedItem::InlineBox(_) => None,
+                })
+                .collect();
+            LineSnap {
+                metrics_debug: format!("{m:?}"),
+                advance: m.advance.to_bits(),
+                height: m.line_height.to_bits(),
+                baseline: m.baseline.to_bits(),
+                block_min: m.block_min_coord.to_bits(),
+                block_max: m.block_max_coord.to_bits(),
+                runs,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn layout_grid_spec_no_wrap_fast_path_matches_general_parley_path() {
+    let mut ts = TextSystem::default();
+    let samples = [
+        "",
+        "   ",
+        "fn main() { let x = 42 * #1 + 0; }",
+        "trailing spaces   ",
+        "\tindented\tcode\tline",
+        "hard\nbreak",
+        "crlf\r\nbreak",
+        "مرحبا بالعالم 123",
+        "שלום עולם",
+        "fn foo() // שלום 42",
+        "ab\u{202E}cd\u{202C}ef",
+        "e\u{0301} a\u{0300}\u{0323} o\u{0308}",
+        "می\u{200C}خواهم",
+        "🚀 👨‍👩‍👧‍👦 👍🏽 🇺🇸 ❤️ 1️⃣",
+        "-> => != >= fi fl ffi ffl",
+        "日本語テキスト 中文测试 ภาษาไทยทดสอบ",
+    ];
+    let styles = [
+        TextStyle::new(14.0, 400.0).lh(18.0),
+        TextStyle::new(13.0, 400.0).lh(17.0).mono(),
+        TextStyle { family: Family::Named("RuneMissingPerfFont, monospace"), ..TextStyle::new(14.0, 400.0).lh(18.0) },
+    ];
+    let dirs = [TextDir::Fixed(Flow::Ltr), TextDir::Fixed(Flow::Rtl), TextDir::Auto, TextDir::ByteOrder];
+    let color = Color { r: 0.9, g: 0.2, b: 0.3, a: 1.0 };
+
+    for &scale in &[1.0f32, 1.25, 1.5, 2.0] {
+        for &style in &styles {
+            for &sample in &samples {
+                let mut spans = Vec::new();
+                if let Some((mid, _)) = sample.char_indices().nth(2) {
+                    // Color-only span (exercises skipped span_axes / span_spacing fast path).
+                    spans.push(Span::new(0, mid).color(color));
+                    if let Some((end, _)) = sample.char_indices().nth(5) {
+                        spans.push(Span::new(mid, end).bold().italic());
+                    }
+                }
+                for &dir in &dirs {
+                    let input = TextInput { dir, ..TextInput::plain(sample, &spans, style) };
+                    let expected = ts.layout_for_spec(&input, scale, None, Alignment::Start);
+                    let cached_before = ts.cached_layout_count();
+                    let actual = ts.layout_grid_spec(&input, scale, None, Alignment::Start);
+                    assert_eq!(ts.cached_layout_count(), cached_before, "layout_grid_spec must not insert into shared cache");
+                    assert!(ts.layout_id(&actual).is_none(), "layout_grid_spec must not stamp layout_ids");
+                    assert_eq!(
+                        actual.full_width().to_bits(),
+                        expected.full_width().to_bits(),
+                        "full_width mismatch: sample={sample:?} scale={scale} dir={dir:?}",
+                    );
+                    assert_eq!(
+                        actual.width().to_bits(),
+                        expected.width().to_bits(),
+                        "width mismatch: sample={sample:?} scale={scale} dir={dir:?}",
+                    );
+                    assert_eq!(
+                        snapshot_layout(&actual),
+                        snapshot_layout(&expected),
+                        "layout mismatch: sample={sample:?} scale={scale} dir={dir:?}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn load_installed_caches_named_family_lists_across_rows() {
+    let mut ts = TextSystem::default();
+    let style = TextStyle { family: Family::Named("RuneMissingPerfFontA, RuneMissingPerfFontB"), ..TextStyle::new(14.0, 400.0) };
+    let base_parses = ts.font_state.installed_list_parses;
+    for k in 0..8 {
+        let line = format!("row {k} with repeated named family list");
+        let input = TextInput::plain(&line, &[], style);
+        let layout = ts.layout_grid_spec(&input, 1.0, None, Alignment::Start);
+        assert_eq!(layout.len(), 1);
+    }
+    assert_eq!(ts.font_state.installed_list_parses - base_parses, 1, "repeated Family::Named list must be parsed once");
+}
+
+#[test]
+fn layout_grid_spec_clears_stale_layout_id_on_reused_address() {
+    let mut ts = TextSystem::default();
+    let style = TextStyle::new(14.0, 400.0).lh(18.0);
+    let mut freed_addrs = rune_core::HashSet::default();
+    // Shape and release cached layouts via `drop_shaped()`, mirroring the Linux fallback-load
+    // path that clears `TextSystem::layouts` while leaving stale stamps in `layout_ids`.
+    for round in 0..8 {
+        for i in 0..32 {
+            let text = format!("stamped cached layout round {round} item {i}");
+            let input = TextInput::plain(&text, &[], style);
+            let l = ts.layout_for_spec(&input, 1.0, None, Alignment::Start);
+            assert!(ts.layout_id(&l).is_some());
+            freed_addrs.insert((&*l as *const BrokenParagraph) as usize);
+        }
+        ts.drop_shaped();
+    }
+    // Also exercise freed owned layouts (`layout_live_spec`) whose addresses remain stamped.
+    for i in 0..32 {
+        let text = format!("stamped live layout {i}");
+        let input = TextInput::plain(&text, &[], style);
+        let l = ts.layout_live_spec(&input, 1.0, None, Alignment::Start);
+        assert!(ts.layout_id(&l).is_some());
+        freed_addrs.insert((&*l as *const BrokenParagraph) as usize);
+    }
+
+    let mut reused = 0usize;
+    let mut kept = Vec::with_capacity(256);
+    for i in 0..256 {
+        let text = format!("grid row {i}");
+        let input = TextInput::plain(&text, &[], style);
+        let actual = ts.layout_grid_spec(&input, 1.0, None, Alignment::Start);
+        let addr = (&*actual as *const BrokenParagraph) as usize;
+        assert!(
+            ts.layout_id(&actual).is_none(),
+            "layout_grid_spec must not inherit a stale layout_id on reused address {addr:#x}",
+        );
+        if freed_addrs.contains(&addr) {
+            reused += 1;
+        }
+        kept.push(actual);
+    }
+    assert!(reused > 0, "expected allocator to reuse at least one freed BrokenParagraph slot");
+    drop(kept);
+}
+
+#[test]
+fn layout_rich_l0_front_cache_is_aba_safe_and_invalidates_cleanly() {
+    let mut ts = TextSystem::default();
+    let style = TextStyle::new(14.0, 400.0).lh(18.0);
+
+    // Warm L0 with a heap-allocated short string, drop it, and reuse a different string of equal
+    // length (which often reuses the exact heap address): exact-content comparison must miss.
+    let s1 = String::from("alpha beta gamma");
+    let l1 = ts.layout_rich(&s1, &[], style, 1.0, None);
+    let l1_hit = ts.layout_rich(&s1, &[], style, 1.0, None);
+    assert!(Rc::ptr_eq(&l1, &l1_hit), "repeated short plain layout must hit L0 -> L1");
+    drop(s1);
+
+    let s2 = String::from("omega theta zeta");
+    let l2 = ts.layout_rich(&s2, &[], style, 1.0, None);
+    assert!(!Rc::ptr_eq(&l1, &l2), "different content at potentially reused address must never alias");
+
+    // Different width/scale/style must also miss L0 cleanly.
+    let l2_narrow = ts.layout_rich(&s2, &[], style, 1.0, Some(40.0));
+    assert!(!Rc::ptr_eq(&l2, &l2_narrow));
+    let l2_2x = ts.layout_rich(&s2, &[], style, 2.0, None);
+    assert!(!Rc::ptr_eq(&l2, &l2_2x));
+
+    // drop_shaped invalidates L0 and produces a fresh layout.
+    ts.drop_shaped();
+    let l2_after = ts.layout_rich(&s2, &[], style, 2.0, None);
+    assert!(!Rc::ptr_eq(&l2_2x, &l2_after));
+}
+
+#[test]
+fn mono_tab_stops_ignores_non_char_boundary_ranges() {
+    let nz = |n: u8| std::num::NonZeroU8::new(n).unwrap();
+    let text = "é\tx"; // 'é' is bytes 0..2, '\t' is byte 2, 'x' is byte 3.
+    let full = vec![(2, 3)];
+
+    // Invalid non-mono override ending inside 'é' must not split off 1..4 and drop the tab.
+    let bad_sans = [SpanStyle::new(0, 1).family(SpanFamily::Sans)];
+    assert_eq!(mono_tab_stops_with_styles(text, &[], &bad_sans, true, nz(4)), full);
+
+    // Invalid mono span starting inside 'é' is ignored and must not poison valid 2..4.
+    let spans = [Span::new(1, 3).mono(), Span::new(2, 4).mono()];
+    assert_eq!(mono_tab_stops(text, &spans, false, nz(4)), vec![(2, 4)]);
+    assert!(mono_tab_stops(text, &[Span::new(1, 4).mono()], false, nz(4)).is_empty());
+
+    // Invalid ranges alongside a valid non-mono override (SpanMap path) are also ignored.
+    let mixed = [
+        SpanStyle::new(3, 4).family(SpanFamily::Sans),
+        SpanStyle::new(1, 3).family(SpanFamily::Sans),
+        SpanStyle::new(1, 2).family(SpanFamily::Mono),
+    ];
+    assert_eq!(mono_tab_stops_with_styles(text, &[], &mixed, true, nz(4)), full);
+}
+
+#[test]
+fn content_widths_ascii_and_padded_code_match_full_layout_zero_ulp() {
+    const INTER: &[u8] = include_bytes!("../../../rune/assets/Inter-Regular.ttf");
+    const PLEX: &[u8] = include_bytes!("../../../rune/assets/IBMPlexMono-Regular.ttf");
+    let oracle = |ts: &mut TextSystem, s: &str, spans: &[Span], ss: &[SpanStyle], st: TextStyle, o: RichLayoutOptions| {
+        (ts.layout_rich_styled(s, spans, ss, st, 1.0, Some(0.0), o).width(), ts.layout_rich_styled(s, spans, ss, st, 1.0, None, o).width())
+    };
+    let bits = |w: (f32, f32)| (w.0.to_bits(), w.1.to_bits());
+    let (mut fast, mut cold) = (TextSystem::default(), TextSystem::default());
+    let base = TextStyle::new(14.0, 400.0);
+    let tnum = TextStyle { features: "'tnum' 1", ..base };
+    let styles = [base, tnum, base.tracking(1.25), base.tracking(-0.35), base.tracking(-20.0), TextStyle { family: Family::Mono, ..TextStyle::new(13.0, 400.0) }];
+    let samples = [
+        "", "Key", "   ", "abc   ", "   abc   ", "a   b   c", "AVATAR To Wa 0123456789",
+        "Component 12.3", "64 KiB", "Verified", "Verified invariant for row 42 in section 7",
+        "Prefix Verified invariant for row 99 in section 3", "office waffle",
+        "a-1", "-1", " -1", "foo-bar", "a-$1", "a/b/c", "fn(x)", "(x)", "a?b", "a?\"", "a\tb\tc",
+    ];
+    let opts_list = [
+        RichLayoutOptions::new(), RichLayoutOptions::new().wrap_anywhere(),
+        RichLayoutOptions::new().direction(Direction::Ltr), RichLayoutOptions::new().direction(Direction::Rtl),
+        RichLayoutOptions::new().byte_order(true), RichLayoutOptions::new().align(Alignment::Center),
+    ];
+    for st in styles {
+        for o in opts_list {
+            for &s in &samples {
+                let want = bits(oracle(&mut cold, s, &[], &[], st, o));
+                if let Some(got) = fast.try_content_widths_plain_ascii(s, st, o, None) { assert_eq!(bits(got), want, "fast {s:?} {st:?} {o:?}"); }
+                assert_eq!(bits(fast.content_widths_styled(s, &[], &[], st, o)), want, "styled {s:?} {st:?} {o:?}");
+            }
+        }
+    }
+    assert!(fast.try_content_widths_plain_ascii("Component 12.3", base, RichLayoutOptions::new(), None).is_some());
+    let (multi_sp, multi_ss, multi_s) = ([Span::new(0, 6).bold(), Span::new(7, 13).italic()], [SpanStyle::new(0, 6).letter_spacing(1.5)], "Prefix middle suffix   ");
+    let (mut batch_ts, want_m) = (TextSystem::default(), bits(oracle(&mut cold, multi_s, &multi_sp, &multi_ss, base, RichLayoutOptions::new())));
+    crate::lend(&mut batch_ts, || crate::with_content_widths(|b| {
+        assert_eq!(bits(b.content_widths(multi_s, &multi_sp, &multi_ss, base, RichLayoutOptions::new())), want_m);
+        for r in 1..=12 {
+            let cell = format!("Verified invariant for row {r} in section 3");
+            assert_eq!(bits(b.content_widths(&cell, &[], &[], tnum, RichLayoutOptions::new())), bits(oracle(&mut cold, &cell, &[], &[], tnum, RichLayoutOptions::new())), "batch {cell:?}");
+        }
+    }));
+    let (open, close) = ("\u{202f}\u{202f}\u{2066}", "\u{2069}\u{202f}\u{202f}");
+    let check_code = |ts: &mut TextSystem, rf: &mut TextSystem, st: TextStyle, o: RichLayoutOptions, pad_sz: Option<f32>, pad_ls: Option<f32>, feats: &[([u8; 4], u16)], inner: &str, expect_hit: bool| {
+        let full = format!("{open}{inner}{close}");
+        let (e, tot) = (open.len() + inner.len(), full.len());
+        let (mut l, mut tr, mut cd) = (Span::new(0, open.len()), Span::new(e, tot), Span::new(open.len(), e).mono());
+        (l.size, tr.size, cd.weight, cd.size) = (pad_sz, pad_sz, Some(400.0), Some(12.5));
+        let spans = [l, tr, cd];
+        let mut ss = Vec::new();
+        if let Some(ls) = pad_ls { ss.push(SpanStyle::new(0, 6).letter_spacing(ls)); }
+        if !feats.is_empty() { ss.push(SpanStyle::new(open.len(), e).features(feats.iter().copied())); }
+        if let Some(ls) = pad_ls { ss.push(SpanStyle::new(tot - 6, tot).letter_spacing(ls)); }
+        let want = bits(oracle(rf, &full, &spans, &ss, st, o));
+        let p = crate::layout::rich::PaddedCodeParams { style: st, pad_size: pad_sz, pad_letter_spacing: pad_ls, code_weight: Some(400.0), code_size: Some(12.5), code_features: feats, options: o };
+        let got = ts.content_widths_padded_ascii_code(&full, p);
+        if expect_hit { assert_eq!(bits(got.expect("expected padded-code fast-path hit")), want, "code {inner:?}"); } else { assert!(got.is_none(), "expected miss for {inner:?}"); }
+        let got_b = crate::lend(ts, || crate::with_content_widths(|b| {
+            b.content_widths_padded_ascii_code(&full, st, pad_sz, pad_ls, Some(400.0), Some(12.5), feats, o)
+                .unwrap_or_else(|| b.content_widths(&full, &spans, &ss, st, o))
+        }));
+        assert_eq!(bits(got_b), want, "code batch {inner:?}");
+    };
+    // Brand-new cold `TextSystem`: must hit on the very first call for both `Auto` and `Ltr` (`BidiLevel(2)` + 187 B warmup) without poisoning the cache.
+    let mut ref_mix = TextSystem::new_local(&[INTER, PLEX], ("Inter", "IBM Plex Mono"));
+    for o in [RichLayoutOptions::new(), RichLayoutOptions::new().direction(Direction::Ltr)] {
+        let mut cold_mix = TextSystem::new_local(&[INTER, PLEX], ("Inter", "IBM Plex Mono"));
+        check_code(&mut cold_mix, &mut ref_mix, tnum, o, None, Some(0.5), &[], "key_0_0", true);
+        let s0 = cold_mix.shaped;
+        check_code(&mut cold_mix, &mut ref_mix, tnum, o, None, Some(0.5), &[], "key_40_11", true);
+        assert_eq!(cold_mix.shaped, s0, "second padded-code call must hit cache under {o:?}");
+    }
+    let mut mix = TextSystem::new_local(&[INTER, PLEX], ("Inter", "IBM Plex Mono"));
+    for (pad_sz, pad_ls, feats) in [(None, Some(0.5), &[][..]), (Some(8.0), None, &[][..]), (Some(0.0), None, &[][..]), (None, Some(0.25), &[(*b"zero", 1)][..])] {
+        for inner in ["key_0_0", "key_40_11", "inline_code_0", "123", "a", "a_b.c/d"] { check_code(&mut mix, &mut ref_mix, tnum, RichLayoutOptions::new(), pad_sz, pad_ls, feats, inner, true); }
+        for inner in ["a-b", "a b"] { check_code(&mut mix, &mut ref_mix, tnum, RichLayoutOptions::new(), pad_sz, pad_ls, feats, inner, false); }
+    }
+    // `Family::Mono` body with `pad_size == code_size` and differing `code_features` must not capture `CLOSE`'s table.
+    let (mut mono_ts, mut ref_mono) = (TextSystem::new_local(&[INTER], ("Inter", "Inter")), TextSystem::new_local(&[INTER], ("Inter", "Inter")));
+    let mono_body = TextStyle { family: Family::Mono, ..base };
+    for feats in [&[][..], &[(*b"kern", 0)][..], &[(*b"liga", 0), (*b"kern", 0)][..]] {
+        for inner in ["AVATAR", "ToWa", "key_0_0"] { check_code(&mut mono_ts, &mut ref_mono, mono_body, RichLayoutOptions::new(), Some(12.5), None, feats, inner, true); }
+    }
+    let (sc, huge) = (crate::measure::cache::scope_of(&mono_ts), vec![(*b"zero", 1u16); 2048]);
+    let put = |sz: f32, fs: &[([u8; 4], u16)]| crate::measure::cache::padded_code_insert(sc, crate::measure::cache::PaddedCodeKeyRef::new(TextStyle::new(sz, 400.0), None, None, None, None, fs, RichLayoutOptions::new()).to_owned(), None);
+    put(14.0, &huge);
+    for i in 0..40u32 { put(10.0 + i as f32 * 0.25, &huge[..300]); }
+    assert!(crate::measure::cache::cache_gauge_bytes_for_test() <= 128 << 10);
 }

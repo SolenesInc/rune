@@ -309,7 +309,7 @@ fn a_duplicate_matched_id_matches_the_last_one_and_warns() {
     rt.frame(0.0);
     let warnings = rt.commit.key_warnings().unwrap();
     assert!(warnings.len() == 1 && warnings[0].contains("duplicate matched id \"tile\""), "{warnings:?}");
-    let b = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("b")).unwrap().id;
+    let b = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("b")).unwrap().id;
     assert_eq!(rt.motion.matched_ids(), [b]);
 }
 
@@ -483,7 +483,7 @@ fn an_exit_in_a_frozen_subtree_finishes_after_resuming() {
 #[test]
 fn a_node_unmounted_at_once_in_a_scaled_subtree_drops_its_clock() {
     let mut rt = Lab::at(1.0, 0.5).runtime();
-    let badge = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("badge")).unwrap().id;
+    let badge = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some("badge")).unwrap().id;
     assert_eq!(rt.scene.store().node_time_scale(badge), 0.5);
     lab_set(&mut rt, |s| s.badge = false);
     rt.settle_all();
@@ -759,49 +759,4 @@ fn memo_root_motion_overrides_invalidate_reuse_when_changed() {
     rt.frame(1.0 / 120.0);
     let w = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("card")).unwrap().rect[2];
     assert!((w - 200.0).abs() < 0.1, "updated frame_motion on memo root took effect, got {w}");
-}
-
-#[test]
-fn fork_a_travelling_exit_asked_to_leave_opaque_slides_out_whole_while_one_in_place_fades() {
-    fn view(s: &(bool, Transition), _: &mut Cx<(bool, Transition)>) -> El {
-        col().size(200.0, 100.0).clip_rounded(0.0).children(s.0.then(|| el().key("page").size(200.0, 100.0)
-            .transition(s.1)))
-    }
-    let leaving = |transition, travel: f32| {
-        let mut rt = Runtime::new((true, transition), view, (200.0, 100.0), Env { scale: 1.0, system_dark: true });
-        rt.frame(0.0);
-        rt.state.0 = false; rt.invalidate(); rt.frame(0.0);
-        let mut seen = Vec::new();
-        for _ in 0..120 {
-            rt.frame(1.0 / 60.0);
-            if let Some(e) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("page")) {
-                seen.push((e.rect[0], e.opacity));
-            }
-        }
-        (seen, travel)
-    };
-    for travel in [-200.0, -700.0] {
-        let (slid, _) = leaving(Transition::offset(travel, 0.0).leaves_opaque(), travel);
-        assert!(slid.len() > 2 && slid.iter().all(|&(_, op)| op == 1.0), "slides {travel} out whole: {slid:?}");
-        assert!(slid.windows(2).all(|w| w[1].0 <= w[0].0) && slid.last().unwrap().0 < -150.0, "travels out: {slid:?}");
-    }
-    let (faded, _) = leaving(Transition::scale(0.92).leaves_opaque(), 0.0);
-    assert!(faded.iter().any(|&(_, op)| op < 0.5), "an exit in place still fades: {faded:?}");
-}
-
-#[test]
-fn fork_a_child_that_asked_for_no_motion_leaves_at_once_under_its_parents_child_exit() {
-    fn view(shown: &bool, _: &mut Cx<bool>) -> El {
-        let children = shown.then(|| [
-            el().key("page").size(100.0, 100.0),
-            el().key("still").size(100.0, 100.0).transition(Transition::none()),
-        ]);
-        crate::row().size(200.0, 100.0).child_exit(Transition::offset(-200.0, 0.0).fade_last(0.01)).children(children.into_iter().flatten())
-    }
-    let mut rt = Runtime::new(true, view, (200.0, 100.0), Env { scale: 1.0, system_dark: true });
-    rt.frame(0.0);
-    rt.state = false; rt.invalidate(); rt.frame(0.0); rt.frame(1.0 / 60.0);
-    let leaving = |key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key));
-    assert!(leaving("page"), "the page leaves the way its parent says");
-    assert!(!leaving("still"), "the child that asked for no motion is gone at once");
 }

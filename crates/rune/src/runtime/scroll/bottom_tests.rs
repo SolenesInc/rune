@@ -62,7 +62,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
     let pane = if s.root_instant { pane.instant_changes() } else { pane };
     let pane = match s.banner { Some(h) => pane.child(el().key("banner").w_full().h(h)), None => pane };
     let root = pane.child(scroll.child(stack))
-        .child(el().key("jump").w_full().h(40.0).on_press_tx(|s: &mut Chat, tx| {
+        .child(el().key("jump").w_full().h(40.0).on_press(|s: &mut Chat, tx: &mut Tx| {
             if s.instant { tx.scroll_to_bottom_instant("stack") } else { tx.scroll_to_bottom("scroll") }
         }));
     // A dock under the list that grows and shrinks with no row coming in.
@@ -190,7 +190,7 @@ fn far_under_a_frame_counts_the_frames_height() {
 
 /// A scroll to the bottom asked for while the window is covered (or hidden) waits for the
 /// frame that uncovers it, which settles: that frame shows the bottom, with no glide after.
-/// (Settling lands a sticky viewport already on its way to the end; this one isn't sticky.)
+/// (Settling already pins a sticky viewport; this one isn't.)
 #[test]
 fn a_scroll_asked_while_covered_lands_when_it_uncovers() {
     let mut rt = chat(Chat { rows: 40, loose: true, ..Default::default() });
@@ -209,30 +209,6 @@ fn a_scroll_asked_while_covered_lands_when_it_uncovers() {
     rt.frame(1.0 / 120.0);
     assert!(bottom_gap(&rt).abs() < 0.05, "the uncovering frame shows the bottom: {}", bottom_gap(&rt));
     assert!(!rt.animating, "with no glide left to play");
-}
-
-/// Settling (a window shown again) leaves a sticky viewport the hand scrolled away from
-/// where it is, and lands one gliding back to its end at the end.
-#[test]
-fn fork_settling_keeps_a_reader_off_the_end_and_lands_a_glide_to_it() {
-    let mut rt = chat(Chat { rows: 40, ..Default::default() });
-    for _ in 0..5 {
-        rt.wheel(100.0, 100.0, 300.0);
-        rt.frame(1.0 / 120.0);
-    }
-    for _ in 0..60 { rt.frame(1.0 / 120.0); }
-    let read = bottom_gap(&rt);
-    assert!(read < -1000.0, "reading far up: {read}");
-    rt.settle_all();
-    rt.frame(0.0);
-    assert_eq!(bottom_gap(&rt), read, "the settled frame keeps the reader's place");
-    press(&mut rt, "jump");
-    rt.frame(1.0 / 120.0);
-    assert!(bottom_gap(&rt) < -1.0 && rt.animating, "gliding back: {}", bottom_gap(&rt));
-    rt.settle_all();
-    rt.frame(0.0);
-    assert!(bottom_gap(&rt).abs() < 0.05, "the settled frame lands the glide at the end: {}", bottom_gap(&rt));
-    assert!(!rt.animating);
 }
 
 #[test]
@@ -312,7 +288,7 @@ fn glides_to_the_exact_bottom_of_a_virtual_list() {
         rt.wheel(100.0, 100.0, 2000.0);
         rt.frame(1.0 / 120.0);
     }
-    assert!(rt.tree.nodes.iter().all(|n| n.key.as_deref() != Some("r599")), "the tail is unmounted while reading the top");
+    assert!(rt.tree.iter_nodes().all(|n| n.key.as_deref() != Some("r599")), "the tail is unmounted while reading the top");
     press(&mut rt, "jump");
     for _ in 0..240 { rt.frame(1.0 / 120.0); }
     assert!(bottom_gap(&rt).abs() < 0.05, "{}", bottom_gap(&rt));
@@ -322,7 +298,7 @@ fn glides_to_the_exact_bottom_of_a_virtual_list() {
 
 fn max(rt: &Runtime<Chat>) -> f64 {
     let i = rt.scroll_viewport("scroll").unwrap();
-    rt.scroll.scrolls[&rt.tree.nodes[i].id].max
+    rt.scroll.scrolls[&rt.tree.node(i).id].max
 }
 
 /// Reads far up a virtual list whose unmounted tail rows are much taller than the estimate.
@@ -333,7 +309,7 @@ fn far_from_a_tall_tail(state: Chat) -> Runtime<Chat> {
         rt.frame(1.0 / 120.0);
     }
     for _ in 0..30 { rt.frame(1.0 / 120.0); }
-    assert!(rt.tree.nodes.iter().all(|n| n.key.as_deref() != Some("r599")), "the tail is unmounted");
+    assert!(rt.tree.iter_nodes().all(|n| n.key.as_deref() != Some("r599")), "the tail is unmounted");
     rt
 }
 
@@ -370,11 +346,11 @@ fn a_glide_measures_the_virtual_tail_before_it_starts() {
 
 fn scroll_state<'a>(rt: &'a Runtime<Chat>, key: &str) -> &'a ScrollState {
     let i = rt.scroll_viewport(key).unwrap();
-    &rt.scroll.scrolls[&rt.tree.nodes[i].id]
+    &rt.scroll.scrolls[&rt.tree.node(i).id]
 }
 
 fn page_height(rt: &Runtime<Chat>, key: &str) -> f64 {
-    f64::from(rt.tree.nodes[rt.scroll_viewport(key).unwrap()].local.h * 0.9)
+    f64::from(rt.node_local(rt.scroll_viewport(key).unwrap()).h * 0.9)
 }
 
 fn key(rt: &mut Runtime<Chat>, key: crate::Key) {
@@ -450,7 +426,7 @@ fn tx_scroll_page_pages_a_viewport_and_repins_its_end() {
 fn tx_scroll_page_finds_the_list_of_a_key_inside_a_virtual_row() {
     let mut rt = chat(Chat { rows: 600, virtualized: true, ..Default::default() });
     let (bottom, page) = (max(&rt), page_height(&rt, "scroll"));
-    assert!(rt.tree.nodes.iter().all(|n| n.key.as_deref() != Some("r0")), "the head is unmounted");
+    assert!(rt.tree.iter_nodes().all(|n| n.key.as_deref() != Some("r0")), "the head is unmounted");
     rt.update_if(|_, tx| { tx.scroll_page("r599", -3); false });
     rt.frame(1.0 / 120.0);
     // Rows mounting on the way measure against their estimate, which moves the extent a little.
@@ -513,7 +489,7 @@ fn send(lines: usize) -> Sent {
     enter(&mut rt);
     let mut ys: Vec<Vec<f32>> = shown.iter().map(|k| vec![before[k][1]]).collect();
     let (mut grew_until, mut frames) = (0, 0);
-    while frames < 600 && (frames < 2 || rt.animating) {
+    while frames < 600 && (frames < 2 || rt.animating || rt.wake_deadline().is_some()) {
         rt.frame(1.0 / 120.0);
         frames += 1;
         if growing(&rt) { grew_until = frames; }
@@ -797,7 +773,7 @@ fn a_send_on_reflow_motion_never_dips() {
         s.rows += 1;
     });
     let mut ys = vec![before];
-    while ys.len() < 400 && (ys.len() < 3 || rt.animating) {
+    while ys.len() < 400 && (ys.len() < 3 || rt.animating || rt.wake_deadline().is_some()) {
         rt.frame(1.0 / 120.0);
         ys.push(rects(&rt)["r38"][1]);
     }
@@ -812,7 +788,7 @@ fn a_send_on_reflow_motion_never_dips() {
         s.rows += 1;
     });
     let mut ys = vec![before];
-    while ys.len() < 400 && (ys.len() < 3 || rt.animating) {
+    while ys.len() < 400 && (ys.len() < 3 || rt.animating || rt.wake_deadline().is_some()) {
         rt.frame(1.0 / 120.0);
         ys.push(rects(&rt)["r38"][1]);
     }
@@ -833,7 +809,7 @@ fn split_frames_and_drawn_layout_follow_slack_to_rest() {
     enter(&mut rt);
     let mut ys = vec![y0];
     let mut frames = 0;
-    while frames < 360 && (frames < 2 || rt.animating) {
+    while frames < 360 && (frames < 2 || rt.animating || rt.wake_deadline().is_some()) {
         rt.frame_split(0.5 / 120.0, 0.5 / 120.0);
         frames += 1;
         let r0 = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("r0")).unwrap();

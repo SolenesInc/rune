@@ -1,18 +1,53 @@
 //! Flowcharts: the parser for `graph`/`flowchart` sources and their drawing on [`crate::layout::draw`].
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use rune::Color;
 
 use crate::canvas::parts::Names;
 use crate::canvas::{Canvas, Scene, measure_balanced};
-use crate::layout::draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, layered_canvas, node_size};
+use crate::layout::draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, layered_canvas_with_rect_radius, node_size};
 use crate::error::{ParseFail, Skipped, SourceLine};
-use crate::layout::layered::{MAX_MINLEN, Spacing};
+use crate::layout::layered::Spacing;
 use crate::{
-    Cur, DiagramStyle, EdgeStyle, Hover, MAX_DEPTH, NodeStyle, StyleSheet, clean, clean_quoted,
-    keyword, parse_edge_style_props, parse_title_rest, statements,
+    Cur, DiagramStyle, EdgeStyle, Hover, MAX_DEPTH, NodeStyle, StyleSheet, clean_quoted, keyword,
+    parse_edge_style_props, parse_title_rest, statements,
 };
+
+mod lex;
+
+pub(crate) use lex::{ident, link, shape};
+use lex::{NodeRef, group_into};
+
+const FX_MUL: u64 = 0xf135_7aea_2e62_a9c5;
+
+/// Fast non-cryptographic hasher for internal bounded `usize` edge and node indices. Kept local so
+/// `tools/mermaid-wasm` can compile `graph/flowchart.rs` directly without depending on
+/// `rune-core`.
+#[derive(Default)]
+struct IndexHasher(u64);
+
+impl Hasher for IndexHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_add(u64::from(b)).wrapping_mul(FX_MUL);
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = self.0.wrapping_add(i as u64).wrapping_mul(FX_MUL);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
+
+type IndexMap<V> = HashMap<usize, V, BuildHasherDefault<IndexHasher>>;
 
 #[derive(Debug)]
 pub(crate) struct Node {
@@ -41,7 +76,7 @@ pub(crate) struct Flowchart {
 }
 
 /// `header` is what follows `graph`/`flowchart` on its line; `body` the remaining lines.
-pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: usize) -> Result<Flowchart, ParseFail> {
+pub(crate) fn parse<'a>(header: SourceLine<'a>, body: &[SourceLine<'a>], max_items: usize) -> Result<Flowchart, ParseFail> {
     let (dir, rest) = header.text.trim_start().split_once(|c: char| c.is_whitespace() || c == ';').unwrap_or((header.text.trim(), ""));
     // A direction it doesn't know reads top-down.
     let dir = Dir::parse(dir).unwrap_or(Dir::Down);
@@ -49,9 +84,13 @@ pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: 
         f: Flowchart { title: None, dir, nodes: Vec::new(), edges: Vec::new(), subgraphs: Vec::new() },
         ids: HashMap::new(),
         stack: Vec::new(),
+        ref_items: Vec::new(),
+        group_nodes: Vec::new(),
+        group_offs: Vec::new(),
+        chain_links: Vec::new(),
         styles: StyleSheet::default(),
         default_edge_style: EdgeStyle::default(),
-        edge_styles: HashMap::new(),
+        edge_styles: HashMap::default(),
         edge_ids: HashSet::new(),
         max_items,
         limit: None,
@@ -79,7 +118,7 @@ pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: 
         }
         e.style = st;
     }
-    resolve_subgraph_endpoints(&mut p.f);
+    resolve_subgraph_endpoints(&mut p.f, &p.ids);
     if p.f.nodes.is_empty() {
         return Err(skipped.into_no_items());
     }
@@ -89,15 +128,58 @@ pub(crate) fn parse(header: SourceLine<'_>, body: &[SourceLine<'_>], max_items: 
 /// Redirects edges targeting a `subgraph id` placeholder onto that subgraph's first/last member,
 /// which ranks the edge, and marks that end to stop on the subgraph's border. An edge from inside
 /// the subgraph to itself keeps the member.
-fn resolve_subgraph_endpoints(f: &mut Flowchart) {
-    let mut redirects: HashMap<usize, (usize, usize, usize)> = HashMap::new();
-    for (sg_idx, sg) in f.subgraphs.iter().enumerate() {
-        let Some(id) = &sg.id else { continue };
-        let Some(node_idx) = f.nodes.iter().position(|n| &n.id == id && !n.explicit_shape) else { continue };
-        let members: Vec<usize> = (0..f.nodes.len())
-            .filter(|&i| i != node_idx && in_cluster(i, sg_idx, &f.nodes, &f.subgraphs))
-            .collect();
-        if let (Some(&first), Some(&last)) = (members.first(), members.last()) {
+fn resolve_subgraph_endpoints(f: &mut Flowchart, ids: &HashMap<String, usize>) {
+    let candidates: Vec<(usize, usize)> = f
+        .subgraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(sg_idx, sg)| {
+            let &node_idx = ids.get(sg.id.as_deref()?)?;
+            (!f.nodes[node_idx].explicit_shape).then_some((sg_idx, node_idx))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    // A dense mask of candidate placeholders; compute initial kept `(first, last)` bounds per
+    // subgraph, then simultaneously unmark any placeholder whose subgraph has no kept member so
+    // nested or mutual placeholders never redirect to a removed node. One synchronous wave is a
+    // fixpoint because unmarking only adds kept members and never empties a non-empty subgraph.
+    let mut gone = vec![false; f.nodes.len()];
+    for &(_, node_idx) in &candidates {
+        gone[node_idx] = true;
+    }
+    let mut bounds: Vec<Option<(usize, usize)>> = vec![None; f.subgraphs.len()];
+    for (i, node) in f.nodes.iter().enumerate() {
+        if !gone[i]
+            && let Some(c) = node.cluster
+        {
+            bounds[c] = Some(match bounds[c] {
+                Some((first, _)) => (first, i),
+                None => (i, i),
+            });
+        }
+    }
+    for s in 0..f.subgraphs.len() {
+        if let Some(span) = bounds[s] {
+            merge_bounds(f.subgraphs[s].parent, span, &f.subgraphs, &mut bounds);
+        }
+    }
+    let mut revived = Vec::new();
+    for &(sg_idx, node_idx) in &candidates {
+        if gone[node_idx] && bounds[sg_idx].is_none() {
+            gone[node_idx] = false;
+            revived.push(node_idx);
+        }
+    }
+    for node_idx in revived {
+        merge_bounds(f.nodes[node_idx].cluster, (node_idx, node_idx), &f.subgraphs, &mut bounds);
+    }
+    let mut redirects: IndexMap<(usize, usize, usize)> = HashMap::default();
+    for &(sg_idx, node_idx) in &candidates {
+        if gone[node_idx]
+            && let Some((first, last)) = bounds[sg_idx]
+        {
             redirects.insert(node_idx, (first, last, sg_idx));
         }
     }
@@ -119,19 +201,41 @@ fn resolve_subgraph_endpoints(f: &mut Flowchart) {
             e.on_cluster[1] = (!inside(from, sg)).then_some(sg);
         }
     }
-    let mut keep = Vec::with_capacity(f.nodes.len());
     let mut remap = vec![0usize; f.nodes.len()];
-    for (i, slot) in remap.iter_mut().enumerate() {
-        if !redirects.contains_key(&i) {
-            *slot = keep.len();
-            keep.push(i);
+    let mut kept = 0;
+    for (slot, &g) in remap.iter_mut().zip(&gone) {
+        if !g {
+            *slot = kept;
+            kept += 1;
         }
     }
-    let mut old = std::mem::take(&mut f.nodes).into_iter().enumerate().collect::<HashMap<_, _>>();
-    f.nodes = keep.into_iter().filter_map(|i| old.remove(&i)).collect();
     for e in &mut f.edges {
+        debug_assert!(!gone[e.from] && !gone[e.to]);
         e.from = remap[e.from];
         e.to = remap[e.to];
+    }
+    let mut gone = gone.into_iter();
+    f.nodes.retain(|_| !gone.next().unwrap_or(false));
+}
+
+fn merge_bounds(
+    start: Option<usize>,
+    span: (usize, usize),
+    subgraphs: &[Subgraph],
+    bounds: &mut [Option<(usize, usize)>],
+) {
+    let mut cur = start;
+    let mut steps = 0;
+    while let Some(c) = cur {
+        bounds[c] = Some(match bounds[c] {
+            Some((first, last)) => (first.min(span.0), last.max(span.1)),
+            None => span,
+        });
+        cur = subgraphs[c].parent;
+        steps += 1;
+        if steps > subgraphs.len() {
+            break;
+        }
     }
 }
 
@@ -151,21 +255,25 @@ fn in_cluster(node_idx: usize, target: usize, nodes: &[Node], subgraphs: &[Subgr
     false
 }
 
-struct Parser {
+struct Parser<'a> {
     f: Flowchart,
     ids: HashMap<String, usize>,
     stack: Vec<usize>,
+    ref_items: Vec<NodeRef<'a>>,
+    group_nodes: Vec<usize>,
+    group_offs: Vec<usize>,
+    chain_links: Vec<Link<'a>>,
     styles: StyleSheet,
     default_edge_style: EdgeStyle,
-    edge_styles: HashMap<usize, EdgeStyle>,
+    edge_styles: IndexMap<EdgeStyle>,
     edge_ids: HashSet<String>,
     max_items: usize,
     /// Set once the source goes past `max_items` or [`MAX_DEPTH`].
     limit: Option<ParseFail>,
 }
 
-pub(crate) struct Link {
-    pub id: Option<String>,
+pub(crate) struct Link<'a> {
+    pub id: Option<&'a str>,
     pub line: Line,
     pub start: Head,
     pub end: Head,
@@ -173,7 +281,7 @@ pub(crate) struct Link {
     pub label: Option<String>,
 }
 
-impl Parser {
+impl<'a> Parser<'a> {
     fn budget(&mut self) -> Option<()> {
         if self.limit.is_none() && self.f.nodes.len() + self.f.edges.len() + self.f.subgraphs.len() >= self.max_items {
             self.limit = Some(ParseFail::ItemLimit { limit: self.max_items, kind: "items" });
@@ -181,7 +289,7 @@ impl Parser {
         self.limit.is_none().then_some(())
     }
 
-    fn statement(&mut self, s: &str) -> Option<()> {
+    fn statement(&mut self, s: &'a str) -> Option<()> {
         let word = keyword(s);
         match word {
             "subgraph" => {
@@ -237,9 +345,13 @@ impl Parser {
                     for tok in targets.split(',').map(str::trim) {
                         if tok == "default" {
                             self.default_edge_style = self.default_edge_style.merge(st);
-                        } else if let Ok(idx) = tok.parse::<usize>() {
-                            let cur = self.edge_styles.get(&idx).copied().unwrap_or_default();
-                            self.edge_styles.insert(idx, cur.merge(st));
+                        } else if let Ok(idx) = tok.parse::<usize>()
+                            && idx < self.max_items
+                        {
+                            self.edge_styles
+                                .entry(idx)
+                                .and_modify(|cur| *cur = cur.merge(st))
+                                .or_insert(st);
                         }
                     }
                 }
@@ -252,7 +364,7 @@ impl Parser {
 
     /// `A --> B & C -.-> D`, read whole before anything is added, so a chain that doesn't read
     /// leaves no stray nodes behind.
-    fn chain(&mut self, s: &str) -> Option<()> {
+    fn chain(&mut self, s: &'a str) -> Option<()> {
         let mut c = Cur::new(s);
         // `e1@{ animate: true }` sets how a named edge moves, which a still drawing leaves out.
         if let Some((id, _)) = s.split_once("@{")
@@ -260,26 +372,54 @@ impl Parser {
         {
             return Some(());
         }
-        let mut groups = vec![group(&mut c)?];
-        let mut links = Vec::new();
+        self.ref_items.clear();
+        group_into(&mut c, &mut self.ref_items)?;
+        c.skip_ws();
+        if c.done() {
+            let mut ref_items = std::mem::take(&mut self.ref_items);
+            for n in ref_items.drain(..) {
+                self.node(n)?;
+            }
+            self.ref_items = ref_items;
+            return Some(());
+        }
+        let first_link = link(&mut c)?;
+        self.group_nodes.clear();
+        self.group_offs.clear();
+        self.chain_links.clear();
+        self.group_offs.push(0);
+        self.group_offs.push(self.ref_items.len());
+        self.chain_links.push(first_link);
         loop {
+            c.skip_ws();
+            group_into(&mut c, &mut self.ref_items)?;
+            self.group_offs.push(self.ref_items.len());
             c.skip_ws();
             if c.done() {
                 break;
             }
-            links.push(link(&mut c)?);
-            c.skip_ws();
-            groups.push(group(&mut c)?);
+            self.chain_links.push(link(&mut c)?);
         }
-        let groups: Vec<Vec<usize>> = groups.into_iter().map(|g| g.into_iter().map(|n| self.node(n)).collect()).collect::<Option<_>>()?;
-        self.edge_ids.extend(links.iter().filter_map(|l| l.id.clone()));
-        for (link, pair) in links.iter().zip(groups.windows(2)) {
-            for &from in &pair[0] {
-                for &to in &pair[1] {
+        let mut ref_items = std::mem::take(&mut self.ref_items);
+        for n in ref_items.drain(..) {
+            let id = self.node(n)?;
+            self.group_nodes.push(id);
+        }
+        self.ref_items = ref_items;
+        for id in self.chain_links.iter().filter_map(|l| l.id) {
+            if !self.edge_ids.contains(id) {
+                self.edge_ids.insert(id.to_owned());
+            }
+        }
+        for i in 0..self.chain_links.len() {
+            let (from_start, mid, to_end) = (self.group_offs[i], self.group_offs[i + 1], self.group_offs[i + 2]);
+            for fi in from_start..mid {
+                for ti in mid..to_end {
                     self.budget()?;
+                    let link = &self.chain_links[i];
                     self.f.edges.push(Edge {
-                        from,
-                        to,
+                        from: self.group_nodes[fi],
+                        to: self.group_nodes[ti],
                         label: link.label.clone(),
                         line: link.line,
                         start: link.start,
@@ -294,25 +434,25 @@ impl Parser {
         Some(())
     }
 
-    fn node(&mut self, r: NodeRef) -> Option<usize> {
+    fn node(&mut self, r: NodeRef<'_>) -> Option<usize> {
         let NodeRef { id, shape, class } = r;
         if let Some(cls) = class {
-            self.styles.add_class(&id, &cls);
+            self.styles.add_class(id, cls);
         }
         let cluster = self.stack.last().copied();
-        let i = match self.ids.get(&id) {
+        let i = match self.ids.get(id) {
             Some(&i) => i,
             None => {
                 self.budget()?;
                 self.f.nodes.push(Node {
-                    label: id.clone(),
-                    id: id.clone(),
+                    label: id.to_owned(),
+                    id: id.to_owned(),
                     shape: NodeShape::Rect,
                     cluster,
                     style: NodeStyle::default(),
                     explicit_shape: false,
                 });
-                self.ids.insert(id, self.f.nodes.len() - 1);
+                self.ids.insert(id.to_owned(), self.f.nodes.len() - 1);
                 self.f.nodes.len() - 1
             }
         };
@@ -331,363 +471,7 @@ impl Parser {
     }
 }
 
-/// A node as written in a chain: its id, its shape and label if given, and a `:::class`.
-struct NodeRef {
-    id: String,
-    shape: Option<(Option<String>, NodeShape)>,
-    class: Option<String>,
-}
-
-fn group(c: &mut Cur) -> Option<Vec<NodeRef>> {
-    let mut v = vec![node_ref(c)?];
-    loop {
-        c.skip_ws();
-        if !c.eat("&") {
-            return Some(v);
-        }
-        c.skip_ws();
-        v.push(node_ref(c)?);
-    }
-}
-
-fn node_ref(c: &mut Cur) -> Option<NodeRef> {
-    let id = ident(c)?;
-    let shape = shape(c);
-    let class = if c.eat(":::") { Some(ident(c)?) } else { None };
-    Some(NodeRef { id, shape, class })
-}
-
-pub(crate) fn ident(c: &mut Cur) -> Option<String> {
-    let start = c.i;
-    while let Some(ch) = c.peek() {
-        let word = |ch: char| ch.is_alphanumeric() || ch == '_';
-        if word(ch) || (ch == '-' && c.i > start && c.peek2().is_some_and(word)) {
-            c.bump();
-        } else {
-            break;
-        }
-    }
-    (c.i > start).then(|| c.s[start..c.i].to_owned())
-}
-
-const SHAPES: &[(&str, &str, NodeShape)] = &[
-    ("(((", ")))", NodeShape::DoubleCircle),
-    ("([", "])", NodeShape::Stadium),
-    ("[[", "]]", NodeShape::Subroutine),
-    ("[(", ")]", NodeShape::Cylinder),
-    ("((", "))", NodeShape::Circle),
-    ("{{", "}}", NodeShape::Hexagon),
-    (">", "]", NodeShape::Asymmetric),
-    ("[", "]", NodeShape::Rect),
-    ("(", ")", NodeShape::Round),
-    ("{", "}", NodeShape::Diamond),
-];
-
-fn find_close(s: &str, open: &str, close: &str) -> Option<usize> {
-    let nested = open.len() == 1 && close.len() == 1 && open != ">";
-    let (mut depth, mut quoted, mut escaped) = (1usize, false, false);
-    let mut i = 0;
-    while i < s.len() {
-        let rest = &s[i..];
-        let ch = rest.chars().next()?;
-        if escaped {
-            escaped = false;
-            i += ch.len_utf8();
-            continue;
-        }
-        if quoted {
-            match ch {
-                '\\' => escaped = true,
-                '"' => quoted = false,
-                _ => {}
-            }
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '"' {
-            quoted = true;
-            i += 1;
-            continue;
-        }
-        if rest.starts_with(close) {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
-            }
-            i += close.len();
-            continue;
-        }
-        if nested && rest.starts_with(open) {
-            depth += 1;
-            i += open.len();
-            continue;
-        }
-        i += ch.len_utf8();
-    }
-    None
-}
-
-fn find_quote_end(s: &str) -> Option<(String, usize)> {
-    let mut out = String::new();
-    let mut escaped = false;
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => escaped = true,
-            '"' => return Some((out, i + 1)),
-            _ => out.push(ch),
-        }
-    }
-    None
-}
-
-fn find_unquoted(s: &str, needle: &str) -> Option<usize> {
-    let (mut quoted, mut escaped) = (false, false);
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if quoted {
-            match ch {
-                '\\' => escaped = true,
-                '"' => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
-        if ch == '"' {
-            quoted = true;
-            continue;
-        }
-        if s[i..].starts_with(needle) {
-            return Some(i);
-        }
-    }
-    None
-}
-
-/// Mermaid v11 `@{ shape: cyl, label: "Postgres" }` node metadata. Shapes it doesn't know, and
-/// parts it can't read, leave a plain rectangle.
-fn parse_at_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
-    c.eat("@{");
-    let end = find_close(c.rest(), "{", "}")?;
-    let inner = &c.rest()[..end];
-    let mut kind = NodeShape::Rect;
-    let mut label = None;
-    for (k, v) in split_top_commas(inner).into_iter().filter_map(|part| part.split_once(':')) {
-        let v = v.trim();
-        match k.trim() {
-            "shape" => kind = NodeShape::named(&v.trim_matches('"').to_ascii_lowercase()).unwrap_or(NodeShape::Rect),
-            "label" => label = Some(clean_quoted(v)),
-            // Icons and images can't be fetched, so they draw as their frame with the label.
-            "form" if kind == NodeShape::Rect => {
-                kind = match v.trim_matches('"') {
-                    "circle" => NodeShape::Circle,
-                    "rounded" => NodeShape::Round,
-                    _ => NodeShape::Rect,
-                }
-            }
-            _ => {}
-        }
-    }
-    c.i += end + 1;
-    Some((label, kind))
-}
-
-fn split_top_commas(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                let seg = s[start..i].trim();
-                if !seg.is_empty() {
-                    out.push(seg);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-/// A node's bracketed label and shape, `None` when it has none. An opener without its closer
-/// reads as a plain rectangle holding the text as written, so `[/route]` is the label `/route`.
-pub(crate) fn shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
-    let start = c.i;
-    if !c.rest().starts_with("@{") && !matches!(c.peek()?, '[' | '(' | '{' | '>') {
-        return None;
-    }
-    exact_shape(c).or_else(|| {
-        c.i = start;
-        Some(loose_shape(c))
-    })
-}
-
-fn exact_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
-    if c.rest().starts_with("@{") {
-        return parse_at_shape(c);
-    }
-    for open in ["[/", "[\\"] {
-        if c.eat(open) {
-            let end = find_close(c.rest(), "[", "]")?;
-            let inner = &c.rest()[..end];
-            let close = inner.chars().last().filter(|&ch| ch == '/' || ch == '\\')?;
-            let label = clean_quoted(&inner[..inner.len() - 1]);
-            c.i += end + 1;
-            let kind = match (open, close) {
-                ("[/", '/') => NodeShape::LeanRight,
-                ("[/", _) => NodeShape::TrapBottom,
-                (_, '/') => NodeShape::TrapTop,
-                _ => NodeShape::LeanLeft,
-            };
-            return Some((Some(label), kind));
-        }
-    }
-    let &(open, close, kind) = SHAPES.iter().find(|(open, ..)| c.rest().starts_with(open))?;
-    c.eat(open);
-    c.skip_ws();
-    let label = if c.peek() == Some('"') {
-        c.bump();
-        let (label, used) = find_quote_end(c.rest())?;
-        c.i += used;
-        c.skip_ws();
-        if !c.eat(close) {
-            return None;
-        }
-        label
-    } else {
-        let end = find_close(c.rest(), open, close)?;
-        let label = c.rest()[..end].to_owned();
-        c.i += end + close.len();
-        label
-    };
-    Some((Some(clean(&label)), kind))
-}
-
-/// A rectangle from the opener's first bracket to its match, or to the end of the statement.
-fn loose_shape(c: &mut Cur) -> (Option<String>, NodeShape) {
-    let rest = c.rest();
-    let at = rest.starts_with("@{");
-    let (open, close) = match rest.chars().next() {
-        Some('(') => ("(", ")"),
-        Some('{') => ("{", "}"),
-        Some('>') => (">", "]"),
-        _ if at => ("{", "}"),
-        _ => ("[", "]"),
-    };
-    let skip = if at { 2 } else { 1 };
-    let body = &rest[skip..];
-    let (text, used) = find_close(body, open, close).map_or((body, rest.len()), |e| (&body[..e], skip + e + 1));
-    c.i += used;
-    let label = clean_quoted(text);
-    ((!at && !label.is_empty()).then_some(label), NodeShape::Rect)
-}
-
-fn run(c: &mut Cur) -> String {
-    let start = c.i;
-    while c.peek().is_some_and(|ch| matches!(ch, '-' | '=' | '.' | '~')) {
-        c.bump();
-    }
-    c.s[start..c.i].to_owned()
-}
-
-fn end_head(c: &mut Cur) -> Head {
-    match c.peek() {
-        Some('>') => {
-            c.bump();
-            Head::Arrow
-        }
-        Some(ch @ ('o' | 'x')) if c.peek2().is_none_or(|n| n.is_whitespace() || n == '|') => {
-            c.bump();
-            if ch == 'o' { Head::Circle } else { Head::Cross }
-        }
-        _ => Head::None,
-    }
-}
-
-pub(crate) fn link(c: &mut Cur) -> Option<Link> {
-    // A v11 edge id, `A e1@--> B`, names the edge for a later `e1@{ … }`.
-    let save = c.i;
-    let id = ident(c).filter(|_| c.eat("@") && matches!(c.peek(), Some('-' | '=' | '.' | '~' | '<' | 'o' | 'x')));
-    if id.is_none() {
-        c.i = save;
-    }
-    let start = if c.eat("<") {
-        Head::Arrow
-    } else if matches!(c.peek(), Some('o' | 'x')) && matches!(c.peek2(), Some('-' | '=')) {
-        let ch = c.peek();
-        c.bump();
-        if ch == Some('o') { Head::Circle } else { Head::Cross }
-    } else {
-        Head::None
-    };
-    let first = run(c);
-    if first.len() < 2 {
-        return None;
-    }
-    let mut end = end_head(c);
-    let mut body = first.clone();
-    let mut label = None;
-    if end == Head::None && matches!(first.as_str(), "--" | "==" | "-.") {
-        let close = if first == "-." { ".-" } else { &first[..] };
-        let at = find_unquoted(c.rest(), close)?;
-        let text = clean_quoted(&c.rest()[..at]);
-        if text.is_empty() {
-            return None;
-        }
-        label = Some(text);
-        c.i += at;
-        body = run(c);
-        end = end_head(c);
-    }
-    let line = if body.contains('~') {
-        Line::Invisible
-    } else if body.contains('=') {
-        Line::Thick
-    } else if body.contains('.') {
-        Line::Dotted
-    } else {
-        Line::Solid
-    };
-    let minlen = match line {
-        Line::Dotted => body.matches('.').count(),
-        _ => {
-            let n = body.chars().filter(|&ch| ch == '-' || ch == '=' || ch == '~').count();
-            if end == Head::None { n.saturating_sub(2) } else { n.saturating_sub(1) }
-        }
-    }
-    .clamp(1, MAX_MINLEN);
-    let save = c.i;
-    c.skip_ws();
-    if c.eat("|") {
-        let at = find_unquoted(c.rest(), "|")?;
-        let text = clean_quoted(&c.rest()[..at]);
-        c.i += at + 1;
-        label = (!text.is_empty()).then_some(text).or(label);
-    } else {
-        c.i = save;
-    }
-    Some(Link { id, line, start, end, minlen, label })
-}
-
-const SPACING: Spacing = Spacing { node: 36.0, rank: 44.0, cluster: 14.0 };
+const CLUSTER_SPACING: f32 = 14.0;
 
 pub(crate) fn draw(f: &Flowchart, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
     draw_canvas(f, paint, hover)?.finish_fit(paint)
@@ -695,17 +479,37 @@ pub(crate) fn draw(f: &Flowchart, paint: &DiagramStyle, hover: Option<(Hover, Co
 
 /// `f` drawn at full size, before [`Canvas::finish`].
 pub(crate) fn draw_canvas(f: &Flowchart, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Canvas> {
+    let geom = paint.flowchart;
     let nodes: Vec<DrawNode> = f
         .nodes
         .iter()
         .map(|n| {
             let label = measure_balanced(&n.label, paint.font);
-            DrawNode::Shape { shape: n.shape, size: node_size(n.shape, label.size), label, cluster: n.cluster, style: n.style }
+            let size = if n.shape == NodeShape::Rect {
+                [
+                    (label.size[0] + 2.0 * geom.rect_padding[0]).max(geom.rect_min_size[0]),
+                    (label.size[1] + 2.0 * geom.rect_padding[1]).max(geom.rect_min_size[1]),
+                ]
+            } else {
+                node_size(n.shape, label.size)
+            };
+            DrawNode::Shape { shape: n.shape, size, label, cluster: n.cluster, style: n.style }
         })
         .collect();
     let clusters: Vec<ClusterSpec> = f.subgraphs.iter().map(|s| ClusterSpec { title: s.title.clone(), parent: s.parent }).collect();
     let names = names(f);
-    let mut c = layered_canvas(f.dir, &nodes, &names.nodes, &f.edges, &clusters, &SPACING, paint, hover)?;
+    let spacing = Spacing { node: geom.node_spacing, rank: geom.rank_spacing, cluster: CLUSTER_SPACING };
+    let mut c = layered_canvas_with_rect_radius(
+        f.dir,
+        &nodes,
+        &names.nodes,
+        &f.edges,
+        &clusters,
+        &spacing,
+        paint,
+        hover,
+        geom.rect_radius,
+    )?;
     c.names = names;
     Some(c)
 }

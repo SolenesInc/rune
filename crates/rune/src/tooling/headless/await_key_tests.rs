@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::Value;
+use rune_json::Value;
 
 use super::app::TypedHeadlessApp;
 use super::{HeadlessApp, HeadlessWake, await_key, try_headless};
@@ -14,20 +14,21 @@ fn make_app<S: 'static>(
 ) -> (TypedHeadlessApp<S>, crate::AppHandle<S>, crate::native_menu::MenuGuard) {
     let app = App::new(spec);
     let handle = app.handle();
-    let (on_close_request, on_quit_request, on_close, on_quit, on_reopen, on_power, on_open_url, on_open_files) = (
+    let (on_close_request, on_quit_request, on_close, on_quit, on_reopen, on_power, on_clipboard_change, on_open_url, on_open_files) = (
         app.on_close_request,
         app.on_quit_request,
         app.on_close,
         app.on_quit,
         app.on_reopen,
         app.on_power,
+        app.on_clipboard_change,
         app.on_open_url,
         app.on_open_files,
     );
     let (spec, state, shared, _) = app.into_parts(None);
     shared.core.connect(wake.waker());
     let menus = crate::native_menu::MenuGuard::attach(&shared, true);
-    let mut rt = Runtime::new(state, spec.view, spec.size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(*state, spec.view, spec.size, Env::new(true, 1.0));
     rt.poll = spec.poll;
     rt.set_live_waker(wake.waker());
     let typed = TypedHeadlessApp {
@@ -40,10 +41,15 @@ fn make_app<S: 'static>(
         on_quit_request,
         on_close,
         on_quit,
+        on_quit_cleanup: None,
+        keep_visible_during_quit_cleanup: false,
         on_reopen,
         on_power,
+        on_clipboard_change,
         on_open_url,
         on_open_files,
+        on_share: None,
+        on_services: Default::default(),
         settle_ready: None,
     };
     (typed, handle, menus)
@@ -272,7 +278,7 @@ fn headless_script_wait_s_taps_delayed_element_and_reports_timeout() {
     try_headless(app, args).map_err(|e| e.message()).expect("script waited and tapped delayed-btn");
     worker.join().unwrap();
 
-    let tree: Value = serde_json::from_str(&std::fs::read_to_string(&tree_ok).unwrap()).unwrap();
+    let tree: Value = rune_json::parse_owned(&std::fs::read_to_string(&tree_ok).unwrap()).unwrap();
     let has_clicked = tree["elements"]
         .as_array()
         .unwrap()

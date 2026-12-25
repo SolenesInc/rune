@@ -102,18 +102,25 @@ pub(crate) fn parse(_header: SourceLine<'_>, body: &[SourceLine<'_>], max_items:
     let mut skipped = Skipped::default();
     // A line that doesn't read is skipped; one past the bounds leaves the whole diagram as source.
     for line in body {
-        let (people, events) = (p.s.participants.len(), p.s.events.len());
+        let (people, events, boxes, active_box) = (
+            p.s.participants.len(),
+            p.s.events.len(),
+            p.s.boxes.len(),
+            p.active_box,
+        );
         if p.line(line.text).is_none() {
             // Whatever the line added before it failed goes too.
             p.s.participants.truncate(people);
             p.s.events.truncate(events);
+            p.s.boxes.truncate(boxes);
+            p.active_box = active_box;
             p.ids.retain(|_, &mut i| i < people);
             skipped.record(line.line, line.text);
         }
         if p.s.participants.len() > 40 {
             return Err(ParseFail::ItemLimit { limit: 40, kind: "participants" });
         }
-        if p.s.events.len() > max_items {
+        if p.s.events.len() + p.s.boxes.len() > max_items {
             return Err(ParseFail::ItemLimit { limit: max_items, kind: "items" });
         }
         if p.depth > MAX_DEPTH {
@@ -122,6 +129,9 @@ pub(crate) fn parse(_header: SourceLine<'_>, body: &[SourceLine<'_>], max_items:
     }
     // Frames still open at the end close there.
     p.s.events.extend((0..p.depth).map(|_| Event::End));
+    if p.s.events.len() + p.s.boxes.len() > max_items {
+        return Err(ParseFail::ItemLimit { limit: max_items, kind: "items" });
+    }
     if p.s.participants.is_empty() {
         return Err(skipped.into_no_items());
     }
@@ -158,11 +168,14 @@ impl Parser {
             }
             "create" => {
                 let (kind, name) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(w, r)| (w, r.trim()));
+                let before = self.s.participants.len();
                 let i = match kind {
                     "participant" | "actor" => self.declare(name, kind == "actor")?,
                     _ => return None,
                 };
-                self.s.events.push(Event::Create(i));
+                if self.s.participants.len() > before {
+                    self.s.events.push(Event::Create(i));
+                }
             }
             "destroy" => {
                 let i = self.id(rest)?;
@@ -264,13 +277,12 @@ impl Parser {
     fn note(&mut self, rest: &str) -> Option<()> {
         let (place, text) = rest.split_once(':')?;
         let place = place.trim();
-        let lower = place.to_ascii_lowercase();
-        let pos = if lower.starts_with("left of ") {
-            NotePos::Left(self.id(&place["left of ".len()..])?)
-        } else if lower.starts_with("right of ") {
-            NotePos::Right(self.id(&place["right of ".len()..])?)
-        } else if lower.starts_with("over ") {
-            let who = &place["over ".len()..];
+        let pos = if place.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("left of ")) {
+            NotePos::Left(self.id(&place[8..])?)
+        } else if place.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("right of ")) {
+            NotePos::Right(self.id(&place[9..])?)
+        } else if place.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("over ")) {
+            let who = &place[5..];
             match who.split_once(',') {
                 Some((a, b)) => {
                     let (a, b) = (self.id(a)?, self.id(b)?);

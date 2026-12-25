@@ -30,11 +30,10 @@ impl NodeStyle {
     /// Resolves `(fill, border, text)` against `paint` in Oklab so light-mode Mermaid hex fills
     /// (like `fill:#dcf5dc`) read cleanly in both dark and light themes without washing out text.
     pub(crate) fn resolve(self, paint: &DiagramStyle) -> (Color, Color, Color) {
-        let fill = self.fill.map_or(paint.node_fill, |c| adapt_fill(paint.node_ground(), c, 0.055, 0.035));
-        let border = self.stroke.or(self.fill).map_or(paint.node_border, |c| adapt_stroke(paint.node_border, c, paint.dark_ground()));
-        let shown = crate::canvas::over_color(fill, paint.surface);
+        let fill = self.fill.map_or(paint.node_fill, |c| adapt_fill(paint.node_fill, c, 0.055, 0.035));
+        let border = self.stroke.or(self.fill).map_or(paint.node_border, |c| adapt_stroke(paint.node_border, c, paint.node_fill.to_oklab()[0] < 0.5));
         let text = match self.color {
-            Some(c) if (c.to_oklab()[0] - shown.to_oklab()[0]).abs() > 0.35 => c,
+            Some(c) if (c.to_oklab()[0] - fill.to_oklab()[0]).abs() > 0.35 => c,
             _ => paint.text,
         };
         (fill, border, text)
@@ -94,14 +93,25 @@ impl StyleSheet {
 
     pub(crate) fn add_class(&mut self, id: &str, class: &str) {
         if !id.is_empty() && !class.is_empty() {
-            self.classes.entry(id.to_owned()).or_default().push(class.to_owned());
+            // Look up by `&str` first so a repeat id allocates no key.
+            match self.classes.get_mut(id) {
+                Some(list) => list.push(class.to_owned()),
+                None => {
+                    self.classes.insert(id.to_owned(), vec![class.to_owned()]);
+                }
+            }
         }
     }
 
     pub(crate) fn add_style(&mut self, id: &str, st: NodeStyle) {
         if !id.is_empty() {
-            let cur = self.inline.get(id).copied().unwrap_or_default();
-            self.inline.insert(id.to_owned(), cur.merge(st));
+            // One borrowed probe; a repeat id merges in place and allocates no key.
+            match self.inline.get_mut(id) {
+                Some(cur) => *cur = cur.merge(st),
+                None => {
+                    self.inline.insert(id.to_owned(), NodeStyle::default().merge(st));
+                }
+            }
         }
     }
 
@@ -183,7 +193,7 @@ pub(crate) fn parse_style_props(props: &str) -> NodeStyle {
 
 /// A CSS length in px (`2px`, `2`).
 pub(crate) fn parse_px(v: &str) -> Option<f32> {
-    v.trim_end_matches("px").trim().parse::<f32>().ok().filter(|w| w.is_finite())
+    crate::syntax::parse_f32(v.trim_end_matches("px").trim())
 }
 
 pub(crate) fn parse_edge_style_props(props: &str) -> EdgeStyle {
@@ -206,16 +216,39 @@ pub(crate) fn parse_color_spec(s: &str) -> Option<Color> {
     if let Some(c) = rune::color::hex(s) {
         return Some(c);
     }
-    let lower = s.to_ascii_lowercase();
-    if let Some(inner) = lower.strip_prefix("rgb(").or_else(|| lower.strip_prefix("rgba(")).and_then(|r| r.strip_suffix(')')) {
-        let nums: Vec<f32> = inner.split(',').filter_map(|p| p.trim().parse::<f32>().ok()).collect();
-        if nums.len() >= 3 {
-            let [r, g, b] = [nums[0], nums[1], nums[2]].map(|v| rune::color::srgb_decode((v / 255.0).clamp(0.0, 1.0)));
-            let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-            return Some(Color { r, g, b, a });
+    let rgb_inner = if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("rgb(")) {
+        s[4..].strip_suffix(')')
+    } else if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("rgba(")) {
+        s[5..].strip_suffix(')')
+    } else {
+        None
+    };
+    if let Some(inner) = rgb_inner {
+        let mut parts = inner.split(',');
+        let parse_ch = |raw: &str| crate::syntax::parse_f32(raw.trim());
+        let r = parse_ch(parts.next()?)?;
+        let g = parse_ch(parts.next()?)?;
+        let b = parse_ch(parts.next()?)?;
+        let a = match parts.next() {
+            Some(raw) => parse_ch(raw)?,
+            None => 1.0,
+        };
+        if parts.next().is_some() {
+            return None;
         }
+        let [r, g, b] = [r, g, b].map(|v| rune::color::srgb_decode((v / 255.0).clamp(0.0, 1.0)));
+        return Some(Color { r, g, b, a: a.clamp(0.0, 1.0) });
     }
-    let hex = match lower.as_str() {
+    let bytes = s.as_bytes();
+    if !s.is_ascii() || bytes.len() > 16 {
+        return None;
+    }
+    let mut buf = [0u8; 16];
+    for (dst, &b) in buf.iter_mut().zip(bytes) {
+        *dst = b.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&buf[..bytes.len()]).ok()?;
+    let hex = match lower {
         "red" | "crimson" | "salmon" | "lightcoral" | "pink" => "#ef4444",
         "green" | "lightgreen" | "palegreen" | "emerald" | "lime" => "#22c55e",
         "blue" | "lightblue" | "skyblue" | "dodgerblue" => "#3b82f6",

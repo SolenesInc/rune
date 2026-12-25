@@ -118,8 +118,6 @@ pub fn dispatch(harness_name: &str, suites: &[Suite]) {
             .unwrap_or_else(|e| panic!("{harness_name}: failed to spawn suite {}: {e}", suite.name));
         if !status.success() {
             failed.push((suite.name, status));
-        } else {
-            println!("test {} ... ok", suite.name);
         }
     }
 

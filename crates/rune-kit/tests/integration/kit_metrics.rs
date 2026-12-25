@@ -250,15 +250,11 @@ fn explicit_default_kit(base: &Kit) -> Kit {
     let mut k = base.clone();
     k.metrics.segmented = Some(SegmentedMetrics { height: 28.0, padding_x: 12.0, radius: 6.0, inset: 0.0, gap: 0.0 });
     k.metrics.disclosure_header_height = Some(32.0);
-    k.metrics.progress = Some(ProgressMetrics { height: 8.0, border_width: 1.0, fill_radius: 999.0 });
+    k.metrics.progress = Some(ProgressMetrics { height: 8.0, border_width: 1.0, track_radius: 999.0, fill_radius: 999.0 });
     k.metrics.divider_thickness = Some(1.0);
     k.metrics.keybind = Some(KeybindMetrics {
-        height: 14.0,
-        padding_x: 4.0,
-        radius: 2.0,
-        border_width: 0.0,
-        border_color: base.c.border_base,
-        label: TextStyle { line_height: 11.0, ..base.ty.small_medium },
+        height: 14.0, padding_x: 4.0, radius: 2.0, border_width: 0.0, border_color: base.c.border_base,
+        label: TextStyle { line_height: 11.0, ..base.ty.small_medium }, fill: None, text_color: None,
     });
     k.metrics.text_area_min_height = Some(80.0);
     k.metrics.standard_switch = Some(StandardSwitchMetrics { track_width: 28.0, track_height: 16.0, thumb: 14.0, inset: 1.0 });
@@ -321,16 +317,12 @@ fn default_metrics_match_explicit_kit_defaults_bit_for_bit() {
         ("opencode-dark", rune_theme_opencode::kit(true).clone()),
     ] {
         assert_eq!(SegmentedMetrics::kit(&base), SegmentedMetrics { height: 28.0, padding_x: 12.0, radius: 6.0, inset: 0.0, gap: 0.0 });
-        assert_eq!(ProgressMetrics::kit(&base), ProgressMetrics { height: 8.0, border_width: 1.0, fill_radius: 999.0 });
+        assert_eq!(ProgressMetrics::kit(&base), ProgressMetrics { height: 8.0, border_width: 1.0, track_radius: 999.0, fill_radius: 999.0 });
         assert_eq!(
             KeybindMetrics::kit(&base),
             KeybindMetrics {
-                height: 14.0,
-                padding_x: 4.0,
-                radius: 2.0,
-                border_width: 0.0,
-                border_color: base.c.border_base,
-                label: TextStyle { line_height: 11.0, ..base.ty.small_medium },
+                height: 14.0, padding_x: 4.0, radius: 2.0, border_width: 0.0, border_color: base.c.border_base,
+                label: TextStyle { line_height: 11.0, ..base.ty.small_medium }, fill: None, text_color: None,
             }
         );
         assert_eq!(StandardSwitchMetrics::kit(&base), StandardSwitchMetrics { track_width: 28.0, track_height: 16.0, thumb: 14.0, inset: 1.0 });
@@ -351,7 +343,7 @@ fn default_metrics_match_explicit_kit_defaults_bit_for_bit() {
         assert_eq!((find("/seg-fixed").rect[3], find("/seg-fixed").radius), (28.0, 6.0), "{name}: SegmentedControl");
         assert_eq!(find("/seg-fixed/segment0").inset, [12.0, 0.0, 12.0, 0.0], "{name}: SegmentedControl padding_x");
         assert_eq!((find("/col-open/trigger").rect[3], find("/col-open/trigger").radius), (32.0, 4.0), "{name}: Collapsible");
-        assert_eq!(find("/acc/item0/trigger").rect[3], 32.0, "{name}: Accordion");
+        assert_eq!(find("/acc/item0/heading/trigger").rect[3], 32.0, "{name}: Accordion");
         assert_eq!(find("/prog/track").rect[3], 8.0, "{name}: Progress height");
         assert!(find("/prog/track").border_color.is_some(), "{name}: Progress 1pt rim");
         assert_eq!(find("/prog/track/fill").radius, 999.0, "{name}: Progress pill fill radius");
@@ -526,8 +518,8 @@ fn dense_and_roomy_metrics_drive_geometry_hit_areas_focus_rings_and_centering() 
     let col_title = els.iter().find(|e| e.path.contains("/col/trigger/") && e.key.as_deref() == Some("title")).unwrap();
     assert_eq!(col_trig.rect[3], 44.0);
     assert!(((col_trig.rect[1] + 22.0) - (col_title.rect[1] + col_title.rect[3] * 0.5)).abs() < 1.0);
-    let acc_trig = find("/acc/item0/trigger");
-    let acc_title = find("/acc/item0/trigger/title");
+    let acc_trig = find("/acc/item0/heading/trigger");
+    let acc_title = find("/acc/item0/heading/trigger/title");
     assert_eq!(acc_trig.rect[3], 44.0);
     assert!(((acc_trig.rect[1] + 22.0) - (acc_title.rect[1] + acc_title.rect[3] * 0.5)).abs() < 1.0);
 
@@ -592,7 +584,7 @@ fn dense_and_roomy_metrics_drive_geometry_hit_areas_focus_rings_and_centering() 
     assert!(rt.state.col_open, "clicking bottom of 44pt collapsible trigger must toggle it");
 
     // Re-read accordion rect after collapsible expanded.
-    let acc_r = rt.elements().into_iter().find(|e| e.path.ends_with("/acc/item0/trigger")).unwrap().rect;
+    let acc_r = rt.elements().into_iter().find(|e| e.path.ends_with("/acc/item0/heading/trigger")).unwrap().rect;
     let (ax, ay) = (acc_r[0] + 20.0, acc_r[1] + 41.0);
     rt.pointer_move(ax, ay);
     rt.pointer_down(ax, ay);
@@ -612,9 +604,9 @@ fn dense_and_roomy_metrics_drive_geometry_hit_areas_focus_rings_and_centering() 
     let find_d = |suffix: &str| els_d.iter().find(|e| e.path.ends_with(suffix)).unwrap_or_else(|| panic!("no {suffix}"));
     assert_eq!((find_d("/seg").rect[3], find_d("/seg").radius), (22.0, 3.0));
     assert_eq!(find_d("/col/trigger").rect[3], 24.0);
-    assert_eq!(find_d("/acc/item0/trigger").rect[3], 24.0);
-    let acc_d_trig = find_d("/acc/item0/trigger").rect;
-    let acc_d_title = find_d("/acc/item0/trigger/title").rect;
+    assert_eq!(find_d("/acc/item0/heading/trigger").rect[3], 24.0);
+    let acc_d_trig = find_d("/acc/item0/heading/trigger").rect;
+    let acc_d_title = find_d("/acc/item0/heading/trigger/title").rect;
     assert!(((acc_d_trig[1] + acc_d_trig[3] * 0.5) - (acc_d_title[1] + acc_d_title[3] * 0.5)).abs() < 1.0);
     assert_eq!(find_d("/prog/track").rect[3], 4.0);
     assert_eq!(find_d("/prog/track").border_color, None, "border_width 0.0 omits Progress border");
@@ -851,7 +843,7 @@ fn negative_and_non_finite_metrics_clamp_to_zero_without_panicking() {
         let mut k = Kit::neutral(true);
         k.metrics.segmented = Some(SegmentedMetrics { height: v, padding_x: v, radius: v, inset: v, gap: v });
         k.metrics.disclosure_header_height = Some(v);
-        k.metrics.progress = Some(ProgressMetrics { height: v, border_width: v, fill_radius: v });
+        k.metrics.progress = Some(ProgressMetrics { height: v, border_width: v, track_radius: v, fill_radius: v });
         k.metrics.divider_thickness = Some(v);
         k.metrics.keybind = Some(KeybindMetrics { height: v, padding_x: v, radius: v, border_width: v, ..KeybindMetrics::kit(&k) });
         k.metrics.text_area_min_height = Some(v);
@@ -898,7 +890,7 @@ fn custom_metrics_stay_idle_at_rest_and_keep_accessibility() {
         k.radius.md = 8.0;
         k.metrics.segmented = Some(SegmentedMetrics { height: 34.0, padding_x: 14.0, ..SegmentedMetrics::kit(&k) });
         k.metrics.disclosure_header_height = Some(38.0);
-        k.metrics.progress = Some(ProgressMetrics { height: 10.0, border_width: 0.0, fill_radius: 0.0 });
+        k.metrics.progress = Some(ProgressMetrics { height: 10.0, border_width: 0.0, track_radius: 999.0, fill_radius: 0.0 });
         k.metrics.divider_thickness = Some(2.0);
         k.metrics.keybind = Some(KeybindMetrics { height: 18.0, ..KeybindMetrics::kit(&k) });
         k.metrics.text_area_min_height = Some(96.0);

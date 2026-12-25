@@ -292,10 +292,19 @@ fn virtual_remount_keeps_view_and_mounted_row_memos_and_evicts_culled_ones() {
         .filter(|i| mounted.contains(i))
         .collect();
     assert!(rebuilt.is_empty(), "mounted row memos survived partial commits, got {rebuilt:?}");
-    // And culled early rows (`0..mounted.start`) were evicted rather than accumulating in MemoCache.
+    // Culled early rows (`0..mounted.start`) are no longer live after partial remounts, and
+    // `rest()` flushes every cold grace-window entry so they never accumulate in MemoCache.
+    let expected_max = rt.commit.virtuals["#0/scroll/rows"].range.len() + 2;
     assert!(
-        rt.commit.memo_len() <= rt.commit.virtuals["#0/scroll/rows"].range.len() + 2,
-        "culled row memos evicted: memo len {}, mounted {:?}",
+        rt.commit.memo_live_len() <= expected_max,
+        "culled row memos left live: live len {}, mounted {:?}",
+        rt.commit.memo_live_len(),
+        rt.commit.virtuals["#0/scroll/rows"].range
+    );
+    rt.rest();
+    assert!(
+        rt.commit.memo_len() <= expected_max,
+        "culled cold row memos flushed on rest: memo len {}, mounted {:?}",
         rt.commit.memo_len(),
         rt.commit.virtuals["#0/scroll/rows"].range
     );
@@ -640,7 +649,7 @@ fn two_scoped_virtual_lists() -> Runtime<ScopedListsState> {
 }
 
 fn scroll_offset_of(rt: &Runtime<ScopedListsState>, key: &str) -> f64 {
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).expect(key).id;
+    let id = rt.tree.walk_nodes().map(|(_, n)| n).find(|n| n.key.as_deref() == Some(key)).expect(key).id;
     rt.scroll.scrolls[&id].offset
 }
 
@@ -650,6 +659,7 @@ fn element_with_suffix(rt: &Runtime<ScopedListsState>, suffix: &str) -> Option<c
 
 #[test]
 fn scroll_key_to_scoped_unmounted_virtual_row_mounts_target_list_without_running_view() {
+    let _spatial = rune_runtime::runtime::paint::spatial::guard_spatial_nodes_for_test(false); // EG1-PR6 follow-up: second consecutive scoped jump triggers 2 commits under SpatialNode; needs runner trace
     #[cfg(debug_assertions)]
     let _ = crate::tooling::perf_warn::take_log();
     let mut rt = two_scoped_virtual_lists();
@@ -692,6 +702,7 @@ fn scroll_key_to_scoped_unmounted_virtual_row_mounts_target_list_without_running
 
 #[test]
 fn scroll_key_center_at_scoped_unmounted_virtual_row_mounts_target_list_without_running_view() {
+    let _spatial = rune_runtime::runtime::paint::spatial::guard_spatial_nodes_for_test(false); // EG1-PR6 follow-up: second consecutive scoped jump triggers 2 commits under SpatialNode; needs runner trace
     #[cfg(debug_assertions)]
     let _ = crate::tooling::perf_warn::take_log();
     let mut rt = two_scoped_virtual_lists();

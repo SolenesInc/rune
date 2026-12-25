@@ -14,8 +14,10 @@ use crate::runtime::selectable::Unit;
 use crate::runtime::selectable::phase::Phase;
 use crate::{GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextStyle, text};
 
-/// Sequences of up to this many letters after each seed.
-const LENGTH: usize = 4;
+/// Default walk depth after each seed: keeps `-O0` unit runs fast while covering edge-scroll transitions.
+const LENGTH: usize = 3;
+/// Exhaustive walk depth: run with `cargo test -p rune --lib -- --ignored`.
+const DEEP: usize = 4;
 const ROWS: usize = 40;
 const ROW_H: f64 = 40.0;
 const VIEW_H: f64 = 120.0;
@@ -76,7 +78,7 @@ const SEEDS: [Seed; 6] = [Seed::None, Seed::Char, Seed::Word, Seed::Paragraph, S
 fn view(_: &(), _: &mut Cx<()>) -> El {
     col().key("root").w(300.0).h(VIEW_H as f32).child(
         col().key("scroll").w_full().h(VIEW_H as f32).scroll(ScrollSpec { stick_bottom: false }).child(
-            col().key("list").w_full().growth(GrowthSpec::default()).selection_group(true).virtual_rows(
+            col().key("list").w_full().growth(GrowthSpec::default()).selection_group(true).virtual_overscan(0.5, 0.25).virtual_rows(
                 ROWS,
                 ROW_H as f32,
                 |_: &(), i| format!("r{i}").into(),
@@ -260,6 +262,7 @@ impl Walk {
     fn new() -> Self {
         let mut rt = Runtime::new((), view, (300.0, VIEW_H as f32), Env::new(true, 1.0));
         rt.double_click_interval = 0.3;
+        rt.set_text_drag_and_drop(false);
         let mut walk = Self { rt, dev: Dev::new(), frames: 0 };
         walk.settle();
         walk
@@ -270,6 +273,7 @@ impl Walk {
             if !self.rt.frame(FRAME) { break; }
         }
         self.rt.clock = 0.0;
+        self.rt.frame(0.0);
     }
 
     fn offset(&self) -> f64 { self.rt.scroll.scrolls.values().next().expect("one scroll").offset }
@@ -305,6 +309,7 @@ impl Walk {
             self.settle();
         }
         self.rt.clock = 0.0;
+        self.rt.frame(0.0);
         self.dev = Dev::new();
         match seed {
             Seed::None => {}
@@ -435,6 +440,12 @@ impl Walker for Walk {
 #[test]
 fn every_short_edge_sequence_leaves_what_the_reference_leaves() {
     walk_support::walk_all(Walk::new, &SEEDS, &ALPHABET, LENGTH, Prefixes::Visited);
+}
+
+#[ignore = "exhaustive walk; run with --ignored"]
+#[test]
+fn every_deeper_edge_sequence_leaves_what_the_reference_leaves() {
+    walk_support::walk_all(Walk::new, &SEEDS, &ALPHABET, DEEP, Prefixes::Visited);
 }
 
 /// The facts the reference takes as constants: how far the list scrolls, which row each spot is

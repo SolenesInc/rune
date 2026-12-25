@@ -8,9 +8,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use rune_json::Value;
 
-use crate::runtime::{Env, HostRuntime, Runtime, SharedState, SharedWindowDefaults, shared_runtime_for_spec};
+use crate::app::shared_runtime::{HostRuntime, SharedWindowDefaults, shared_runtime_for_spec};
+use crate::runtime::{Env, Runtime, SharedState};
 use crate::{
     App, AppSpec, Color, Cx, El, Key, KeyEvent, Mods, SharedWindowSpec, Spring, TextEdit, TextStyle,
     Tx, WindowHandle, WindowOptions, WindowSpec, col, el, text, text_input,
@@ -89,7 +90,7 @@ fn shared_window_state_syncs_wakes_peers_and_drops_secondary_cleanly() {
     };
     let rt_a = Runtime::new(state, view_a, (200.0, 120.0), Env::new(true, 1.0));
     let mut host_a = HostRuntime::from_owned_with_shared(
-        rt_a,
+        Box::new(rt_a),
         Rc::clone(&shared),
         waker_a,
         SharedWindowDefaults::default(),
@@ -154,14 +155,14 @@ fn shared_window_state_syncs_wakes_peers_and_drops_secondary_cleanly() {
         core.frame(app, 1.0 / 60.0);
     });
     assert!(
-        host_a.core().kbd.focus.path().is_some_and(|p| p.ends_with("a-field")),
+        host_a.core().semantic_view().focus_path().is_some_and(|p| p.ends_with("a-field")),
         "Window A keeps its own focus: {:?}",
-        host_a.core().kbd.focus.path()
+        host_a.core().semantic_view().focus_path()
     );
     assert!(
-        host_b.core().kbd.focus.path().is_some_and(|p| p.ends_with("b-field")),
+        host_b.core().semantic_view().focus_path().is_some_and(|p| p.ends_with("b-field")),
         "Window B keeps its own focus: {:?}",
-        host_b.core().kbd.focus.path()
+        host_b.core().semantic_view().focus_path()
     );
     assert!(host_a.is_shared_stale(), "text input mutation in B marks A stale");
     host_a.with_driver(&mut |core, app| { core.frame(app, 1.0 / 60.0); });
@@ -277,12 +278,12 @@ fn shared_window_startup_syncs_mutations_both_ways_in_headless() {
     assert_eq!(seen_main.load(Ordering::Relaxed), 11, "main rebuilt and saw inspector's mutation");
     assert_eq!(seen_insp.load(Ordering::Relaxed), 11, "inspector saw both mutations");
 
-    let img = ::image::open(&snap).unwrap().into_rgba8();
+    let img = crate::tooling::test_png::open(&snap).unwrap();
     assert_eq!(img.dimensions(), (140, 90), "snap uses inspector's own viewport size");
     let px = img.get_pixel(70, 45).0;
     assert!(px[2] > 245 && px[0] < 10 && px[1] < 10, "inspector shows BLUE after mutations: {px:?}");
 
-    let tree_json: Value = serde_json::from_str(&std::fs::read_to_string(&tree).unwrap()).unwrap();
+    let tree_json: Value = rune_json::parse_owned(&std::fs::read_to_string(&tree).unwrap()).unwrap();
     assert_eq!(tree_json["title"], "Inspector Panel");
     let keys: Vec<&str> = tree_json["elements"]
         .as_array()
@@ -337,7 +338,7 @@ fn shared_window_runtime_open_via_tx_close_and_reopen_in_headless() {
             el().key("insp-inc").size(80.0, 30.0).on_press(|s: &mut AppState| {
                 s.count += 10;
             }),
-            el().key("insp-close").size(80.0, 30.0).on_press_tx(|_: &mut AppState, tx: &mut Tx| {
+            el().key("insp-close").size(80.0, 30.0).on_press(|_: &mut AppState, tx: &mut Tx| {
                 tx.close_window();
             }),
         ])
@@ -346,7 +347,7 @@ fn shared_window_runtime_open_via_tx_close_and_reopen_in_headless() {
     fn main_view(s: &AppState, _: &mut Cx<AppState>) -> El {
         s.log.final_main_count.store(s.count, Ordering::Relaxed);
         col().w_full().h_full().fill(if s.count == 23 { GREEN } else { RED }).motion(Spring::NONE).children([
-            el().key("open-insp").size(80.0, 30.0).on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+            el().key("open-insp").size(80.0, 30.0).on_press(|s: &mut AppState, tx: &mut Tx| {
                 s.log.insp_opens.fetch_add(1, Ordering::Relaxed);
                 let h = tx.open_shared_window(
                     SharedWindowSpec::new("inspector", "Detached Inspector", (120.0, 80.0), insp_view)
@@ -401,11 +402,11 @@ fn shared_window_runtime_open_via_tx_close_and_reopen_in_headless() {
         "inspector observed live updates across open, close, and reopen: {insp_counts:?}"
     );
 
-    let img = ::image::open(&snap).unwrap().into_rgba8();
+    let img = crate::tooling::test_png::open(&snap).unwrap();
     let px = img.get_pixel(140, 100).0;
     assert!(px[1] > 245 && px[0] < 10 && px[2] < 10, "main rendered GREEN for count 23: {px:?}");
 
-    let tree_json: Value = serde_json::from_str(&std::fs::read_to_string(&tree).unwrap()).unwrap();
+    let tree_json: Value = rune_json::parse_owned(&std::fs::read_to_string(&tree).unwrap()).unwrap();
     let keys: Vec<&str> = tree_json["elements"]
         .as_array()
         .unwrap()
@@ -452,12 +453,12 @@ fn shared_window_app_handle_open_and_update_syncs_peers() {
     ];
     app.args(args.map(String::from)).try_run().unwrap();
 
-    let img = ::image::open(&snap).unwrap().into_rgba8();
+    let img = crate::tooling::test_png::open(&snap).unwrap();
     assert_eq!(img.dimensions(), (100, 60));
     let px = img.get_pixel(50, 30).0;
     assert!(px[0] > 245 && px[1] > 245 && px[2] < 10, "inspector shows YELLOW after handle.update: {px:?}");
 
-    let tree_json: Value = serde_json::from_str(&std::fs::read_to_string(&tree).unwrap()).unwrap();
+    let tree_json: Value = rune_json::parse_owned(&std::fs::read_to_string(&tree).unwrap()).unwrap();
     assert_eq!(tree_json["title"], "Handle Inspector");
     let keys: Vec<&str> = tree_json["elements"]
         .as_array()
@@ -479,7 +480,7 @@ fn shared_window_virtual_desktop_syncs_and_closes_cleanly() {
     let script = dir.join("script.json");
     let snap = dir.join("desktop.png");
 
-    let img = ::image::RgbaImage::from_pixel(400, 200, ::image::Rgba([0, 0, 0, 255]));
+    let img = crate::tooling::test_png::RgbaImage::from_pixel(400, 200, [0, 0, 0, 255]);
     img.save(&backdrop).unwrap();
 
     std::fs::write(&script, r#"[
@@ -515,17 +516,9 @@ fn shared_window_virtual_desktop_syncs_and_closes_cleanly() {
     }
 
     let spec = AppSpec::new("Main", (120.0, 100.0), State::default, view_a);
-    let mut app = App::new(spec).window_options(WindowOptions {
-        borderless: true,
-        position: Some((20, 40)),
-        ..Default::default()
-    });
+    let mut app = App::new(spec).window_options({ let mut __o: crate::WindowOptions = Default::default(); __o.borderless = true; __o.position = Some((20, 40)); __o });
     let _b = app.shared_window(
-        SharedWindowSpec::new("inspector", "Inspector", (120.0, 100.0), view_b).options(WindowOptions {
-            borderless: true,
-            position: Some((220, 40)),
-            ..Default::default()
-        }),
+        SharedWindowSpec::new("inspector", "Inspector", (120.0, 100.0), view_b).options({ let mut __o: crate::WindowOptions = Default::default(); __o.borderless = true; __o.position = Some((220, 40)); __o }),
     );
 
     let args = [
@@ -537,7 +530,7 @@ fn shared_window_virtual_desktop_syncs_and_closes_cleanly() {
     ];
     app.args(args.map(String::from)).try_run().unwrap();
 
-    let out = ::image::open(&snap).unwrap().into_rgba8();
+    let out = crate::tooling::test_png::open(&snap).unwrap();
     let px_a = out.get_pixel(80, 90).0;
     let px_b = out.get_pixel(280, 90).0;
     assert!(px_a[2] > 240 && px_a[0] < 15 && px_a[1] < 15, "Window A reflects Window B's mutation: {px_a:?}");
@@ -563,4 +556,342 @@ fn shared_window_flatten_and_validate_keys() {
     let _dup = app2.shared_window(SharedWindowSpec::new("main", "Dup", (120.0, 80.0), |_, _| el()));
     let flat2 = crate::windows::flatten([WindowSpec::from_app("main", app2).boxed()]);
     assert!(crate::windows::validate(&flat2).is_err(), "duplicate key between primary and shared window is rejected");
+}
+
+#[test]
+fn shared_window_key_in_single_shared_view_and_all_hooks() {
+    #[derive(Default)]
+    struct State {
+        views: Vec<Option<String>>,
+        presses: Vec<Option<String>>,
+        polls: Vec<Option<String>>,
+        key_captures: Vec<Option<String>>,
+        keys: Vec<Option<String>>,
+        focuses: Vec<(bool, Option<String>)>,
+        mods: Vec<Option<String>>,
+        visibilities: Vec<(bool, Option<String>)>,
+        imes: Vec<Option<String>>,
+        updates: Vec<Option<String>>,
+    }
+
+    fn shared_view(s: &State, cx: &mut Cx<State>) -> El {
+        let key = cx.window_key().unwrap_or("unbound").to_owned();
+        let _ = s.views.len();
+        col().size(200.0, 120.0).children([
+            el()
+                .key(format!("btn-{key}"))
+                .size(100.0, 40.0)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.presses.push(tx.window_key().map(str::to_owned));
+                }),
+            el().key(format!("caret-{key}")).size(2.0, 18.0).ime_cursor(),
+        ])
+    }
+
+    fn shared_poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
+        s.polls.push(tx.window_key().map(str::to_owned));
+        false
+    }
+
+    fn shared_key_capture(s: &mut State, _ev: &KeyEvent, tx: &mut Tx) -> bool {
+        s.key_captures.push(tx.window_key().map(str::to_owned));
+        false
+    }
+
+    fn shared_on_key(s: &mut State, _ev: &KeyEvent, tx: &mut Tx) -> bool {
+        s.keys.push(tx.window_key().map(str::to_owned));
+        true
+    }
+
+    fn shared_on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+        s.focuses.push((focused, tx.window_key().map(str::to_owned)));
+    }
+
+    fn shared_on_mods(s: &mut State, _mods: Mods, tx: &mut Tx) {
+        s.mods.push(tx.window_key().map(str::to_owned));
+    }
+
+    fn shared_on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
+        s.visibilities.push((visible, tx.window_key().map(str::to_owned)));
+    }
+
+    fn shared_on_ime(s: &mut State, _ime: &crate::Ime, tx: &mut Tx) -> bool {
+        s.imes.push(tx.window_key().map(str::to_owned));
+        true
+    }
+
+    let shared = SharedState::empty();
+    let mut rt_main = Runtime::new(State::default(), shared_view, (200.0, 120.0), Env::new(true, 1.0));
+    rt_main.set_window_key(Some("main"));
+    rt_main.poll = Some(shared_poll);
+    rt_main.on_key = Some(shared_on_key);
+    let mut host_main = HostRuntime::from_owned_with_shared(
+        Box::new(rt_main),
+        Rc::clone(&shared),
+        Arc::new(|| {}),
+        SharedWindowDefaults::default(),
+    );
+
+    let make_panel = |key: &str| {
+        let spec = SharedWindowSpec::new(key, key, (200.0, 120.0), shared_view)
+            .poll(shared_poll)
+            .on_key_capture(shared_key_capture)
+            .on_key(shared_on_key)
+            .on_focus(shared_on_focus)
+            .on_mods(shared_on_mods)
+            .on_visibility(shared_on_visibility)
+            .on_ime(shared_on_ime);
+        HostRuntime::Shared(shared_runtime_for_spec(
+            &spec,
+            Rc::clone(&shared),
+            (200.0, 120.0),
+            Env::new(true, 1.0),
+            Arc::new(|| {}),
+            None,
+            false,
+        ))
+    };
+
+    let mut host_p1 = make_panel("panel-1");
+    let mut host_p2 = make_panel("panel-2");
+
+    assert_eq!(host_main.core().window_key(), Some("main"));
+    assert_eq!(host_p1.core().window_key(), Some("panel-1"));
+    assert_eq!(host_p2.core().window_key(), Some("panel-2"));
+
+    // All three windows share one view function yet render distinct keyed trees from Cx::window_key().
+    host_main.with_driver(&mut |core, app| { core.frame(app, 0.0); });
+    host_p1.with_driver(&mut |core, app| { core.frame(app, 0.0); });
+    host_p2.with_driver(&mut |core, app| { core.frame(app, 0.0); });
+    assert!(host_main.core().find("btn-main").is_some());
+    assert!(host_main.core().find("btn-panel-1").is_none());
+    assert!(host_p1.core().find("btn-panel-1").is_some());
+    assert!(host_p1.core().find("btn-panel-2").is_none());
+    assert!(host_p2.core().find("btn-panel-2").is_some());
+    assert!(host_p2.core().find("btn-panel-1").is_none());
+
+    // Element handlers in each window receive their own Tx::window_key().
+    for (host, btn) in [(&mut host_main, "btn-main"), (&mut host_p1, "btn-panel-1"), (&mut host_p2, "btn-panel-2")] {
+        let (x, y) = host.core().find(btn).unwrap();
+        host.with_driver(&mut |core, app| {
+            core.pointer_down(app, x, y);
+            core.pointer_up(app, x, y);
+            core.frame(app, 1.0 / 60.0);
+        });
+    }
+
+    // Hooks (update, poll, on_key_capture, on_key, on_focus, on_mods, on_visibility, on_ime) all see Tx::window_key().
+    for host in [&mut host_p1, &mut host_p2] {
+        host.update(|s, tx| {
+            s.updates.push(tx.window_key().map(str::to_owned));
+            tx.request_poll();
+        });
+        host.with_driver(&mut |core, app| {
+            core.frame(app, 1.0 / 60.0);
+            core.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+            core.frame(app, 1.0 / 60.0);
+            core.window_focus(app, true);
+            core.physical_with_fallback(
+                app,
+                crate::PhysicalInput::Modifiers(Mods { shift: true, ..Mods::default() }),
+                None,
+            );
+            core.frame(app, 1.0 / 60.0);
+            core.ime(crate::Ime::Commit("x".into()));
+            core.frame(app, 1.0 / 60.0);
+            core.set_live_visible(app, false);
+        });
+    }
+
+    host_main.with_state_ref(|s| {
+        assert_eq!(s.presses, vec![Some("main".into()), Some("panel-1".into()), Some("panel-2".into())]);
+        assert_eq!(s.updates, vec![Some("panel-1".into()), Some("panel-2".into())]);
+        assert!(s.polls.contains(&Some("main".into())));
+        assert!(s.polls.contains(&Some("panel-1".into())));
+        assert!(s.polls.contains(&Some("panel-2".into())));
+        assert_eq!(s.key_captures, vec![Some("panel-1".into()), Some("panel-2".into())]);
+        assert_eq!(s.keys, vec![Some("panel-1".into()), Some("panel-2".into())]);
+        assert_eq!(s.focuses, vec![(true, Some("panel-1".into())), (true, Some("panel-2".into()))]);
+        assert_eq!(s.mods, vec![Some("panel-1".into()), Some("panel-2".into())]);
+        assert_eq!(s.visibilities, vec![(false, Some("panel-1".into())), (false, Some("panel-2".into()))]);
+        assert_eq!(s.imes, vec![Some("panel-1".into()), Some("panel-2".into())]);
+    });
+}
+
+#[test]
+fn shared_window_key_standalone_runtime_memo_invalidation_and_clear_chrome() {
+    assert_eq!(Tx::default().window_key(), None);
+
+    let memo_builds = Rc::new(Cell::new(0usize));
+    let memo_builds_view = memo_builds.clone();
+    let cleared_key: Rc<std::cell::RefCell<Option<Option<String>>>> = Rc::new(std::cell::RefCell::new(None));
+    let cleared_key_view = cleared_key.clone();
+
+    struct State {
+        memo_builds: Rc<Cell<usize>>,
+        cleared_key: Rc<std::cell::RefCell<Option<Option<String>>>>,
+        tx_key: Option<String>,
+    }
+
+    fn view(s: &State, cx: &mut Cx<State>) -> El {
+        let mut sub = cx.retype::<()>();
+        sub.clear_chrome();
+        *s.cleared_key.borrow_mut() = Some(sub.window_key().map(str::to_owned));
+
+        let key = cx.window_key().unwrap_or("unbound").to_owned();
+        let builds = s.memo_builds.clone();
+        let memo_el = crate::memo("wk-memo", 0u32, || {
+            builds.set(builds.get() + 1);
+            el().child(el().key(format!("memo-{key}")).size(40.0, 20.0))
+        });
+        col().size(120.0, 60.0).children([
+            el().key(format!("root-{key}")).size(40.0, 20.0),
+            memo_el,
+        ])
+    }
+
+    let mut rt = Runtime::new(
+        State { memo_builds: memo_builds_view, cleared_key: cleared_key_view, tx_key: None },
+        view,
+        (120.0, 60.0),
+        Env::default(),
+    );
+    assert_eq!(rt.window_key(), None);
+    rt.frame(0.0);
+    assert!(rt.find("root-unbound").is_some());
+    assert!(rt.find("memo-unbound").is_some());
+    assert_eq!(memo_builds.get(), 1);
+    rt.update(|s, tx| s.tx_key = tx.window_key().map(str::to_owned));
+    assert_eq!(rt.state.tx_key, None);
+
+    // Setting window_key invalidates view and memos, while clear_chrome still resets it to None.
+    rt.set_window_key(Some("panel-9"));
+    assert_eq!(rt.window_key(), Some("panel-9"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("root-panel-9").is_some());
+    assert!(rt.find("memo-panel-9").is_some());
+    assert_eq!(memo_builds.get(), 2, "changing window_key invalidates memos");
+    assert_eq!(*cleared_key.borrow(), Some(None), "clear_chrome resets window_key for staged subviews");
+    rt.update_if(|s, tx| { s.tx_key = tx.window_key().map(str::to_owned); false });
+    assert_eq!(rt.state.tx_key.as_deref(), Some("panel-9"));
+
+    // Setting the same key again is a no-op.
+    let commits_before = rt.stats.commits;
+    rt.set_window_key(Some("panel-9"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.stats.commits, commits_before);
+    assert_eq!(memo_builds.get(), 2);
+
+    // Clearing back to None rebuilds view and memos.
+    rt.set_window_key(None);
+    assert_eq!(rt.window_key(), None);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("root-unbound").is_some());
+    assert!(rt.find("memo-unbound").is_some());
+    assert_eq!(memo_builds.get(), 3);
+}
+
+#[test]
+fn shared_window_headless_primary_and_runtime_opened_windows_see_distinct_window_keys() {
+    if !crate::render::Gpu::test_adapter_available() { return; }
+    let _turn = crate::tooling::headless_run::test_turn();
+    let dir = tmp_dir("window-key-e2e");
+    let script = dir.join("script.json");
+    let tree = dir.join("panel-b.json");
+
+    std::fs::write(&script, r#"[
+        { "t": 0.05, "hold": 0.02, "window": "main", "type": "tap", "key": "open-panels" },
+        { "t": 0.15, "hold": 0.02, "window": "panel-a", "type": "tap", "key": "act-panel-a" },
+        { "t": 0.25, "hold": 0.02, "window": "panel-b", "type": "tap", "key": "act-panel-b" },
+        { "t": 0.35, "window": "panel-a", "close_request": true }
+    ]"#).unwrap();
+
+    struct Log {
+        presses: Mutex<Vec<Option<String>>>,
+        close_requests: Mutex<Vec<Option<String>>>,
+        closes: Mutex<Vec<Option<String>>>,
+    }
+
+    struct AppState {
+        log: Arc<Log>,
+        handles: Vec<WindowHandle>,
+    }
+
+    fn shared_panel_view(_s: &AppState, cx: &mut Cx<AppState>) -> El {
+        let key = cx.window_key().unwrap_or("missing").to_owned();
+        col().w_full().h_full().fill(BLUE).children([
+            el().key(format!("act-{key}")).size(100.0, 40.0).on_press(|s: &mut AppState, tx: &mut Tx| {
+                s.log.presses.lock().unwrap().push(tx.window_key().map(str::to_owned));
+            }),
+            el().key(format!("layout-{key}")).size(40.0, 20.0),
+        ])
+    }
+
+    fn shared_close_request(s: &mut AppState, tx: &mut Tx) -> crate::CloseResponse {
+        s.log.close_requests.lock().unwrap().push(tx.window_key().map(str::to_owned));
+        crate::CloseResponse::Close
+    }
+
+    fn shared_on_close(s: &mut AppState, tx: &mut Tx) {
+        s.log.closes.lock().unwrap().push(tx.window_key().map(str::to_owned));
+    }
+
+    fn main_view(_s: &AppState, cx: &mut Cx<AppState>) -> El {
+        let main_key = cx.window_key().unwrap_or("missing").to_owned();
+        col().w_full().h_full().fill(RED).children([
+            el().key(format!("primary-{main_key}")).size(40.0, 20.0),
+            el().key("open-panels").size(100.0, 40.0).on_press(|s: &mut AppState, tx: &mut Tx| {
+                s.log.presses.lock().unwrap().push(tx.window_key().map(str::to_owned));
+                for key in ["panel-a", "panel-b"] {
+                    let h = tx.open_shared_window(
+                        SharedWindowSpec::new(key, key, (140.0, 90.0), shared_panel_view)
+                            .on_close_request(shared_close_request)
+                            .on_close(shared_on_close),
+                    );
+                    s.handles.push(h);
+                }
+            }),
+        ])
+    }
+
+    let log = Arc::new(Log {
+        presses: Mutex::new(Vec::new()),
+        close_requests: Mutex::new(Vec::new()),
+        closes: Mutex::new(Vec::new()),
+    });
+    let log_init = log.clone();
+
+    let spec = AppSpec::new("Main", (160.0, 120.0), || unreachable!(), main_view);
+    let args = [
+        "--window", "panel-b",
+        "--script", script.to_str().unwrap(),
+        "--at", "0.45",
+        "--scale", "1",
+        "--tree", tree.to_str().unwrap(),
+    ];
+    App::new(spec)
+        .init(move || AppState { log: log_init, handles: Vec::new() })
+        .args(args.map(String::from))
+        .try_run()
+        .unwrap();
+
+    assert_eq!(
+        *log.presses.lock().unwrap(),
+        vec![Some("main".into()), Some("panel-a".into()), Some("panel-b".into())],
+        "primary and runtime-opened shared windows each report their own Tx::window_key()"
+    );
+    assert_eq!(*log.close_requests.lock().unwrap(), vec![Some("panel-a".into())]);
+    assert_eq!(*log.closes.lock().unwrap(), vec![Some("panel-a".into())]);
+
+    let tree_json: Value = rune_json::parse_owned(&std::fs::read_to_string(&tree).unwrap()).unwrap();
+    let keys: Vec<&str> = tree_json["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["key"].as_str())
+        .collect();
+    assert!(keys.contains(&"layout-panel-b"), "panel-b rendered its own layout: {keys:?}");
+    assert!(!keys.contains(&"layout-panel-a"), "panel-b did not render panel-a's layout: {keys:?}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }

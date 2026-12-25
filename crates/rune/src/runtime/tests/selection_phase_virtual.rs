@@ -15,8 +15,10 @@ use crate::runtime::selectable::Unit;
 use crate::runtime::selectable::phase::Phase;
 use crate::{GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextStyle, text};
 
-/// Sequences of up to this many letters.
-const LENGTH: usize = 5;
+/// Default walk depth: keeps `-O0` unit runs fast while covering multi-step sequences.
+const LENGTH: usize = 4;
+/// Exhaustive walk depth: run with `cargo test -p rune --lib -- --ignored`.
+const DEEP: usize = 5;
 const ROWS: usize = 40;
 const ROW_H: f32 = 40.0;
 const LIST: &str = "root/scroll/list";
@@ -208,6 +210,7 @@ impl Walk {
     fn new() -> Self {
         let mut rt = Runtime::new((), view, (300.0, 120.0), Env::new(true, 1.0));
         rt.double_click_interval = 0.3;
+        rt.set_text_drag_and_drop(false);
         let mut walk = Self { rt, dev: Dev::new(), top: true, at: Spot::HiStart };
         walk.settle();
         walk
@@ -218,6 +221,7 @@ impl Walk {
             if !self.rt.frame(1.0 / 60.0) { break; }
         }
         self.rt.clock = 0.0;
+        self.rt.frame(0.0);
     }
 
     fn scroll(&mut self, top: bool) {
@@ -233,6 +237,7 @@ impl Walk {
         self.rt.frame.queue.retain(|_| false);
         if !self.top { self.scroll(true); }
         self.rt.clock = 0.0;
+        self.rt.frame(0.0);
         self.dev = Dev::new();
         self.at = Spot::HiStart;
     }
@@ -260,6 +265,7 @@ impl Walk {
             Letter::Lost => {
                 self.rt.cancel_pointer();
                 self.dev.dragging = false;
+                self.dev.presses = None;
             }
             Letter::Down => self.scroll(false),
             Letter::Top => self.scroll(true),
@@ -338,6 +344,12 @@ impl Walker for Walk {
 #[test]
 fn every_short_sequence_over_virtual_rows_leaves_what_dev_left() {
     walk_support::walk_all(Walk::new, &[()], &ALPHABET, LENGTH, Prefixes::Covered);
+}
+
+#[ignore = "exhaustive walk; run with --ignored"]
+#[test]
+fn every_deeper_sequence_over_virtual_rows_leaves_what_dev_left() {
+    walk_support::walk_all(Walk::new, &[()], &ALPHABET, DEEP, Prefixes::Covered);
 }
 
 /// The facts the reference takes as constants: the row under each spot at either end of the

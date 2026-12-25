@@ -135,7 +135,7 @@ fn failed_send_resets_pending_flag_so_retry_succeeds() {
 }
 
 #[test]
-fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
+fn concurrent_producer_consumer_stress_loses_zero_wakes() {
     const PRODUCERS: usize = 4;
     const ITEMS_PER_PRODUCER: u64 = 5_000;
     const TOTAL_ITEMS: u64 = (PRODUCERS as u64) * ITEMS_PER_PRODUCER;
@@ -154,12 +154,10 @@ fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
     });
 
     let start = Arc::new(Barrier::new(PRODUCERS + 1));
-    let finished = Arc::new(Barrier::new(PRODUCERS + 1));
 
     let consumer_gate = gate.clone();
     let consumer_queue = Arc::clone(&queue);
     let consumer_start = Arc::clone(&start);
-    let consumer_finished = Arc::clone(&finished);
     let consumer = thread::spawn(move || {
         consumer_start.wait();
         let mut drained_count: u64 = 0;
@@ -174,8 +172,7 @@ fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
             drained_count += batch.len() as u64;
             drained_sum += batch.into_iter().sum::<u64>();
         }
-        // Drain any trailing wake that raced with the last batch, once every producer is done.
-        consumer_finished.wait();
+        // Drain any trailing wake that raced with the last batch.
         while rx.try_recv().is_ok() {
             consumer_gate.clear();
             let batch = std::mem::take(&mut *consumer_queue.lock().unwrap());
@@ -188,7 +185,6 @@ fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
     let producers: Vec<_> = (0..PRODUCERS)
         .map(|p| {
             let start = Arc::clone(&start);
-            let finished = Arc::clone(&finished);
             let queue = Arc::clone(&queue);
             let waker = Arc::clone(&waker);
             thread::spawn(move || {
@@ -198,7 +194,6 @@ fn fork_concurrent_producer_consumer_stress_loses_zero_wakes() {
                     queue.lock().unwrap().push(base + i);
                     waker();
                 }
-                finished.wait();
             })
         })
         .collect();

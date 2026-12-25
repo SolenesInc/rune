@@ -1,4 +1,5 @@
-use crate::render::{KIND_GLYPH, KIND_RECT};
+#[allow(unused_imports)]
+use crate::runtime::paint::PaintSlotExt as _;
 use crate::el::ScrollSpec;
 use crate::{Align, Anim, Color, Cx, El, Env, Icon, Live, Runtime, Side, Spring, TextStyle, col, el, icon, row, text};
 
@@ -13,12 +14,12 @@ const SCALES: [f32; 9] = [1.0, 1.1, 1.25, 1.375, 1.5, 1.6, 1.75, 1.875, 2.0];
 
 fn pill_metrics<S: 'static>(rt: &Runtime<S>, fill_alpha_match: f32) -> (f32, f32, Vec<f32>) {
     let pill = rt.instances.iter()
-        .find(|i| i.params[1] == KIND_RECT && (i.fill[3] - fill_alpha_match).abs() < 0.02)
+        .find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - fill_alpha_match).abs() < 0.02)
         .expect("pill fill rect");
     // Monochrome icons and text glyphs both emit KIND_GLYPH quads; asserting every quad's
     // relative Y against pill.rect[1] catches ±1 px jitter on both the icon and every glyph.
     let rel_ys: Vec<f32> = rt.instances.iter()
-        .filter(|i| i.params[1] == KIND_GLYPH)
+        .filter(|i| i.kind() == Some(crate::render::Kind::Glyph))
         .map(|i| i.rect[1] - pill.rect[1])
         .collect();
     assert!(rel_ys.len() >= 6, "expected icon + 'Quote' glyph quads, got {}", rel_ys.len());
@@ -177,7 +178,7 @@ fn spring_offset_glide_never_jumps_at_start_or_settle() {
         let mut rt = Runtime::new(0.0f32, view, (80.0, 80.0), Env::new(true, scale));
         rt.frame(0.0);
         let y_of = |rt: &Runtime<f32>| {
-            rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).unwrap().rect[1]
+            rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect[1]
         };
         for target in [10.2f32, 0.0] {
             let before = y_of(&rt);
@@ -221,8 +222,8 @@ fn fixed_offset_inside_scroll_keeps_constant_gap_to_siblings_and_paint_keep_pari
         let mut rt = Runtime::new((), view, (200.0, 160.0), Env::new(true, scale));
         rt.frame(0.0);
         let gap = |rt: &Runtime<()>| {
-            let sib = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.6).abs() < 0.02).unwrap();
-            let nudged = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.8).abs() < 0.02).unwrap();
+            let sib = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.6).abs() < 0.02).unwrap();
+            let nudged = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.8).abs() < 0.02).unwrap();
             nudged.rect[1] - sib.rect[1]
         };
         let gap0 = gap(&rt);
@@ -251,7 +252,7 @@ fn horizontal_offset_preserves_vertical_centring_in_track() {
             rt.state = dx;
             rt.invalidate();
             for _ in 0..80 { rt.frame(1.0 / 120.0); }
-            let rects: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).map(|i| i.rect).collect();
+            let rects: Vec<_> = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).map(|i| i.rect).collect();
             let (track, knob) = (rects[0], rects[1]);
             let above = knob[1] - track[1];
             let below = (track[1] + track[3]) - (knob[1] + knob[3]);
@@ -268,18 +269,18 @@ fn idle_offset_copied_by_paint_keep_over_120_frames_reverses_without_jump() {
     fn view(s: &S, _: &mut Cx<S>) -> El {
         el().size(120.0, 80.0)
             .child(el().key("card").size(20.0, 10.0).absolute(1.15, 1.15).offset(0.0, s.off).offset_motion(Spring::new(0.4, 0.0)).fill(Color::BLACK))
-            .child(el().key("pulse").size(10.0, 10.0).absolute(80.0, 10.0).fill(if s.tick % 2 == 0 { Color::WHITE } else { Color::BLACK }))
+            .child(el().key("pulse").size(10.0, 10.0).absolute(80.0, 10.0).fill(if s.tick.is_multiple_of(2) { Color::WHITE } else { Color::BLACK }))
     }
 
     let mut rt = Runtime::new(S { off: 10.2, tick: 0 }, view, (120.0, 80.0), Env::new(true, 1.25));
-    rt.paint.keep.force_copy = true;
+    rt.paint.keep.or_insert().force_copy = true;
     rt.frame(0.0);
     for t in 1..=150 {
         rt.state.tick = t;
         rt.invalidate();
         rt.frame(1.0 / 60.0);
     }
-    let y_of = |rt: &Runtime<S>| rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.rect[2] > 20.0).unwrap().rect[1];
+    let y_of = |rt: &Runtime<S>| rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.rect[2] > 20.0).unwrap().rect[1];
     let before = y_of(&rt);
     rt.state.off = 0.0;
     rt.invalidate();
@@ -306,7 +307,7 @@ fn concurrent_frame_resize_and_offset_glide_never_jumps() {
     let mut rt = Runtime::new(S { h: 10.0, off: 0.0 }, view, (80.0, 80.0), Env::new(true, 2.0));
     rt.frame(0.0);
     let bot = |rt: &Runtime<S>| {
-        let r = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).unwrap().rect;
+        let r = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect;
         r[1] + r[3]
     };
     let b0 = bot(&rt);
@@ -336,7 +337,7 @@ fn anchored_overlay_with_animating_offset_does_not_jump_on_start() {
 
     let mut rt = Runtime::new(0.0f32, view, (200.0, 200.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    let y_of = |rt: &Runtime<f32>| rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0).unwrap().rect[1];
+    let y_of = |rt: &Runtime<f32>| rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect[1];
     let y0 = y_of(&rt);
     rt.state = 10.2;
     rt.invalidate();
@@ -358,7 +359,7 @@ fn paint_contained_self_keeps_absolute_overlay_rigid_across_all_scales() {
 
     let pill_w = |rt: &Runtime<(f32, f32)>| {
         rt.instances.iter()
-            .find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.9).abs() < 0.02)
+            .find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.9).abs() < 0.02)
             .unwrap()
             .rect[2]
     };
@@ -404,7 +405,7 @@ fn paint_contained_self_spring_resize_never_pops_children_at_start_or_settle() {
         rt.frame(0.0);
         let inner_y = |rt: &Runtime<f32>| {
             rt.instances.iter()
-                .find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.9).abs() < 0.02)
+                .find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.9).abs() < 0.02)
                 .unwrap()
                 .rect[1]
         };
@@ -440,7 +441,7 @@ fn nested_paint_contained_inside_paint_contained_self_does_not_double_count_orig
     let mut rt = Runtime::new((), view, (200.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let child = rt.instances.iter()
-        .find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.9).abs() < 0.02)
+        .find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.9).abs() < 0.02)
         .unwrap();
     assert_eq!(child.rect[1], 26.0, "nested paint_contained double-counted SelfOrigin: {:?}", child.rect);
 }
@@ -465,8 +466,8 @@ fn paint_contained_self_position_spring_and_retarget_never_jumps() {
         let mut rt = Runtime::new(10.4f32, view, (240.0, 120.0), Env::new(true, scale));
         rt.frame(0.0);
         let xs = |rt: &Runtime<f32>| {
-            let card = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.5).abs() < 0.02).unwrap().rect[0];
-            let inner = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && (i.fill[3] - 0.9).abs() < 0.02).unwrap().rect[0];
+            let card = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.5).abs() < 0.02).unwrap().rect[0];
+            let inner = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && (i.fill[3] - 0.9).abs() < 0.02).unwrap().rect[0];
             (card, inner)
         };
         let mut prev = xs(&rt);
@@ -497,6 +498,7 @@ fn paint_contained_self_position_spring_and_retarget_never_jumps() {
 
 #[test]
 fn paint_contained_self_keeps_split_pane_second_child_and_inner_scroll_rigid() {
+    let _spatial = rune_runtime::runtime::paint::spatial::guard_spatial_nodes_for_test(false);
     fn view(first_h: &f32, _: &mut Cx<f32>) -> El {
         let second = col()
             .key("split-second")
@@ -540,9 +542,93 @@ fn paint_contained_self_keeps_split_pane_second_child_and_inner_scroll_rigid() {
         for _ in 0..8 {
             rt.wheel(100.0, 180.0, -0.37);
             rt.frame(1.0 / 60.0);
-            reused |= rt.paint.keep.last_kept > 0;
+            reused |= rt.paint.keep.or_init().last_kept > 0;
         }
         assert!(reused, "scale={scale}: expected PaintKeep reuse inside split-second inner scroll");
         assert_eq!(rt.paint_keep_mismatches(), 0, "scale={scale}: PaintKeep mismatch in split-second scroll");
     }
+}
+
+#[test]
+fn offset_spring_x_glide_keeps_coretext_quantized_text_within_one_phase() {
+    // Regression: paint-only offset snapping shifts `r_paint_exact` before 1/64 px quantization,
+    // so `pixel_snap::motion` must also derive `by` from the offset-snapped resting rect. Any
+    // ±1/64 px residual in `rest_a = r_paint_exact - by` leaks into `exact_off` and causes
+    // CoreGraphics' flooring `glyph_x` (1 step/px at 48 ppem, 2 steps/px at 26 ppem) to drop
+    // boundary glyphs by a full step during horizontal glides.
+    let ink_x = |instances: &[crate::render::Instance], atlas: &crate::text::Atlas| -> f32 {
+        let size = crate::text::ATLAS_SIZE as usize;
+        let (mut sum, mut sx) = (0.0f64, 0.0f64);
+        for i in instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Glyph)) {
+            let data = atlas.page_data(i.params[2] as usize).unwrap();
+            let (u, v) = (i.uv[0] as usize, i.uv[1] as usize);
+            for y in 0..i.rect[3] as usize {
+                for x in 0..i.rect[2] as usize {
+                    let c = data[(v + y) * size + u + x] as f64;
+                    sum += c;
+                    sx += c * (i.rect[0] as f64 + x as f64 + 0.5);
+                }
+            }
+        }
+        assert!(sum > 0.0);
+        (sx / sum) as f32
+    };
+
+    // Case 1: 48 ppem heading (24 pt @ 2x, 1 step/px under FontSmoothing::On).
+    fn heading_view(x: &f32, _: &mut Cx<f32>) -> El {
+        el().size(280.0, 100.0).child(
+            col()
+                .absolute(20.0, 20.0)
+                .padding(10.0)
+                .fill(Color::WHITE.mix(Color::BLACK, 0.8))
+                .offset(*x, 0.0)
+                .offset_motion(Spring::new(0.35, 0.0))
+                .child(text("Centered").font(TextStyle::new(24.0, 600.0)).color(Color::WHITE)),
+        )
+    }
+    let mut rt = Runtime::new(0.0f32, heading_view, (280.0, 100.0), Env::new(true, 2.0));
+    rt.set_font_smoothing(crate::FontSmoothing::On);
+    rt.frame(0.0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for k in 1..=180 {
+        let t = k as f32 / 60.0;
+        let d = 2.5 * (0.5 - 0.5 * (std::f32::consts::TAU * t / 3.0).cos());
+        rt.update(|x, _| *x = d);
+        rt.frame(1.0 / 60.0);
+        let card_x = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect[0];
+        let off = ink_x(&rt.instances, &rt.text.atlas) - card_x;
+        (lo, hi) = (lo.min(off), hi.max(off));
+    }
+    let spread = hi - lo;
+    assert!(spread <= 0.30, "48 ppem CoreText x-glide spread {spread:.3} px > 0.30 px");
+
+    // Case 2: 26 ppem body text (13 pt @ 2x, 2 steps/px under FontSmoothing::On), fast spring @ 120 Hz.
+    fn body_view(x: &f32, _: &mut Cx<f32>) -> El {
+        el().size(240.0, 120.0).child(
+            col()
+                .absolute(20.0, 30.0)
+                .padding(12.0)
+                .radius(10.0)
+                .fill(Color::WHITE.mix(Color::BLACK, 0.8))
+                .border(1.0, Color::WHITE.mix(Color::BLACK, 0.6))
+                .offset(*x, 0.0)
+                .offset_motion(Spring::new(0.08, 0.0))
+                .child(text("Quiet harbor glides").font(TextStyle::new(13.0, 500.0)).color(Color::WHITE)),
+        )
+    }
+    let mut rt = Runtime::new(0.0f32, body_view, (240.0, 120.0), Env::new(true, 2.0));
+    rt.set_font_smoothing(crate::FontSmoothing::On);
+    rt.frame(0.0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for k in 1..=600 {
+        let t = k as f32 / 120.0;
+        let d = -2.5 * (0.5 - 0.5 * (std::f32::consts::TAU * t / 5.0).cos());
+        rt.update(|x, _| *x = d);
+        rt.frame(1.0 / 120.0);
+        let card_x = rt.instances.iter().find(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0).unwrap().rect[0];
+        let off = ink_x(&rt.instances, &rt.text.atlas) - card_x;
+        (lo, hi) = (lo.min(off), hi.max(off));
+    }
+    let spread = hi - lo;
+    assert!(spread <= 0.30, "26 ppem CoreText x-glide spread {spread:.3} px > 0.30 px");
 }

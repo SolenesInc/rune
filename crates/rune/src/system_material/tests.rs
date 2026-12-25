@@ -7,7 +7,7 @@ use bytemuck::Zeroable;
 
 #[test]
 fn native_frames_are_points_from_the_top_left() {
-    let draw = MaterialDraw { id: NodeId(1), material: SystemMaterial::Glass, rect: [20.0, 40.0, 200.0, 100.0], radius: 24.0, continuous: false, opacity: 1.0, params: MaterialParams::new() };
+    let draw = MaterialDraw::new(NodeId(1), SystemMaterial::Glass, [20.0, 40.0, 200.0, 100.0], 24.0, false, 1.0, MaterialParams::new());
     assert_eq!(draw.points(2.0), ([10.0, 20.0, 100.0, 50.0], 12.0));
     assert_eq!(draw.points(1.0), ([20.0, 40.0, 200.0, 100.0], 24.0));
 }
@@ -60,8 +60,8 @@ fn runtime(view: fn(&u8, &mut Cx<u8>) -> El, native: bool) -> Runtime<u8> {
     rt
 }
 
-fn kind(rt: &Runtime<u8>, kind: f32) -> Vec<Instance> {
-    rt.instances.iter().filter(|q| q.params[1] == kind).copied().collect()
+fn kind<S: 'static>(rt: &Runtime<S>, kind: f32) -> Vec<Instance> {
+    rt.instances.iter().filter(|q| q.kind() == crate::render::Kind::from_f32(kind)).copied().collect()
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn without_native_views_the_element_draws_its_fallback_and_a_full_shadow() {
 #[test]
 fn over_native_views_the_fill_goes_and_the_shadow_is_cut_out() {
     let rt = runtime(one_card, true);
-    assert!(!rt.instances.iter().any(|q| q.params[1] == KIND_RECT && q.rect == [60.0, 40.0, 240.0, 120.0] && q.fill[3] > 0.0));
+    assert!(!rt.instances.iter().any(|q| q.kind() == Some(crate::render::Kind::Rect) && q.rect == [60.0, 40.0, 240.0, 120.0] && q.fill[3] > 0.0));
     let shadows = kind(&rt, KIND_SHADOW);
     assert_eq!(shadows.len(), 1);
     let s = shadows[0];
@@ -207,31 +207,32 @@ fn a_live_resize_keeps_transactions_on_until_it_ends() {
 #[cfg(target_os = "macos")]
 #[test]
 fn live_resize_end_notification_turns_off_transactions_unless_materials_or_move_need_them() {
-    use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject, Bool}};
+    use rune_objc::foundation::NSNotificationCenter;
+    use rune_objc::{AnyObject, NO, NSString, Retained, YES, from_objc_bool, lookup_class, msg_send};
     use std::{cell::Cell, rc::Rc};
     // SAFETY: `NSObject` and `CAMetalLayer` are standard classes whose `+new` returns a retained instance.
     let (window, layer): (Retained<AnyObject>, Retained<AnyObject>) = unsafe {
-        (msg_send![AnyClass::get(c"NSObject").unwrap(), new], msg_send![AnyClass::get(c"CAMetalLayer").expect("QuartzCore"), new])
+        let w: *mut AnyObject = msg_send![lookup_class(c"NSObject").unwrap(), new];
+        let l: *mut AnyObject = msg_send![lookup_class(c"CAMetalLayer").expect("QuartzCore"), new];
+        (Retained::from_retained(w).unwrap(), Retained::from_retained(l).unwrap())
     };
     let flag = Rc::new(Cell::new(PresentFlag::default()));
     let token = macos::watch_live_end(&window, &layer, flag.clone()).expect("observer");
     let sync = || -> bool {
         // SAFETY: `layer` is a live `CAMetalLayer` owned by this test; `presentsWithTransaction` returns `BOOL`.
-        unsafe { let b: Bool = msg_send![&*layer, presentsWithTransaction]; b.as_bool() }
+        unsafe { from_objc_bool(msg_send![&layer, presentsWithTransaction]) }
     };
     let post_end = || {
+        let center = NSNotificationCenter::default_center();
+        let name = NSString::from_str("NSWindowDidEndLiveResizeNotification");
         // SAFETY: posts `NSWindowDidEndLiveResizeNotification` to the default notification center for the live test `window`.
-        unsafe {
-            let center: Retained<AnyObject> = msg_send![AnyClass::get(c"NSNotificationCenter").unwrap(), defaultCenter];
-            let name = objc2_foundation::NSString::from_str("NSWindowDidEndLiveResizeNotification");
-            let _: () = msg_send![&*center, postNotificationName: &*name, object: &*window];
-        }
+        unsafe { center.post_notification_name(&name, Some(&window), None); }
     };
     let mut f = flag.get();
     assert_eq!(f.live(true), Some(true));
     flag.set(f);
     // SAFETY: `layer` is a live `CAMetalLayer` owned by this test; `setPresentsWithTransaction:` takes `BOOL`.
-    unsafe { let _: () = msg_send![&*layer, setPresentsWithTransaction: Bool::YES]; }
+    unsafe { let (): () = msg_send![&layer, setPresentsWithTransaction: YES]; }
     assert!(sync());
     post_end();
     assert!(!sync(), "NSWindowDidEndLiveResizeNotification turns off transactions when idle");
@@ -242,12 +243,29 @@ fn live_resize_end_notification_turns_off_transactions_unless_materials_or_move_
     assert_eq!(f.live(true), None);
     flag.set(f);
     // SAFETY: `layer` is a live `CAMetalLayer` owned by this test; `setPresentsWithTransaction:` takes `BOOL`.
-    unsafe { let _: () = msg_send![&*layer, setPresentsWithTransaction: Bool::YES]; }
+    unsafe { let (): () = msg_send![&layer, setPresentsWithTransaction: YES]; }
     post_end();
     assert!(sync(), "materials keep transactions on after live resize ends");
     let mut f = flag.get();
     assert_eq!(f.materials(false), Some(false));
     flag.set(f);
+
+    // An active synchronous non-live resize (`sync_resize`) also keeps transactions on across a
+    // live-resize-end notification, and clearing `sync_resize` restores async presentation.
+    let mut f = flag.get();
+    assert_eq!(f.sync_resize(true), Some(true));
+    assert_eq!(f.live(true), None);
+    flag.set(f);
+    // SAFETY: `layer` is a live `CAMetalLayer` owned by this test; `setPresentsWithTransaction:` takes `BOOL`.
+    unsafe { let (): () = msg_send![&layer, setPresentsWithTransaction: YES]; }
+    post_end();
+    assert!(sync(), "sync_resize keeps transactions on across live-resize-end notification");
+    let mut f = flag.get();
+    assert_eq!(f.sync_resize(false), Some(false));
+    flag.set(f);
+    // SAFETY: `layer` is a live `CAMetalLayer` owned by this test; `setPresentsWithTransaction:` takes `BOOL`.
+    unsafe { let (): () = msg_send![&layer, setPresentsWithTransaction: NO]; }
+    assert!(!sync());
     macos::unwatch_live_end(&token);
 }
 
@@ -350,18 +368,18 @@ fn srgb_blend_frost_over_a_native_material_reads_as_core_animation() {
 
 #[test]
 fn sidebar_material_resolves_unchanged_and_uses_sidebar_visual_effect_config() {
-    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Sidebar, true), SystemMaterial::Sidebar);
-    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Sidebar, false), SystemMaterial::Sidebar);
-    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Sidebar, true), SystemMaterial::Sidebar);
-    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Sidebar, false), SystemMaterial::Sidebar);
-    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Glass, true), SystemMaterial::Popover);
-    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Glass, false), SystemMaterial::Popover);
-    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Glass, true), SystemMaterial::Glass);
-    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Popover, true), SystemMaterial::Popover);
+    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Sidebar, true, false), SystemMaterial::Sidebar);
+    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Sidebar, false, false), SystemMaterial::Sidebar);
+    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Sidebar, true, true), SystemMaterial::Sidebar);
+    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Sidebar, false, false), SystemMaterial::Sidebar);
+    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Glass, true, true), SystemMaterial::Popover);
+    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Glass, false, true), SystemMaterial::Popover);
+    assert_eq!(Mode::Synced.resolve_with(SystemMaterial::Glass, true, false), SystemMaterial::Glass);
+    assert_eq!(Mode::Legacy.resolve_with(SystemMaterial::Popover, true, true), SystemMaterial::Popover);
     // AppKit NSVisualEffectMaterialSidebar (7), BehindWindow (0), FollowsWindowActiveState (0).
-    assert_eq!(visual_effect_config(SystemMaterial::Sidebar), (7, 0, 0));
+    assert_eq!(visual_effect_config(SystemMaterial::Sidebar, MaterialParams::new()), (7, 0, 0));
     // AppKit NSVisualEffectMaterialPopover (6), BehindWindow (0), Active (1).
-    assert_eq!(visual_effect_config(SystemMaterial::Popover), (6, 0, 1));
+    assert_eq!(visual_effect_config(SystemMaterial::Popover, MaterialParams::new()), (6, 0, 1));
 }
 
 #[test]
@@ -391,7 +409,7 @@ fn sidebar_follows_continuous_corners_and_draws_fallback_when_non_native() {
     assert!(fills.iter().any(|q| q.rect == [120.0, 40.0, 80.0, 80.0] && q.fill == tint && q.radii[0] == -20.0));
 
     let native = runtime(view, true);
-    assert!(!native.instances.iter().any(|q| q.params[1] == KIND_RECT && q.rect == [20.0, 40.0, 80.0, 80.0] && q.fill[3] > 0.0));
+    assert!(!native.instances.iter().any(|q| q.kind() == Some(crate::render::Kind::Rect) && q.rect == [20.0, 40.0, 80.0, 80.0] && q.fill[3] > 0.0));
     let shadows = kind(&native, KIND_SHADOW);
     assert_eq!(shadows.len(), 1);
     assert_eq!(shadows[0].radii[3], 20.0, "plain Sidebar shadow hole stays circular");
@@ -400,14 +418,14 @@ fn sidebar_follows_continuous_corners_and_draws_fallback_when_non_native() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_make_view_configures_sidebar_and_popover_effect_views() {
-    use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject, Bool}};
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    let ns_view = AnyClass::get(c"NSView").expect("AppKit NSView");
+    use crate::system_material::macos::MacosMaterialModeExt as _;
+    use rune_objc::{AnyObject, BOOL, CGPoint, CGRect, CGSize, Retained, from_objc_bool, lookup_class, msg_send};
+    let ns_view = lookup_class(c"NSView").expect("AppKit NSView");
     // SAFETY: creates an off-window NSView in memory without any NSWindow.
     let host: Retained<AnyObject> = unsafe {
         let alloc: *mut AnyObject = msg_send![ns_view, alloc];
         let view: *mut AnyObject = msg_send![alloc, initWithFrame: CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 200.0, height: 120.0 } }];
-        Retained::from_raw(view).expect("NSView init")
+        Retained::from_retained(view).expect("NSView init")
     };
     assert_eq!(Mode::Legacy.resolve(SystemMaterial::Sidebar), SystemMaterial::Sidebar);
     assert_eq!(Mode::Legacy.resolve(SystemMaterial::Glass), SystemMaterial::Popover);
@@ -417,52 +435,51 @@ fn macos_make_view_configures_sidebar_and_popover_effect_views() {
     assert!(!popover.glass && popover.material == SystemMaterial::Popover);
     // SAFETY: reads AppKit NSVisualEffectView and CALayer properties on views owned by this test.
     unsafe {
-        let s_mat: isize = msg_send![&*sidebar.view, material];
-        let s_blend: isize = msg_send![&*sidebar.view, blendingMode];
-        let s_state: isize = msg_send![&*sidebar.view, state];
-        let s_layer: *mut AnyObject = msg_send![&*sidebar.view, layer];
-        let s_masks: Bool = msg_send![s_layer.as_ref().expect("sidebar layer"), masksToBounds];
+        let s_mat: isize = msg_send![sidebar.view(), material];
+        let s_blend: isize = msg_send![sidebar.view(), blendingMode];
+        let s_state: isize = msg_send![sidebar.view(), state];
+        let s_layer: *mut AnyObject = msg_send![sidebar.view(), layer];
+        let s_masks: BOOL = msg_send![s_layer.as_ref().expect("sidebar layer"), masksToBounds];
         assert_eq!((s_mat, s_blend, s_state), (7, 0, 0), "Sidebar must use NSVisualEffectMaterialSidebar, BehindWindow, FollowsWindowActiveState");
-        assert!(s_masks.as_bool(), "Sidebar layer must mask to bounds");
+        assert!(from_objc_bool(s_masks), "Sidebar layer must mask to bounds");
 
-        let p_mat: isize = msg_send![&*popover.view, material];
-        let p_blend: isize = msg_send![&*popover.view, blendingMode];
-        let p_state: isize = msg_send![&*popover.view, state];
+        let p_mat: isize = msg_send![popover.view(), material];
+        let p_blend: isize = msg_send![popover.view(), blendingMode];
+        let p_state: isize = msg_send![popover.view(), state];
         assert_eq!((p_mat, p_blend, p_state), (6, 0, 1), "Popover must keep NSVisualEffectMaterialPopover, BehindWindow, Active");
 
-        let _: () = msg_send![&*sidebar.view, removeFromSuperview];
-        let _: () = msg_send![&*popover.view, removeFromSuperview];
+        let (): () = msg_send![sidebar.view(), removeFromSuperview];
+        let (): () = msg_send![popover.view(), removeFromSuperview];
     }
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_material_host_is_hidden_from_accessibility_and_hit_tests() {
-    use objc2::{msg_send, rc::Retained, runtime::{AnyObject, Bool}};
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use rune_objc::{AnyObject, BOOL, CGPoint, CGRect, CGSize, Retained, from_objc_bool, msg_send};
     let class = macos::host_class().expect("RuneMaterialHost class");
     // SAFETY: creates an off-window RuneMaterialHost in memory without any NSWindow.
     let host: Retained<AnyObject> = unsafe {
         let alloc: *mut AnyObject = msg_send![class, alloc];
         let view: *mut AnyObject = msg_send![alloc, initWithFrame: CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 200.0, height: 120.0 } }];
-        Retained::from_raw(view).expect("RuneMaterialHost init")
+        Retained::from_retained(view).expect("RuneMaterialHost init")
     };
     let slot = macos::make_view(SystemMaterial::Sidebar, &host).expect("sidebar slot");
     // SAFETY: queries standard NSAccessibility getters on a live NSView owned by this test.
     unsafe {
-        let is_el: Bool = msg_send![&*host, isAccessibilityElement];
-        let is_ignored: Bool = msg_send![&*host, accessibilityIsIgnored];
-        let children: *mut AnyObject = msg_send![&*host, accessibilityChildren];
-        let nav_children: *mut AnyObject = msg_send![&*host, accessibilityChildrenInNavigationOrder];
-        let hit: *mut AnyObject = msg_send![&*host, accessibilityHitTest: CGPoint { x: 10.0, y: 10.0 }];
-        assert!(!is_el.as_bool(), "RuneMaterialHost must not be an accessibility element");
-        assert!(is_ignored.as_bool(), "RuneMaterialHost must be ignored by accessibility");
+        let is_el: BOOL = msg_send![&host, isAccessibilityElement];
+        let is_ignored: BOOL = msg_send![&host, accessibilityIsIgnored];
+        let children: *mut AnyObject = msg_send![&host, accessibilityChildren];
+        let nav_children: *mut AnyObject = msg_send![&host, accessibilityChildrenInNavigationOrder];
+        let hit: *mut AnyObject = msg_send![&host, accessibilityHitTest: CGPoint { x: 10.0, y: 10.0 }];
+        assert!(!from_objc_bool(is_el), "RuneMaterialHost must not be an accessibility element");
+        assert!(from_objc_bool(is_ignored), "RuneMaterialHost must be ignored by accessibility");
         let count: usize = msg_send![children.as_ref().expect("accessibilityChildren must return an empty NSArray"), count];
         assert_eq!(count, 0, "RuneMaterialHost must hide backdrop effect subviews from accessibilityChildren");
         let nav_count: usize = msg_send![nav_children.as_ref().expect("accessibilityChildrenInNavigationOrder must return an empty NSArray"), count];
         assert_eq!(nav_count, 0, "RuneMaterialHost must hide backdrop effect subviews from navigation order");
         assert!(hit.is_null(), "RuneMaterialHost must never capture accessibilityHitTest:");
-        let _: () = msg_send![&*slot.view, removeFromSuperview];
+        let (): () = msg_send![slot.view(), removeFromSuperview];
     }
 }
 
@@ -595,7 +612,7 @@ fn apps_read_the_frames_material_rects_without_native_views() {
     assert_eq!(frame.draws()[0].points(frame.scale()), ([30.0, 20.0, 120.0, 60.0], 18.0));
 }
 
-/// Contract for an overlay driving an external backdrop from `ConfiguredOverlay::on_materials`:
+/// Contract for an overlay driving an external backdrop from `OverlaySpec::on_materials`:
 /// - called on every animating frame (both plain and under `El::cache()`);
 /// - never called once the overlay rests (no frames drawn at rest);
 /// - always lists exactly one entry while the pill is visible;
@@ -655,7 +672,7 @@ fn on_materials_contract_animating_rest_exact_box_and_under_cache() {
             let last = calls.borrow().last().unwrap().clone();
             assert_eq!(last.len(), 1, "cached={cached}: always exactly 1 entry while visible");
             let pill_info = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pill")).unwrap();
-            let painted_pill = rt.instances.iter().find(|q| q.params[1] == KIND_RECT && q.rect[0] == 16.0 && q.rect[1] == 12.0).unwrap();
+            let painted_pill = rt.instances.iter().find(|q| q.kind() == Some(crate::render::Kind::Rect) && q.rect[0] == 16.0 && q.rect[1] == 12.0).unwrap();
             assert_eq!(last[0], painted_pill.rect, "cached={cached}: material rect must match painted pill quad exactly");
             for k in 0..4 {
                 assert!((last[0][k] - pill_info.rect[k]).abs() <= 1.0, "cached={cached}: rect[{k}] {:?} vs {:?}", last[0], pill_info.rect);
@@ -758,9 +775,212 @@ fn material_params_clamp_sanitize_and_flow_through_draws_and_cache() {
     assert_eq!(rt.system_materials().len(), 1);
     assert_eq!(rt.system_materials()[0].params(), initial);
 
-    // Updating MaterialParams invalidates commit/cache and reflects the new params immediately.
+// Updating MaterialParams invalidates commit/cache and reflects the new params immediately.
     rt.update(|p, _| *p = updated);
     rt.frame(0.0);
     assert_eq!(rt.system_materials().len(), 1);
     assert_eq!(rt.system_materials()[0].params(), updated);
+}
+
+#[test]
+fn clipped_out_material_with_shadow_reaching_into_clip_is_not_listed() {
+    #[derive(Clone, Copy)]
+    struct Case {
+        card_y: f32,
+        clip_h: f32,
+        faded_parent: bool,
+        faded_self: bool,
+        rotated: bool,
+    }
+    let view = |c: &Case, _: &mut Cx<Case>| {
+        let mut card = el()
+            .key("card")
+            .absolute(30.0, c.card_y)
+            .size(120.0, 60.0)
+            .radius(18.0)
+            .shadow(8.0, 24.0, SHADOW)
+            .system_material(SystemMaterial::Popover);
+        if c.faded_self {
+            // Opacity with a child isolates the card and clears its paint clip to NO_CLIP.
+            card = card.opacity(0.8).child(el().size(10.0, 10.0).fill(Color::WHITE));
+        }
+        if c.rotated {
+            card = card.rotate(0.05);
+        }
+        let inner = if c.faded_parent {
+            el().size(200.0, 60.0).opacity(0.8).child(card)
+        } else {
+            card
+        };
+        el().size(200.0, 120.0).child(
+            el().absolute(0.0, 60.0)
+                .size(200.0, c.clip_h)
+                .clip_rounded(0.0)
+                .child(inner),
+        )
+    };
+
+    // 1. Exact repro (#3432): box lies wholly above clip (y = -70..=-10 in clip coords),
+    //    while its shadow reaches into [0, 60]..[200, 120]. Tested across native, Wayland,
+    //    Windows Acrylic, and fallback modes.
+    let hidden = Case { card_y: -70.0, clip_h: 60.0, faded_parent: false, faded_self: false, rotated: false };
+    for mode in 0..4 {
+        let mut rt = Runtime::new(hidden, view, (200.0, 120.0), Env { scale: 2.0, system_dark: true });
+        match mode {
+            0 => {}
+            1 => { rt.paint.set_native_materials(true); }
+            2 => { rt.paint.set_wayland_blur_materials(true); }
+            _ => { rt.paint.set_windows_acrylic_materials(true); }
+        }
+        rt.frame(0.0);
+        assert!(rt.system_materials().is_empty(), "mode={mode}: clipped-out card must not be listed");
+        assert!(rt.paint.wayland_material_blurs().is_empty(), "mode={mode}: clipped-out card must emit no Wayland blur");
+        assert!(rt.paint.windows_material_draws().is_empty(), "mode={mode}: clipped-out card must emit no Windows Acrylic draw");
+        assert!(rt.paint.has_materials(), "mode={mode}: has_materials stays true for mounted material");
+        assert!(!kind(&rt, KIND_SHADOW).is_empty(), "mode={mode}: outer shadow reaching into clip still draws");
+        let card_info = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("card")).unwrap();
+        assert!(!card_info.material_fallback, "mode={mode}: clipped-out card must not report fallback");
+    }
+
+    // 2. Touching the clip edge with zero overlap (y = -60, h = 60 -> bottom == 0) is still hidden;
+    //    overlapping by 1 pt (y = -59) lists the material.
+    let mut rt = Runtime::new(
+        Case { card_y: -60.0, ..hidden },
+        view,
+        (200.0, 120.0),
+        Env { scale: 2.0, system_dark: true },
+    );
+    rt.frame(0.0);
+    assert!(rt.system_materials().is_empty(), "zero-overlap edge touch must not be listed");
+    rt.update(|c, tx| { c.card_y = -59.0; tx.instant(); });
+    rt.frame(0.0);
+    assert_eq!(rt.system_materials().len(), 1, "1 pt overlap inside clip must be listed");
+
+    // 3. Zero-height clip straddled by the card must not list it.
+    let mut rt = Runtime::new(
+        Case { card_y: -20.0, clip_h: 0.0, ..hidden },
+        view,
+        (200.0, 120.0),
+        Env { scale: 2.0, system_dark: true },
+    );
+    rt.frame(0.0);
+    assert!(rt.system_materials().is_empty(), "zero-area clip must not list straddling material");
+
+    // 4. Isolated opacity layer on self or ancestor (which clears paint_clip to NO_CLIP) and
+    //    rotated material clipped wholly above the clip still stay unlisted.
+    for (label, case) in [
+        ("faded_self", Case { faded_self: true, ..hidden }),
+        ("faded_parent", Case { faded_parent: true, ..hidden }),
+        ("rotated", Case { card_y: -75.0, rotated: true, ..hidden }),
+    ] {
+        let mut rt = Runtime::new(case, view, (200.0, 120.0), Env { scale: 2.0, system_dark: true });
+        rt.paint.set_native_materials(true);
+        rt.frame(0.0);
+        assert!(rt.system_materials().is_empty(), "{label}: clipped-out card must not be listed");
+    }
+}
+
+#[test]
+fn offscreen_material_with_shadow_in_viewport_is_not_listed_and_does_not_spend_a_slot() {
+    let view = |_: &u8, _: &mut Cx<u8>| {
+        el().size(200.0, 120.0)
+            .child(
+                el().key("offscreen")
+                    .absolute(30.0, -70.0)
+                    .size(120.0, 60.0)
+                    .radius(18.0)
+                    .shadow(8.0, 24.0, SHADOW)
+                    .system_material(SystemMaterial::Popover),
+            )
+            .children((0..MAX_NATIVE_MATERIALS).map(|k| {
+                el().key(format!("vis-{k}"))
+                    .absolute(k as f32 * 30.0, 20.0)
+                    .size(20.0, 20.0)
+                    .system_material(SystemMaterial::Glass)
+            }))
+    };
+    let rt = runtime(view, true);
+    assert_eq!(rt.system_materials().len(), MAX_NATIVE_MATERIALS);
+    assert!(rt.elements().iter().all(|e| !e.material_fallback), "offscreen card must not consume a native material slot");
+    assert!(!rt.paint.material_fallback_warned());
+    assert!(!kind(&rt, KIND_SHADOW).is_empty(), "offscreen card's shadow reaching into viewport still draws");
+}
+
+#[test]
+fn launch_transaction_flag_restores_async_present_without_clearing_materials_or_resize() {
+    let mut flag = PresentFlag::default();
+    assert!(!flag.written());
+    assert_eq!(flag.launch(true), Some(true));
+    assert!(flag.written());
+    // Clearing moving/live while launch is active must not drop presentsWithTransaction early.
+    assert_eq!(flag.moving(false), None);
+    assert_eq!(flag.live(false), None);
+    assert!(flag.written());
+    // Once the launch frame flushes, turning launch off restores async presentation.
+    assert_eq!(flag.launch(false), Some(false));
+    assert!(!flag.written());
+
+    // When native materials activate during the first frame, clearing launch keeps transactions on.
+    assert_eq!(flag.launch(true), Some(true));
+    assert_eq!(flag.materials(true), None);
+    assert_eq!(flag.launch(false), None);
+    assert!(flag.written());
+    assert_eq!(flag.materials(false), Some(false));
+    assert!(!flag.written());
+}
+
+#[test]
+fn slots_match_draws_and_static_settle_flag_drop_transactions_on_static_materials() {
+    let draw = MaterialDraw::new(
+        NodeId(7),
+        SystemMaterial::Glass,
+        [20.0, 40.0, 200.0, 100.0],
+        24.0,
+        true,
+        1.0,
+        MaterialParams::new(),
+    );
+    let slot = MaterialSlotState {
+        material: SystemMaterial::Popover, // resolved Glass on pre-26 macOS
+        owner: Some(NodeId(7)),
+        shape: Some(([10.0, 20.0, 100.0, 50.0], 12.0, true)),
+        shown: Some(1.0),
+        ve_config: Some((6, 0, 1)),
+        fade: None,
+        backdrop: None,
+        backdrop_cutout_digest: 0,
+    };
+    let spare = MaterialSlotState {
+        material: SystemMaterial::Sidebar,
+        owner: None,
+        shape: None,
+        shown: None,
+        ve_config: Some((7, 0, 0)),
+        fade: None,
+        backdrop: None,
+        backdrop_cutout_digest: 0,
+    };
+    let resolve = |m, _| Mode::Legacy.resolve_with(m, true, false);
+    assert!(slots_match_draws(&[slot, spare], &[draw], 2.0, resolve));
+    assert!(!slots_match_draws(&[slot], &[draw], 1.0, resolve), "scale change updates points");
+    assert!(!slots_match_draws(&[slot], &[{ let mut d = draw; d.rect = [22.0, 40.0, 200.0, 100.0]; d }], 2.0, resolve));
+    assert!(!slots_match_draws(&[slot], &[{ let mut d = draw; d.radius = 16.0; d }], 2.0, resolve));
+    assert!(!slots_match_draws(&[slot], &[{ let mut d = draw; d.opacity = 0.5; d }], 2.0, resolve));
+    assert!(!slots_match_draws(&[slot], &[{ let mut d = draw; d.id = NodeId(8); d }], 2.0, resolve));
+    assert!(!slots_match_draws(&[slot], &[], 2.0, resolve), "hiding a shown slot is a change");
+    assert!(slots_match_draws(&[spare], &[], 2.0, resolve), "only hidden spares matches empty draws");
+
+    // Settle hysteresis holds transactions for sub-rate changes and drops them once static.
+    let mut static_frames = 0u8;
+    assert_eq!(material_sync_flag(true, &mut static_frames), Some(true));
+    for _ in 0..STATIC_SETTLE_FRAMES - 1 {
+        assert_eq!(material_sync_flag(false, &mut static_frames), None);
+    }
+    assert_eq!(material_sync_flag(true, &mut static_frames), Some(true), "motion resets settle counter");
+    for _ in 0..STATIC_SETTLE_FRAMES - 1 {
+        assert_eq!(material_sync_flag(false, &mut static_frames), None);
+    }
+    assert_eq!(material_sync_flag(false, &mut static_frames), Some(false));
+    assert_eq!(material_sync_flag(false, &mut static_frames), Some(false));
+    assert_eq!(material_sync_flag(true, &mut static_frames), Some(true));
 }

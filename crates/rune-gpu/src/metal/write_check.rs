@@ -5,9 +5,9 @@
 
 use std::ops::Range;
 
-use objc2_metal::MTLTexture;
-use wgpu::{BufferUsages, Extent3d, Origin3d, TexelCopyBufferLayout, TextureAspect, TextureDimension, TextureFormat, TextureUsages};
+use crate::types::{BufferUsages, Extent3d, Origin3d, TexelCopyBufferLayout, TextureAspect, TextureDimension, TextureFormat, TextureUsages};
 
+use super::format::compact_format_of_mtl;
 use super::resource::TextureRaw;
 
 /// What a write is checked against: a texture's format and shape, its mip-0 extent (depth for a
@@ -15,6 +15,9 @@ use super::resource::TextureRaw;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Target {
     pub(super) format: TextureFormat,
+    /// True when the backing `MTLTexture` is a 4-byte `BGR10_XR` / `BGR10_XR_sRGB` target
+    /// masquerading under `Rgba16Float` in `crate::types::TextureFormat`.
+    pub(super) compact_xr: bool,
     pub(super) dimension: TextureDimension,
     pub(super) size: Extent3d,
     pub(super) mips: u32,
@@ -23,19 +26,21 @@ pub(super) struct Target {
 
 impl Target {
     pub(super) fn of(texture: &TextureRaw) -> Target {
-        let raw = &texture.raw;
-        let clamp = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        let three = texture.dimension == TextureDimension::D3;
         Target {
             format: texture.format,
+            compact_xr: compact_format_of_mtl(texture.mtl_format).is_some(),
             dimension: texture.dimension,
-            size: Extent3d {
-                width: clamp(raw.width()),
-                height: clamp(raw.height()),
-                depth_or_array_layers: if three { clamp(raw.depth()) } else { texture.layers },
-            },
+            size: texture.size,
             mips: texture.mips,
             samples: texture.sample_count,
+        }
+    }
+
+    pub(super) fn block_copy_size(self, aspect: TextureAspect) -> Option<u32> {
+        if self.compact_xr {
+            Some(4)
+        } else {
+            self.format.block_copy_size(Some(aspect))
         }
     }
 }
@@ -83,6 +88,15 @@ impl Span {
 
     /// The same bytes once copied out of the data on their own, so they start at zero.
     pub(super) fn rebased(self) -> Span { Span { offset: 0, end: self.end - self.offset, ..self } }
+
+    /// The same bytes once copied into a staging buffer slice starting at `offset`.
+    pub(super) fn rebased_to(self, offset: usize) -> Option<Span> {
+        let end = offset.checked_add(self.end - self.offset)?;
+        Some(Span { offset, end, ..self })
+    }
+
+    /// A zero-based span for tightly packed or adjusted-stride staging bytes.
+    pub(super) fn packed(len: usize, row: usize, image: usize) -> Span { Span { offset: 0, end: len, row, image } }
 }
 
 /// Why a write or copy was refused; wgpu-core reports each as a validation error.
@@ -153,7 +167,7 @@ pub(super) fn check_write(place: Place, size: Extent3d, layout: TexelCopyBufferL
     if target.format.aspect_specific_format(aspect).is_none() { return Err(Aspect) }
     if !depth_stencil_copyable(target.format, aspect, Direction::BufferToTexture) { return Err(DepthStencil) }
     if target.samples > 1 { return Err(Multisampled) }
-    let block = target.format.block_copy_size(Some(aspect)).ok_or(Format)?;
+    let block = target.block_copy_size(aspect).ok_or(Format)?;
     let span = linear(target.format, block, layout, size, len as u64)?;
     Ok((!is_empty(size)).then_some(span))
 }
@@ -177,10 +191,10 @@ pub(super) fn check_texel_copy(
     if !place.usage.contains(texture) || !buffer.usage.contains(buffer_usage) { return Err(Usage) }
     if !depth_stencil_copyable(format, aspect, direction) { return Err(DepthStencil) }
     if place.target.samples != 1 { return Err(Multisampled) }
-    let block = format.block_copy_size(Some(aspect)).ok_or(Format)?;
+    let block = place.target.block_copy_size(aspect).ok_or(Format)?;
     let offset_alignment = if format.is_depth_stencil_format() { 4 } else { block };
     if !layout.offset.is_multiple_of(u64::from(offset_alignment)) { return Err(UnalignedOffset) }
-    if layout.bytes_per_row.is_some_and(|row| !row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)) {
+    if layout.bytes_per_row.is_some_and(|row| !row.is_multiple_of(crate::types::COPY_BYTES_PER_ROW_ALIGNMENT)) {
         return Err(UnalignedBytesPerRow);
     }
     let span = linear(format, block, layout, size, buffer.size)?;
@@ -190,7 +204,11 @@ pub(super) fn check_texel_copy(
 /// Checks an encoder copy of `size` from `src` to `dst`; `same` when they are one texture.
 /// False for an empty region, which copies nothing once the rest is valid.
 pub(super) fn check_texture_copy(src: Place, dst: Place, same: bool, size: Extent3d) -> Result<bool, WriteError> {
-    if src.target.format.remove_srgb_suffix() != dst.target.format.remove_srgb_suffix() { return Err(Formats) }
+    if src.target.format.remove_srgb_suffix() != dst.target.format.remove_srgb_suffix()
+        || src.target.compact_xr != dst.target.compact_xr
+    {
+        return Err(Formats);
+    }
     region(src.target, src.mip, src.origin, size, whole_only(src.target))?;
     region(dst.target, dst.mip, dst.origin, size, whole_only(dst.target))?;
     if same {
@@ -215,17 +233,27 @@ pub(super) fn check_buffer_copy(src: BufferSide, from: u64, dst: BufferSide, to:
     if !src.usage.contains(BufferUsages::COPY_SRC) || !dst.usage.contains(BufferUsages::COPY_DST) { return Err(Usage) }
     if from > src.size { return Err(OutOfBounds) }
     let size = size.unwrap_or(src.size - from);
-    let align = wgpu::COPY_BUFFER_ALIGNMENT;
+    let align = crate::types::COPY_BUFFER_ALIGNMENT;
     if !(size.is_multiple_of(align) && from.is_multiple_of(align) && to.is_multiple_of(align)) { return Err(UnalignedBuffer) }
     if size > src.size - from || to > dst.size || size > dst.size - to { return Err(OutOfBounds) }
     Ok(size)
+}
+
+/// Checks a `Queue::write_buffer` of `len` bytes at `offset`, matching wgpu-core's
+/// `validate_write_buffer_impl` (`COPY_DST` usage, 4-byte offset/length alignment, and bounds).
+pub(super) fn check_write_buffer(buffer: BufferSide, offset: u64, len: u64) -> Result<(), WriteError> {
+    if !buffer.usage.contains(BufferUsages::COPY_DST) { return Err(Usage) }
+    let align = crate::types::COPY_BUFFER_ALIGNMENT;
+    if !(offset.is_multiple_of(align) && len.is_multiple_of(align)) { return Err(UnalignedBuffer) }
+    if offset.checked_add(len).is_none_or(|end| end > buffer.size) { return Err(OutOfBounds) }
+    Ok(())
 }
 
 /// Checks an encoder clear of `size` bytes (the rest of `buffer` when unset) at `offset`, as
 /// wgpu-core's `clear_buffer` does. Returns the size, which may be zero.
 pub(super) fn check_clear_buffer(buffer: BufferSide, offset: u64, size: Option<u64>) -> Result<u64, WriteError> {
     if !buffer.usage.contains(BufferUsages::COPY_DST) { return Err(Usage) }
-    let align = wgpu::COPY_BUFFER_ALIGNMENT;
+    let align = crate::types::COPY_BUFFER_ALIGNMENT;
     if !offset.is_multiple_of(align) { return Err(UnalignedBuffer) }
     let size = size.unwrap_or(buffer.size.saturating_sub(offset));
     if !size.is_multiple_of(align) { return Err(UnalignedBuffer) }
@@ -237,11 +265,11 @@ pub(super) fn check_clear_buffer(buffer: BufferSide, offset: u64, size: Option<u
 /// into `destination` at `offset`, as wgpu-core's `resolve_query_set` does: an empty range is
 /// checked too, then resolves nothing.
 pub(super) fn check_resolve_query_set(queries: u32, first: u32, count: u32, destination: BufferSide, offset: u64) -> Result<(), WriteError> {
-    if !offset.is_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT) { return Err(UnalignedResolve) }
+    if !offset.is_multiple_of(crate::types::QUERY_RESOLVE_BUFFER_ALIGNMENT) { return Err(UnalignedResolve) }
     if !destination.usage.contains(BufferUsages::QUERY_RESOLVE) { return Err(Usage) }
     // Sums and products of u32s widened to u64 can't overflow.
     if u64::from(first) + u64::from(count) > u64::from(queries) { return Err(QueryRange) }
-    let bytes = u64::from(count) * u64::from(wgpu::QUERY_SIZE);
+    let bytes = u64::from(count) * u64::from(crate::types::QUERY_SIZE);
     if offset.checked_add(bytes).is_none_or(|end| end > destination.size) { return Err(OutOfBounds) }
     Ok(())
 }

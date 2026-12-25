@@ -1,134 +1,189 @@
-# SolenesInc/rune
+# SolenesInc/rune, on upstream
 
 This is attn's own Rune: upstream [anomalyco/rune](https://github.com/anomalyco/rune)'s
-`dev` with the changes attn needs. Apps pin revisions of `main`, which is never
-rebased or force-pushed. Upstream's `dev` reaches `main` by a merge through a
-branch, and the merge base of the two says what has been taken. attn's
-`docs/internal/rune-fork.md` has the rules.
+`dev` with only the changes attn needs and upstream lacks. This branch starts from upstream
+`080b6271e3f0d3e15b2d7c0a718265217a6a8084`; `git diff 080b6271e` is the whole difference.
 
-A change belongs here only when an app cannot do the job through Rune's public
-API or the raw window handle. Remove it, with its tests, once upstream makes it
-unneeded.
+A change belongs here only when an app cannot do the job through Rune's public API or the raw
+window handle. Remove it, with its tests, once upstream makes it unneeded.
 
-The fork's tests are its ledger. Each change comes with the tests that fail
-without it, and every test the fork adds has `fork_` in its path: it sits in a
-file named `fork_*.rs`, such as a `fork_tests.rs` module beside the code, or,
-inside one of upstream's test modules, its function is named `fork_*`. An
-upstream test that passes only because of a fork change is renamed the same way.
-`scripts/fork-tests.sh` runs them all, and `scripts/fork-tests.sh --list` lists
-them. attn's `scripts/rune-bump` runs them before it moves `main`, and refuses a
-commit that changes `crates/` and adds or changes no fork test, unless it is a
-merge, a commit of upstream's `dev`, or a refit after a merge of upstream's
-`dev`. Until `b5ea99ec5` this file kept a table of the changes; its history has
-it.
+The fork's tests are its ledger. Each change comes with the tests that fail without it, and every
+test the fork adds has `fork_` in its path and sits in a file named `fork_*.rs` under a crate's
+`tests/`. `scripts/fork-tests.sh` runs them all, and `scripts/fork-tests.sh --list` lists them.
+
+The code sits in files of its own, named `fork` or `fork_*` where the name would not say it, so a
+merge of upstream meets as few of the fork's lines as Rust allows.
+
+`vendor/luau0-src` is not Rune's: attn's Luau host builds with it (see `Cargo.toml`).
+
+The `fork tests` workflow (`.github/workflows/fork-tests.yml`) runs upstream's tests of the crates
+the fork changes, then the fork's own, on Linux and macOS.
 
 ## Upstream's failing tests
 
-Upstream's own tests that fail at its `dev` alone, with no code of the fork
-involved, on the platform the row names. `scripts/test.sh` skips the tests listed
-for the platform it runs on, so a green `fork tests` run means that nothing of the
-fork's is broken. A test attn needs is not listed here: the fork fixes it. Nor is
-a test whose path contains `fork_`, which guards a fix of the fork:
-`scripts/test.sh` refuses one.
+Upstream's own tests that fail at the base commit alone, with no code of the fork involved, on the
+platform the row names. `scripts/test.sh` skips the tests listed for the platform it runs on, so a
+green run means that nothing of the fork's is broken. A test whose path contains `fork_` guards a
+change of the fork, and `scripts/test.sh` refuses one here.
 
-A row names one test: a unit test by its path in its crate's lib, followed by
-the crate in parentheses when it is not `rune`, such as `(rune-kit)`, or an
-integration test as `crates/<crate>/tests/<path>.rs::<test>`. Then the platform
-where it fails, `Linux` or `macOS`, the upstream commit where it fails alone, and
-the run that shows it. The runner skips by name, as `cargo test -- --skip` does,
-so a listed name also skips each test whose name contains it.
+A row names one test: a unit test by its path in its crate's lib, followed by the crate in
+parentheses, such as `(rune-kit-core)`, or an integration test as
+`crates/<crate>/tests/<path>.rs::<test>`. Then the platform where it fails, `Linux` or `macOS`,
+the upstream commit where it fails alone, and the run that shows it. The runner skips by name, as
+`cargo test -- --skip` does, so a listed name also skips each test whose name contains it.
 
-`scripts/test.sh --upstream-red <arguments>` runs only the tests listed for its
-platform and fails when one of them passes or does not run. The `fork tests`
-workflow runs it when started with `upstream_red`, on the runners whose runs the
-rows cite. Each sync runs it and removes the rows of the tests that pass again.
+`scripts/ci.sh suite --upstream-red` runs only the listed tests and fails when one of them passes or
+does not run. The workflow runs it when started with `upstream_red`. Each merge of upstream runs it
+and removes the rows of the tests that pass again.
 
 | Test | Platform | Fails alone at upstream | Run |
 |---|---|---|---|
-| `runtime::tests::one_snap::large_heading_glides_horizontally_within_a_phase` | macOS | `40eb4ae5b` | [47319704270](https://github.com/SolenesInc/rune/actions/runs/47319704270) |
-| `runtime::tests::text_glide::text_glides_with_its_box` | macOS | `40eb4ae5b` | [47319704270](https://github.com/SolenesInc/rune/actions/runs/47319704270) |
-| `platform::layer_shell::keys_tests::xkb_virtual_modifiers_distinguish_super_hyper_and_meta_in_layer_shell` | Linux | `40eb4ae5b` | [47143120837](https://github.com/SolenesInc/rune/actions/runs/47143120837) |
-
-## Not carried over
-
-`main` was rebuilt on upstream's `dev` at `13a562d91`, taking only the rows
-attn's build and tests asked for. The ledger before the rebuild, with every row
-it lists, and each row's code, stay at `356148e63`, the first parent of the
-rebuild's merge. When attn needs one of those rows again, port its final form
-from there.
-
-Dropped when the fork moved to upstream `f3ab74c1`:
-
-- `RUNE_DESKTOP_FRAME_LOG` from `lens-fixes`: upstream's `--desktop --trace FILE`
-  writes each frame's `cpu_ms`.
-
-Dropped when the fork was rebuilt on upstream `13a562d91`:
-
-- The macOS app menu named from the bundle (`cf87afc7`): upstream's
-  `native_menu::default_macos::app_name` (`e7c7c2f2`) takes `CFBundleDisplayName`,
-  then `CFBundleName`, then the process name, and relabels winit's own About,
-  Hide and Quit items with it.
-- `Menu::label` naming an open rune-kit menu for accessibility (`fbc28a8a`):
-  upstream's `Menu::label` (`cd4ad9a70`). The fork's test passes against it.
-- A live-only key in a view without live values leaving a frame owed
-  (`84a4e19b`, `751df858`): upstream's live-only lane (`91474e38`). The fork's
-  test passes against it.
-- `El::pointer_buttons([Secondary])` taking the secondary button's press, drag and
-  release, and `Tx::pointer_held` (`c50eb72d`), with the window's right button
-  routed to it (`24172345`): upstream's secondary drags (`c93165143`), which the
-  window's `secondary_down` reaches, and `PointerEvent::pressing`. The fork's
-  tests pass against them with `p.pressing` for `tx.pointer_held()`, except that
-  upstream also opens the element's own `on_secondary_press` for a right click
-  within the click slop, where the fork opened none.
-- `App::headless_runtime` hearing the held modifiers (`f89fb147`): upstream's
-  `RuntimeConfig` installs `on_modifiers` (`364067252`). The fork's test passes
-  against it.
-- Left: `scripts/host-reads.sh`, which failed on a host read under `runtime/` or
-  `text/` outside `scripts/host-read-files.txt` (from the `KeyPlatform` row).
-  Upstream keeps Windows and Linux OS code in those files (92 reads at the base),
-  so a file list cannot tell them from a behaviour branch; `platform_override.rs`
-  checks the branches a run acts on.
-- `ScrollBarStyle::both_ways` (fork main's row 110): upstream's
-  `ScrollBar::scroll_bars_xy_styled` puts a vertical and a horizontal bar on one viewport and
-  leaves the corner between them; the fork's
-  `a_viewport_scrolling_both_ways_carries_both_bars_and_leaves_the_corner_between_them` passes
-  against it. `ScrollBarStyle::inside` stays, as upstream has it.
-- `ScrollBarStyle::always` (fork main's row 90): upstream's `ScrollBarStyle::always_visible`.
-  The fork's `an_always_shown_bar_stays_up_at_rest_under_every_system_setting` passes against
-  it (`rune-kit/src/scroll_bar/always_visible_tests.rs`).
-- `Sequence::repeat` (fork main's row 113): upstream's `Sequence::repeating`. The fork's
-  `a_repeating_sequence_bounces_every_lap_without_commits_and_cools_to_rest_when_dropped`
-  passes against it (`runtime/tests/sequence_repeating.rs`).
-- `Tx::focus_within()` with no key, from the press-within row (fork main's row 21):
-  upstream's `Tx::focus_within(key)` answers inside `on_press_within` after the press moved
-  the focus, and the row's focus test passes with the element's key.
-- `Markdown::id` (fork main's row 107): upstream keeps each wide block's scroll bar by its
-  element path, and the fork's test that each wide block keeps its own bar passes without it.
-- The block margins of fork main's row 95 (`paragraph_margin`, `list_margin`,
-  `quote_margin`, `rule_margin`): upstream's margin builders, which take a top and a bottom.
-- The modal press-through of fork main's row 33 in upstream's `pointer/claim.rs`, which the
-  merge of upstream `7515dc393` extended there: no app or kit element combines
-  `claims_drag_axis` with `modal_press_through`, and the row's
-  `runtime::tests::modal_press_through` tests pass with upstream's `allowed`.
-- Left: `list_tabular_figures` (fork main's row 95). Upstream always sets ordered list
-  numbers in tabular figures, so nothing turns it on, and the fork's test of it is not ported.
-- Left: an alert's bar running the whole height of its box (fork main's row 92). Upstream
-  draws no GFM alerts.
-- Left: the `<details>`/`<summary>` source map of fork main's row 179 and its drawn-text
-  test, which reads the fork's `Markdown::drawn`. attn's annotations in a `<summary>` wait on
-  them.
-- `Tx::find_elements(keys, f)` (fork main's row 16): upstream's `Tx::read_elements`, which
-  hands the callback every element the last frame showed; an app finds its keys among those
-  not `exiting`, as attn's `screen.rs` does.
-- A read of the last frame asked for after a commit in the same frame answering once a frame
-  shows what that commit made (fork main's row 18): upstream answers `Tx::read_elements` and
-  `Tx::find_links` there already. The fork's
-  `a_read_after_a_commit_in_the_same_frame_answers_once_a_frame_shows_what_it_committed`
-  passes against it with `read_elements` for `find_elements` (`runtime/tests/pick_reads.rs`).
-- Naming a lost display server in the error a running event loop ends with (`356148e63`):
-  upstream's `finish_run` and `format_run_error` name the display connection's cause when
-  winit ends with `ExitFailure`.
-
-The `fork tests` workflow (`.github/workflows/fork-tests.yml`) runs the whole
-suite and the fork's tests on Linux and macOS for each push to `main` and on
-request. It is the only run of a fork test that runs only on macOS.
+| `controls::switch::tests::focused_switch_in_retained_region_splices_on_click_and_space` (rune-kit-core) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `controls::switch::tests::focused_switch_in_retained_region_splices_on_click_and_space` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::a_diff_reads_its_file_header_and_lines` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::a_diff_reads_its_file_header_and_lines` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::a_table_reads_its_headers_rows_and_selection` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::a_table_reads_its_headers_rows_and_selection` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::diff_labels_and_comment_filter_reach_the_accessibility_tree` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::diff_labels_and_comment_filter_reach_the_accessibility_tree` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::diff_labels_support_rtl_and_fall_back_on_blank_strings` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::data::diff_labels_support_rtl_and_fall_back_on_blank_strings` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::overlays::hover_card_role_and_label_reach_accessibility_tree_and_web_mirror` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/a11y/main.rs::overlays::hover_card_role_and_label_reach_accessibility_tree_and_web_mirror` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/code_editor_gutter_scratch.rs::code_editor_open_gutter_leaves_no_deferred_scratch_during_typing` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/code_editor_gutter_scratch.rs::code_editor_open_gutter_leaves_no_deferred_scratch_during_typing` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::combobox::focused_combobox_handles_keys_before_app_and_returns_focus_on_close` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::combobox::focused_combobox_handles_keys_before_app_and_returns_focus_on_close` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::diff_labels::singular_fold_counts_and_trailing_gap_use_unchanged_and_unmodified_labels` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::diff_labels::singular_fold_counts_and_trailing_gap_use_unchanged_and_unmodified_labels` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::hover_card::hover_card_focus_opens_escape_dismisses_and_described_by_links_when_open` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::hover_card::hover_card_focus_opens_escape_dismisses_and_described_by_links_when_open` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::hover_within::the_nearest_hover_motion_within_wins_including_across_anchors` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::hover_within::the_nearest_hover_motion_within_wins_including_across_anchors` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::i18n_rtl::shortcuts_read_left_to_right_in_rtl_menus_buttons_and_keybinds` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::i18n_rtl::shortcuts_read_left_to_right_in_rtl_menus_buttons_and_keybinds` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::popup_list_motion::filtered_out_rows_clipped_away_leave_at_once` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::popup_list_motion::filtered_out_rows_clipped_away_leave_at_once` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::table_wide_controls::table_scroll_fade_default_zero_and_narrow_vertical` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::table_wide_controls::table_scroll_fade_default_zero_and_narrow_vertical` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::word_select_trailing_space::diff_view_double_click_excludes_trailing_space_by_default_and_allows_opt_in` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/integration/main.rs::word_select_trailing_space::diff_view_double_click_excludes_trailing_space_by_default_and_allows_opt_in` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::markdown_and_tooltips_render_without_a_kit` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::markdown_and_tooltips_render_without_a_kit` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::renders_each_block_type_with_kit_tokens` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::renders_each_block_type_with_kit_tokens` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::style_builders_override_kit_tokens` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown::style_builders_override_kit_tokens` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::copy_source_slices_items_across_streaming_list_chunk_boundaries` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::copy_source_slices_items_across_streaming_list_chunk_boundaries` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::copy_source_slices_whole_list_item_subsets_preserving_inline_markdown_and_source_markers` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::copy_source_slices_whole_list_item_subsets_preserving_inline_markdown_and_source_markers` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::single_whole_list_item_keeps_marker_and_partial_drops_it_across_plain_html_and_source` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_list_copy::single_whole_list_item_keeps_marker_and_partial_drops_it_across_plain_html_and_source` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_select::a_quote_with_paragraphs_a_list_and_code_copies_as_plain_text` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/markdown/main.rs::markdown_select::a_quote_with_paragraphs_a_list_and_code_copies_as_plain_text` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::narrow_dark` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::narrow_dark` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::narrow_light` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::narrow_light` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::session_dark` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::session_dark` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::session_light` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::session_light` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::streaming_fence_dark` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::streaming_fence_dark` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::streaming_fence_light` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/mermaid/main.rs::markdown_fixture::streaming_fence_light` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/rest_memory.rs::large_markdown_close_and_rest_returns_near_start_page_baseline` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune-kit/tests/rest_memory.rs::large_markdown_close_and_rest_returns_near_start_page_baseline` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/alloc.rs::gliding_scroll_with_cold_parents_twins_inh_cold_and_allocates_nothing_steady` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/alloc.rs::gliding_scroll_with_cold_parents_twins_inh_cold_and_allocates_nothing_steady` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/alloc.rs::scroll_edge_fades_allocate_nothing_per_frame` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/alloc.rs::scroll_edge_fades_allocate_nothing_per_frame` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/alloc.rs::streaming_presentation_with_many_rows_allocates_nothing` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::backdrop_blur::scrolled_content_changes_the_blur_and_a_still_frame_stays_idle` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::backdrop_blur::scrolled_content_changes_the_blur_and_a_still_frame_stays_idle` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::caret_follow::single_line_fields_follow_the_caret_both_ways` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::caret_follow::single_line_fields_follow_the_caret_both_ways` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::clip::an_explicit_soft_clip_still_wins` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::clip::an_explicit_soft_clip_still_wins` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::clip::overflowing_scroll_content_stays_inside_the_box_as_it_scrolls` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::clip::overflowing_scroll_content_stays_inside_the_box_as_it_scrolls` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::font_families::default_faces_keep_batch_c_pixels` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::each_edge_fades_only_once_content_is_hidden_under_it` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::each_edge_fades_only_once_content_is_hidden_under_it` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::edge_pixels_fade_by_the_hidden_extent` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::edge_pixels_fade_by_the_hidden_extent` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::stuck_and_virtual_lists_follow_their_bottom` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_edge_fade::stuck_and_virtual_lists_follow_their_bottom` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_x::glyphs_scrolled_out_of_sight_are_not_drawn` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_x::glyphs_scrolled_out_of_sight_are_not_drawn` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_x::left_and_right_edges_fade_only_over_hidden_content` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::scroll_x::left_and_right_edges_fade_only_over_hidden_content` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::selection_hidden::hidden_text_by_opacity_layer_opacity_live_opacity_and_collapsed_clip_cannot_select_paint_or_copy` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::selection_hidden::hidden_text_by_opacity_layer_opacity_live_opacity_and_collapsed_clip_cannot_select_paint_or_copy` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::selection_hidden::scrolled_offscreen_clipped_cards_still_select_all_without_painting_offscreen_selection` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::selection_hidden::scrolled_offscreen_clipped_cards_still_select_all_without_painting_offscreen_selection` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::sticky_paint::sticky_fade_exemption_is_continuous_on_each_axis_and_preserves_explicit_clips` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/integration/main.rs::sticky_paint::sticky_fade_exemption_is_continuous_on_each_axis_and_preserves_explicit_clips` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/nested_fold_stability.rs::folding_card_keeps_its_inset_and_only_feathers_hidden_content` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/nested_fold_stability.rs::folding_card_keeps_its_inset_and_only_feathers_hidden_content` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::fractional_viewport_heights_tail_fold_stay_jump_free_at_dt0` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::fractional_viewport_heights_tail_fold_stay_jump_free_at_dt0` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::minimal_seven_row_tail_fold_upper_glyphs_stay_monotone_and_jump_free` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::minimal_seven_row_tail_fold_upper_glyphs_stay_monotone_and_jump_free` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::nested_and_windowed_virtual_rows_bottom_pinned_folds_stay_stable` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::nested_and_windowed_virtual_rows_bottom_pinned_folds_stay_stable` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::two_fold_middle_cohort_and_mid_fold_wheel_detach_handoff` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::two_fold_middle_cohort_and_mid_fold_wheel_detach_handoff` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::upper_and_fixed_footer_simultaneous_invariance_and_midflight_reversal` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pinned_fold_upper_stability.rs::upper_and_fixed_footer_simultaneous_invariance_and_midflight_reversal` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::a_fold_carries_an_inner_scroll_that_is_still_settling` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::a_fold_carries_an_inner_scroll_that_is_still_settling` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::a_nested_scroll_can_finish_settling_before_its_parent` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::a_nested_scroll_can_finish_settling_before_its_parent` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::held_short_stack_is_pixel_snapped_at_rest` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::held_short_stack_is_pixel_snapped_at_rest` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::idle_nested_scroll_follows_pinned_fold` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::idle_nested_scroll_follows_pinned_fold` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::non_overflowing_fold_glide_stays_pixel_locked_every_frame_across_scales` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::non_overflowing_fold_glide_stays_pixel_locked_every_frame_across_scales` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::outer_scroll_takes_over_settling_inner_y_only` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::outer_scroll_takes_over_settling_inner_y_only` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::pinned_inner_fold_does_not_move_the_line_below_it` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::pinned_inner_fold_does_not_move_the_line_below_it` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::pinned_viewport_tracks_presented_bottom` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::pinned_viewport_tracks_presented_bottom` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::subpixel_outer_pan_preserves_an_inner_settle_on_the_same_pixel_phase` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/pixel_stability.rs::subpixel_outer_pan_preserves_an_inner_settle_on_the_same_pixel_phase` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/public_api/main.rs::retained_region_latch::unlatched_then_late_retained_region_splices_and_unmounts` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/public_api/main.rs::retained_region_latch::unlatched_then_late_retained_region_splices_and_unmounts` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/rising_launch.rs::a_tall_launch_stops_at_its_row_without_dropping_back` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/rising_launch.rs::a_tall_launch_stops_at_its_row_without_dropping_back` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_nested_growth_fold_text_stays_invariant_at_fractional_scales` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_nested_growth_fold_text_stays_invariant_at_fractional_scales` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_reversing_fold_and_empty_body_keep_zero_subpixel_drift` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_reversing_fold_and_empty_body_keep_zero_subpixel_drift` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_vertical_fold_inline_image_keeps_horizontal_and_vertical_snap` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::bottom_pinned_vertical_fold_inline_image_keeps_horizontal_and_vertical_snap` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::detached_keep_on_screen_sticky_header_glyphs_stay_invariant_through_settle_and_reopen` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::detached_keep_on_screen_sticky_header_glyphs_stay_invariant_through_settle_and_reopen` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::horizontal_scroll_inline_image_glides_subpixel_on_x_and_keeps_y_snapped` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::horizontal_scroll_inline_image_glides_subpixel_on_x_and_keeps_y_snapped` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::rounded_and_feathered_folds_preserve_interior_without_bleeding_shared_edge` | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `crates/rune/tests/stationary_fold_paint_stability.rs::rounded_and_feathered_folds_preserve_interior_without_bleeding_shared_edge` | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `fonts_tests::system_fonts::windows_fast_path::tests::pending_script_promotes_once_when_uncovered_char_arrives` (rune-text) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `layout::box_decos::tests::span_box_decorations_linear_visits_and_bit_exact_parity_across_ltr_rtl_and_bidi` (rune-text) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `layout::box_decos::tests::span_box_decorations_linear_visits_and_bit_exact_parity_across_ltr_rtl_and_bidi` (rune-text) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `markdown::wrap_diff_tests::cjk_inline_code_chains_wrap_between_spans_and_keep_find_copy_and_streaming_clean` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `raster::apple_hvgl::tests::system_pingfang_ui_and_hidden_weights_increase_ink` (rune-text-raster) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::commit::text_layout::leaf_measure::tests::carried_wrapped_perform_layout_skips_lay_out_text_and_rejects_mismatches` (rune-runtime) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::commit::text_layout::leaf_measure::tests::carried_wrapped_perform_layout_skips_lay_out_text_and_rejects_mismatches` (rune-runtime) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::paint::keep::scan::tests::patch_cur_topo_handles_parked_unparked_removed_inserted_and_unsynced` (rune-runtime-paint) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::paint::keep::scan::tests::patch_cur_topo_handles_parked_unparked_removed_inserted_and_unsynced` (rune-runtime-paint) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::paint::keep::scan::tests::sync_cur_topo_patches_across_two_frame_swap_and_falls_back` (rune-runtime-paint) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `runtime::paint::keep::scan::tests::sync_cur_topo_patches_across_two_frame_swap_and_falls_back` (rune-runtime-paint) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `scroll_bar::motion_tests::bars_that_keep_their_springs_draw_the_same_frames` (rune-kit-core) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `scroll_bar::motion_tests::bars_that_keep_their_springs_draw_the_same_frames` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `scroll_bar::tests::kept_prepend_projects_thumb_in_the_same_frame_without_retelling_observers` (rune-kit-core) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `scroll_bar::tests::kept_prepend_projects_thumb_in_the_same_frame_without_retelling_observers` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |

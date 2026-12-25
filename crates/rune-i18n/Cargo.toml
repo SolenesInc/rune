@@ -8,35 +8,45 @@ publish = false
 autotests = false
 
 [features]
-default = []
+default = ["runtime"]
+# Full runtime translator, CLDR/Intl formatting, locale negotiation, and OS language detection.
+# Disable (`default-features = false, features = ["codegen"]`) in build scripts so host `build.rs`
+# compiles only `rune-json` without `rune-core` or OS bindings.
+runtime = [
+    "dep:rune-json",
+    "dep:rune-core",
+    "dep:rune-time",
+    "dep:rune-win32",
+    "dep:rune-objc",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:web-sys",
+]
 # `rune_i18n::codegen`: turns a folder of JSON catalogs into Rust for an app's build script.
-codegen = []
+codegen = ["dep:rune-json"]
 
 [dependencies]
-fixed_decimal = { version = "0.7", features = ["ryu"] }
-icu_decimal = "2"
-icu_list = "2"
-icu_locale = "2"
-icu_plurals = "2"
-# Thread-safe data payloads, so one translator serves every window.
-icu_provider = { version = "2", features = ["sync"] }
-writeable = "0.6"
 # Catalogs read from JSON: at build time (`codegen`), and at run time on the web.
-serde_json = { workspace = true }
+rune-json = { workspace = true, optional = true }
+# The BCP 47 tag rules and OS language-list shapes the runtime reads too.
+rune-core = { workspace = true, optional = true }
+# Proleptic Gregorian civil date/time conversions for `IanaTimeZone`.
+rune-time = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization"] }
-windows-registry = "0.6"
+rune-win32 = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSEnumerator", "NSLocale", "NSString"] }
+rune-objc = { workspace = true, features = ["foundation"], optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["Navigator", "Window"] }
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+web-sys = { workspace = true, features = ["Navigator", "Window"], optional = true }
 
 [[test]]
 name = "locale"
+required-features = ["runtime"]
 
 [lints]
 workspace = true

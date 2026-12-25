@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use super::{LockEffect, LockEvent, LockState, PointerLock, step};
 use crate::runtime::input::action::Action;
-use crate::tooling::{Kind, ScriptEvent, load_script, script_input};
+use crate::app::ScriptEvent;
+use crate::tooling::{Kind, load_script, script_input};
 use crate::{
     Cx, Drag, El, Env, Key, KeyEvent, Live, Mods, Phase, PhysicalInput, PhysicalKeyCode,
     PointerButton, Runtime, col, el, memo, text,
@@ -76,7 +77,7 @@ fn fixture_view(s: &Scene, cx: &mut Cx<Scene>) -> El {
         .size(300.0, 160.0)
         .on_press(|s: &mut Scene| s.viewport_presses += 1)
         .on_secondary_press(|s: &mut Scene, _, _| s.viewport_secondary += 1)
-        .on_middle_press(|s: &mut Scene, _| s.viewport_middle += 1)
+        .on_middle_press(|s: &mut Scene| s.viewport_middle += 1)
         .on_wheel(|s: &mut Scene, _, _| {
             s.viewport_wheels += 1;
             true
@@ -514,7 +515,7 @@ fn unsupported_host_never_captures_and_leaves_input_unchanged() {
 
 #[test]
 fn script_pointer_motion_parses_and_dispatches() {
-    let json = serde_json::json!([
+    let json = rune_json::json!([
         {"t": 0.1, "type": "pointer-motion", "dx": 40, "dy": -2.5}
     ]);
     let events = load_script(&json);
@@ -546,11 +547,10 @@ fn apps_without_pointer_lock_keep_flag_false_and_role_unchanged() {
     let vp = locked_rt
         .core()
         .tree
-        .nodes
-        .iter()
+        .iter_nodes()
         .find(|n| n.key.as_deref() == Some("viewport"))
         .expect("viewport node");
-    assert_eq!(vp.role, "button", "viewport has on_press so role is button");
+    assert_eq!(vp.role(), "button", "viewport has on_press so role is button");
     let mut plain_lock = Runtime::new(
         (),
         |_: &(), _| el().key("cam").size(100.0, 100.0).pointer_lock(|_: &mut (), _, _| {}),
@@ -561,11 +561,10 @@ fn apps_without_pointer_lock_keep_flag_false_and_role_unchanged() {
     let cam = plain_lock
         .core()
         .tree
-        .nodes
-        .iter()
+        .iter_nodes()
         .find(|n| n.key.as_deref() == Some("cam"))
         .expect("cam node");
-    assert_eq!(cam.role, "group", "pointer_lock alone leaves role unchanged");
+    assert_eq!(cam.role(), "group", "pointer_lock alone leaves role unchanged");
 }
 
 #[test]

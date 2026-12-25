@@ -1,341 +1,328 @@
-//! Rune's native Metal backend, macOS's default (research/34), through wgpu's
-//! `custom` backend, so compositors and the frame loop keep calling wgpu types.
-//!
-//! Shaders stay WGSL: naga translates each pipeline's entry points to MSL with the pipeline
-//! layout's slots, as wgpu-hal does, minus its vertex pulling (vertex inputs use a vertex
-//! descriptor). The uber shader instead loads `uber_native.metallib`, that MSL precompiled, and
-//! Rune's other pipelines take theirs from `builtin_native.metallib` (`builtin`). Buffers are
-//! `MTLStorageModeShared`; textures are private.
-//!
-//! A command encoder records one `MTLCommandBuffer` with unretained references: everything it
-//! uses is kept alive until the queue's `MTLSharedEvent` reaches that buffer's value. A submit
-//! that drew into a drawable holds its buffer, and `Queue::present` presents the drawable on it
-//! and commits it, so a frame is one command buffer.
-//!
-//! The CPU writes buffers in place (`store`): `Staging` and `Frame::write_buffer` writes always,
-//! swapping in a spare storage while the GPU still reads the current one, and
-//! `Queue::write_buffer` when no recorded command uses the buffer. Writes to buffers the GPU
-//! writes, and `write_texture`, stage through a blit buffer committed ahead of the next submit,
-//! as wgpu orders them. Map and work-done callbacks run from `Device::poll` and `Queue::submit`
-//! once their work has finished.
-//!
-//! Rune's layer tweaks (materials, present timing, transactions, occlusion) reach this backend's
-//! CAMetalLayer through `gpu::with_layer`. Video planes from CoreVideo wrap as textures
-//! (`texture_from_raw`) whose owner the bind groups and command buffers using them keep.
-//! Pipeline caches (`PIPELINE_CACHE`) keep pipelines' GPU code in an `MTLBinaryArchive` (`cache`).
-//! Compute passes (including indirect dispatches), timestamps at pass boundaries
-//! (`TIMESTAMP_QUERY`), and immediates (`IMMEDIATES`, set as inline vertex and fragment bytes,
-//! up to Metal's 4 KB) are as wgpu-hal's. New textures read as zero, as wgpu promises. A
-//! pipeline without a layout derives one from its shaders, as wgpu-core does (`derive`).
-//! Depth/stencil attachments and multisampled color and depth passes with resolve targets are
-//! supported. Other queries, render bundles, and indirect draws are not implemented. A command
-//! using one (an indirect draw, a query, a bundle's execution) is skipped and reported as a
-//! validation error naming the way back to wgpu (`unsupported_call!`), as wgpu reports errors: to
-//! the innermost error scope, else `Device::on_uncaptured_error`'s handler, else as a panic. A
-//! call that must return an object this backend can't make (a bundle encoder, a mesh pipeline)
-//! panics naming it (`unsupported!`).
+//! Rune's direct native Apple Metal backend.
+
+#![allow(dead_code)]
 
 #[doc(hidden)]
 pub mod bench;
+mod binding;
 mod builtin;
+#[cfg(test)]
+mod builtin_tests;
 mod cache;
-#[cfg(test)]
-mod cache_tests;
+mod clear;
 mod compute;
-#[cfg(test)]
-mod compute_tests;
-mod derive;
-#[cfg(test)]
-mod depth_msaa_tests;
-#[cfg(test)]
-mod derive_tests;
 mod device;
 mod encode;
-#[cfg(test)]
-mod encode_tests;
-#[cfg(test)]
-mod errors_tests;
-mod fork;
+pub mod exports;
+mod external_texture;
+mod format;
 mod layout;
 mod pass;
 mod pipeline;
+mod pool;
 mod query;
+mod queue;
 mod resource;
 mod shader;
-#[cfg(test)]
-mod shader_tests;
 mod store;
-#[cfg(test)]
-mod store_tests;
 mod submit;
-mod surface;
-#[cfg(all(test, target_os = "macos"))]
-mod surface_tests;
+pub(crate) mod surface;
+mod trim;
 #[cfg(test)]
-mod tests;
+mod trim_tests;
+mod upload_ring;
 #[cfg(test)]
-mod texture_tests;
+mod upload_ring_tests;
 mod write_check;
-#[cfg(test)]
-mod write_check_tests;
 
-use std::future::ready;
-use std::pin::Pin;
+use rune_objc::foundation::{NSError, NSProcessInfo};
+use rune_objc::metal::{MTLDevice, MTLGPUFamily, copy_all_devices};
+use rune_objc::{AnyObject, BOOL, Class, Retained, Sel, autoreleasepool, from_objc_bool, msg_send};
 
-use objc2_metal::{MTLCopyAllDevices, MTLDevice};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use wgpu::custom::*;
-
+pub use crate::surface_hdr::EdrMetadata;
 pub(crate) use device::{MetalDevice, Shared};
-pub use fork::set_present_min_duration;
 
-pub type Obj<P> = Retained<ProtocolObject<P>>;
+pub type Obj<T> = Retained<T>;
 
-/// Keeps memory a texture made outside this backend reads valid, as long as the texture, its
-/// views, bind groups using them, or a command buffer using those is alive.
-pub type Owner = std::sync::Arc<dyn std::any::Any + Send + Sync>;
-
-/// The Metal device under `device`, when it's this backend's.
-pub fn raw_device(device: &wgpu::Device) -> Option<&ProtocolObject<dyn MTLDevice>> {
-    device.as_custom::<MetalDevice>().map(|d| &*d.shared.device)
+#[allow(unsafe_code)]
+pub(crate) fn error_string(err: Option<Retained<AnyObject>>) -> String {
+    match err {
+        Some(e) => {
+            // SAFETY: Metal error out-pointers are valid `NSError` instances when non-null.
+            let ns_err = unsafe { e.cast::<NSError>() };
+            ns_err.localized_description().to_string_utf8()
+        }
+        None => "unknown Metal error".into(),
+    }
 }
 
-/// Before the passes `encoder` records next, the GPU waits until `event` reaches `value`
-/// (`encodeWaitForEvent`): for work another queue, device or API signals. A wait Metal gives up on
-/// fails the command buffer, which loses the device, so wait only for a signal that will come.
-/// False if `encoder` isn't this backend's.
-pub fn wait_for_event(encoder: &mut wgpu::CommandEncoder, event: &ProtocolObject<dyn objc2_metal::MTLEvent>, value: u64) -> bool {
-    encoder.as_custom::<encode::MetalEncoder>().map(|e| e.wait_for_event(event, value)).is_some()
+#[allow(unsafe_code)]
+pub(super) fn error_code_and_message(err: Option<Retained<AnyObject>>) -> (isize, String) {
+    match err {
+        Some(e) => {
+            // SAFETY: Metal error out-pointers are valid `NSError` instances when non-null.
+            let ns_err = unsafe { e.cast::<NSError>() };
+            (ns_err.code(), ns_err.localized_description().to_string_utf8())
+        }
+        None => (-1, "unknown Metal error".into()),
+    }
 }
 
-/// Once all of `encoder`'s work has finished, the GPU sets `event` to `value`
-/// (`encodeSignalEvent`, encoded at `finish`): for another queue, device or API to wait on. False
-/// if `encoder` isn't this backend's.
-pub fn signal_event_on_finish(encoder: &mut wgpu::CommandEncoder, event: &ProtocolObject<dyn objc2_metal::MTLEvent>, value: u64) -> bool {
-    encoder.as_custom::<encode::MetalEncoder>().map(|e| e.signal_on_finish(event, value)).is_some()
-}
-
-/// A texture over `raw`, made on `raw_device`'s device and matching `desc`, which `owner` keeps valid.
-pub fn texture_from_raw(raw: Obj<dyn objc2_metal::MTLTexture>, desc: &wgpu::TextureDescriptor<'_>, owner: Owner) -> wgpu::Texture {
-    wgpu::Texture::from_custom(resource::MetalTexture::from_raw(raw, desc, owner), desc)
-}
-
-/// Whether `module`, made on this backend, can make pipelines from all its entry points: false
-/// for a precompiled library Metal refused or that lacks one of them.
-pub fn module_ready(module: &wgpu::ShaderModule) -> bool {
-    module.as_custom::<shader::ShaderModule>().is_some_and(shader::ShaderModule::ready)
-}
-
-/// The MSL this backend compiles `wgsl`'s `vs` and `fs` to, in MSL `lang`, for a render
-/// pipeline whose one bind group has `entries`.
-#[doc(hidden)]
-pub fn render_msl(wgsl: &str, entries: &[wgpu::BindGroupLayoutEntry], lang: (u8, u8)) -> [String; 2] {
-    let ir = shader::Ir::parse("render_msl", wgsl, wgpu::ShaderRuntimeChecks::checked());
-    let group = layout::BindGroupLayout::new(&wgpu::BindGroupLayoutDescriptor { label: None, entries });
-    let layout = layout::PipelineLayout::from_groups(&[Some(&group)], 0);
-    [(wgpu::naga::ShaderStage::Vertex, "vs", 0), (wgpu::naga::ShaderStage::Fragment, "fs", 1)].map(|(kind, entry, s)| {
-        let point = shader::Point { kind, entry: Some(entry), constants: &[] };
-        shader::translate(&ir, &point, &layout.raw.stages[s], false, lang).unwrap_or_else(|e| panic!("{e}")).source
+fn os_version() -> (isize, isize, isize) {
+    static VER: std::sync::OnceLock<(isize, isize, isize)> = std::sync::OnceLock::new();
+    *VER.get_or_init(|| {
+        let v = NSProcessInfo::process_info().operating_system_version();
+        (v.majorVersion, v.minorVersion, v.patchVersion)
     })
 }
 
-/// How many pipelines compiled at runtime because the precompiled library lacked them.
-#[doc(hidden)]
-pub fn builtin_misses() -> usize { builtin::misses() }
-
-/// The wgpu features this backend can offer: a compositor that wants others draws with wgpu
-/// unless the app or `RUNE_GPU_BACKEND` asked for this backend (`backend::wgpu_for`).
-pub(crate) const FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
-    .union(wgpu::Features::IMMEDIATES)
-    .union(wgpu::Features::DEPTH32FLOAT_STENCIL8)
-    .union(wgpu::Features::DEPTH_CLIP_CONTROL)
-    .union(wgpu::Features::PIPELINE_CACHE);
-
-/// The most immediate data a pipeline takes: what `setVertexBytes` and `setFragmentBytes` copy.
-const MAX_IMMEDIATE_SIZE: u32 = 4096;
-
-/// Whether `instance` is this backend's.
-pub fn owns_instance(instance: &wgpu::Instance) -> bool { instance.as_custom::<MetalInstance>().is_some() }
-
-/// Whether `adapter` is this backend's.
-pub(crate) fn owns_adapter(adapter: &wgpu::Adapter) -> bool { adapter.as_custom::<MetalAdapter>().is_some() }
-
-/// Whether this backend draws: the default, unless `App::gpu_backend` or `RUNE_GPU_BACKEND`
-/// picks wgpu.
-pub fn enabled() -> bool {
-    crate::backend::current() == crate::GpuBackend::Metal
+pub(super) fn os_at_least(
+    macos: (isize, isize, isize),
+    ios: (isize, isize, isize),
+    tvos: (isize, isize, isize),
+    visionos: (isize, isize, isize),
+) -> bool {
+    let min = if cfg!(target_os = "macos") {
+        macos
+    } else if cfg!(target_os = "ios") {
+        ios
+    } else if cfg!(target_os = "tvos") {
+        tvos
+    } else if cfg!(target_os = "visionos") {
+        visionos
+    } else {
+        return false;
+    };
+    os_version() >= min
 }
 
-pub fn instance() -> wgpu::Instance {
-    rune_staging::set_direct(write_in_place);
-    rune_staging::set_direct_texture_rect(write_texture_rect_in_place);
-    wgpu::Instance::from_custom(MetalInstance)
+#[allow(unsafe_code)]
+#[inline]
+pub(super) fn responds_to(obj: &AnyObject, sel: Sel) -> bool {
+    // SAFETY: `obj` is a live Objective-C object; `-respondsToSelector:` returns `BOOL`.
+    let ok: BOOL = unsafe { msg_send![obj, respondsToSelector: sel] };
+    from_objc_bool(ok)
 }
 
-/// Whether `queue` is this backend's.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn owns(queue: &wgpu::Queue) -> bool { queue.as_custom::<submit::MetalQueue>().is_some() }
-
-/// Staging's in-place writer: a Metal buffer the GPU only reads takes writes into its storage.
-fn write_in_place(buffer: &wgpu::Buffer, offset: u64, data: &[u8]) -> bool {
-    buffer.as_custom::<resource::MetalBuffer>().is_some_and(|b| b.store.write_ahead(&b.shared, offset, data, || true))
+#[allow(unsafe_code)]
+#[inline]
+pub(super) fn is_kind_of_class(obj: &AnyObject, cls: &Class) -> bool {
+    // SAFETY: `obj` is a live Objective-C object and `cls` is a registered `Class`.
+    let ok: BOOL = unsafe { msg_send![obj, isKindOfClass: std::ptr::from_ref(cls)] };
+    from_objc_bool(ok)
 }
 
-/// Staging's in-place texture rectangle writer: an idle Apple Silicon shared texture takes an
-/// arbitrary sub-rectangle via `replaceRegion`, falling back to staged blits while in flight.
-fn write_texture_rect_in_place(texture: &wgpu::Texture, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> bool {
-    let Some(tex) = texture.as_custom::<resource::MetalTexture>() else { return false };
-    let Some(shared) = &tex.shared else { return false };
-    if !tex.raw.is_idle(shared) { return false }
-    encode::replace_texture_rect(&tex.raw, x, y, width, height, data)
-}
+/// Keeps memory a texture made outside this backend reads valid until GPU work completes.
+pub type Owner = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
-/// The CAMetalLayer a surface of this backend presents into.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn layer<'s>(surface: &'s wgpu::Surface<'_>) -> Option<&'s objc2::runtime::AnyObject> {
-    surface.as_custom::<surface::MetalSurface>().map(|s| -> &objc2::runtime::AnyObject { s.layer() })
-}
+mod interop;
+pub use interop::*;
+use interop::{as_metal_buffer, as_metal_device, as_metal_encoder, as_metal_texture, MAX_IMMEDIATE_SIZE};
 
 macro_rules! send_sync {
     ($($t:ty),*) => { $(
         // SAFETY: Metal devices, queues, resources and events are thread-safe; command buffers,
-        // encoders and drawables are used by one thread at a time, as wgpu's handles are.
+        // encoders and drawables are used by one thread at a time.
         #[allow(unsafe_code)]
         unsafe impl Send for $t {}
-        // SAFETY: as above; shared Metal objects are thread-safe and single-thread handles follow wgpu's contract.
+        // SAFETY: as above; shared Metal objects are thread-safe.
         #[allow(unsafe_code)]
         unsafe impl Sync for $t {}
     )* };
 }
 pub(crate) use send_sync;
 
-/// What a call this backend doesn't implement says, naming the way back to wgpu.
+#[cold]
+#[inline(never)]
 fn unsupported_message(what: std::fmt::Arguments<'_>) -> String {
-    format!("Rune's Metal backend doesn't support {what}; draw with wgpu instead: App::gpu_backend(GpuBackend::Wgpu) or RUNE_GPU_BACKEND=wgpu")
+    format!("Rune's Metal backend doesn't support {what}")
 }
 
-/// Panics for a wgpu feature this backend doesn't implement, in a call that must return an object
-/// it can't make (a pass, a pipeline, a bundle).
 macro_rules! unsupported {
     ($($what:tt)*) => { panic!("{}", super::unsupported_message(format_args!($($what)*))) };
 }
 pub(crate) use unsupported;
 
-/// Reports a wgpu feature this backend doesn't implement as a validation error, as wgpu reports
-/// a call it refuses (`Shared::report`: the error scope, else `Device::on_uncaptured_error`),
-/// and skips the call. `$shared` is an `Arc<Shared>`, taken before reporting.
 macro_rules! unsupported_call {
     ($shared:expr, $($what:tt)*) => {{
         let shared: std::sync::Arc<super::Shared> = $shared;
-        shared.report(wgpu::ErrorFilter::Validation, super::unsupported_message(format_args!($($what)*)));
+        shared.report(crate::types::ErrorFilter::Validation, super::unsupported_message(format_args!($($what)*)));
     }};
 }
 pub(crate) use unsupported_call;
 
 #[derive(Debug)]
-struct MetalInstance;
-
-impl InstanceInterface for MetalInstance {
-    fn new(_: wgpu::InstanceDescriptor) -> Self { MetalInstance }
-    #[allow(unsafe_code)]
-    unsafe fn create_surface(&self, target: wgpu::SurfaceTargetUnsafe) -> Result<DispatchSurface, wgpu::CreateSurfaceError> {
-        // SAFETY: caller upholds `InstanceInterface::create_surface`'s contract that `target` names a live layer or view.
-        Ok(unsafe { surface::create(target) })
-    }
-    fn request_adapter(&self, options: &wgpu::RequestAdapterOptions<'_, '_>) -> Pin<Box<dyn RequestAdapterFuture>> {
-        let Some(device) = preferred(devices(), options.power_preference) else {
-            return Box::pin(ready(Err(wgpu::RequestAdapterError::NotFound {
-                active_backends: wgpu::Backends::METAL,
-                requested_backends: wgpu::Backends::METAL,
-                supported_backends: wgpu::Backends::METAL,
-                no_fallback_backends: wgpu::Backends::empty(),
-                no_adapter_backends: wgpu::Backends::METAL,
-                incompatible_surface_backends: wgpu::Backends::empty(),
-            })));
-        };
-        Box::pin(ready(Ok(DispatchAdapter::custom(MetalAdapter { device }))))
-    }
-    fn poll_all_devices(&self, _: bool) -> bool { true }
-    fn wgsl_language_features(&self) -> wgpu::WgslLanguageFeatures { wgpu::WgslLanguageFeatures::empty() }
-    fn enumerate_adapters(&self, _: wgpu::Backends) -> Pin<Box<dyn EnumerateAdapterFuture>> {
-        Box::pin(ready(devices().into_iter().map(|device| DispatchAdapter::custom(MetalAdapter { device })).collect()))
-    }
+struct MetalAdapter {
+    device: Obj<MTLDevice>,
+    caps: crate::features::MetalCapabilities,
+    features: crate::types::Features,
 }
 
-#[derive(Debug)]
-struct MetalAdapter {
-    device: Obj<dyn MTLDevice>,
+impl MetalAdapter {
+    fn new(device: Obj<MTLDevice>) -> Self {
+        let caps = device::capabilities(&device);
+        let features = crate::features::metal_features(caps);
+        Self { device, caps, features }
+    }
 }
 send_sync!(MetalAdapter);
 
-/// The Mac's GPUs, as wgpu-hal lists them. Not `MTLCreateSystemDefaultDevice`: to find the main
-/// display's GPU it connects to the window server, which costs a fresh process about 8 ms more
-/// (14 ms instead of 5.5 on an M-series Mac), on every headless run and on a launch's prewarm.
-fn devices() -> Vec<Obj<dyn MTLDevice>> {
-    MTLCopyAllDevices().to_vec()
+#[allow(unsafe_code)]
+fn devices() -> Vec<Obj<MTLDevice>> {
+    autoreleasepool(|| {
+        let arr = copy_all_devices();
+        let mut out = Vec::with_capacity(arr.len());
+        for i in 0..arr.len() {
+            let Some(ptr) = arr.get_raw(i) else { continue };
+            // SAFETY: `copy_all_devices` yields a `CFArray` of live `id<MTLDevice>` objects.
+            if let Some(dev) = unsafe { Retained::retain_raw(ptr.cast_mut().cast::<MTLDevice>()) } {
+                out.push(dev);
+            }
+        }
+        out
+    })
 }
 
-/// The first integrated GPU, or for `HighPerformance` the first discrete one, else the first: the
-/// order wgpu ranks adapters in.
-fn preferred(devices: Vec<Obj<dyn MTLDevice>>, power: wgpu::PowerPreference) -> Option<Obj<dyn MTLDevice>> {
-    let integrated = power != wgpu::PowerPreference::HighPerformance;
-    let at = devices.iter().position(|d| d.hasUnifiedMemory() == integrated).unwrap_or(0);
+fn prefers_cpu_for_device(device: &MTLDevice) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let major = u32::try_from(os_version().0).unwrap_or(0);
+    if major < crate::present_policy::MIN_MACOS_INTEL_CPU_FALLBACK_MAJOR {
+        return false;
+    }
+    autoreleasepool(|| {
+        let is_apple_silicon = device.supports_family(MTLGPUFamily::Apple1);
+        if is_apple_silicon {
+            return false;
+        }
+        let name = device.name().to_string();
+        let has_metal3 = device.supports_family(MTLGPUFamily::Metal3);
+        crate::present_policy::should_prefer_cpu_for_macos_gpu(major, &name, is_apple_silicon, has_metal3)
+    })
+}
+
+fn any_device_matching(mut pred: impl FnMut(&MTLDevice) -> bool) -> bool {
+    autoreleasepool(|| {
+        let all = devices();
+        if all.is_empty() {
+            rune_objc::metal::create_system_default_device().is_some_and(|d| pred(&d))
+        } else {
+            all.iter().any(|d| pred(d))
+        }
+    })
+}
+
+/// Whether at least one Metal device on this host supports `MTLSharedEvent`
+/// (required by Rune's native Metal submission pacing).
+#[doc(hidden)]
+pub fn has_shared_event_device() -> bool {
+    any_device_matching(|d| device::probe(d).has_shared_event)
+}
+
+/// Whether at least one Metal device on this host supports `MTLSharedEvent` and is not deferred
+/// to `CpuPainter` under `CpuFirst::Auto` (for example, Intel GPUs on `macOS >= 13`).
+#[doc(hidden)]
+pub fn has_auto_shared_event_device() -> bool {
+    any_device_matching(|d| !prefers_cpu_for_device(d) && device::probe(d).has_shared_event)
+}
+
+/// Candidate Metal devices in Rune's evaluation order (`MTLCopyAllDevices`).
+pub fn adapter_infos() -> Vec<crate::AdapterInfo> {
+    autoreleasepool(|| devices().iter().map(|device| info(device)).collect())
+}
+
+thread_local! {
+    /// Scoped `defer_intel_macos` policy supplied by callers that already resolved `CpuFirst`
+    /// (such as `prewarm::start_for`, `Host::create_gpu`, and `Host::reattach`).
+    static DEFER_INTEL_MACOS: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with an explicit resolved `defer_intel_macos` policy for native Metal adapter
+/// selection on the current thread, restoring the previous value on return or unwind.
+#[doc(hidden)]
+pub fn with_defer_intel_macos<R>(defer: bool, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_INTEL_MACOS.try_with(|slot| slot.set(self.0)).ok();
+        }
+    }
+    let prev = DEFER_INTEL_MACOS.with(|slot| slot.replace(Some(defer)));
+    let _reset = Reset(prev);
+    f()
+}
+
+fn defer_intel_macos() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    if let Some(defer) = DEFER_INTEL_MACOS.try_with(std::cell::Cell::get).ok().flatten() {
+        return defer;
+    }
+    let env_val = rune_core::env::var(crate::present_policy::CPU_FIRST_ENV);
+    crate::present_policy::defer_macos_intel_for(true, env_val.as_deref())
+}
+
+fn preferred(
+    devices: Vec<Obj<MTLDevice>>,
+    power: crate::types::PowerPreference,
+    defer_intel_macos: bool,
+) -> Option<Obj<MTLDevice>> {
+    if devices.len() <= 1 {
+        return devices.into_iter().next();
+    }
+    let integrated = power != crate::types::PowerPreference::HighPerformance;
+    let candidates: Vec<(bool, bool)> = devices
+        .iter()
+        .map(|d| (d.has_unified_memory(), defer_intel_macos && prefers_cpu_for_device(d)))
+        .collect();
+    let at = crate::present_policy::pick_preferred_macos_metal_index(
+        &candidates,
+        integrated,
+        defer_intel_macos,
+    )?;
     devices.into_iter().nth(at)
 }
 
-fn info(device: &ProtocolObject<dyn MTLDevice>) -> wgpu::AdapterInfo {
-    let kind = if device.hasUnifiedMemory() { wgpu::DeviceType::IntegratedGpu } else { wgpu::DeviceType::DiscreteGpu };
-    let mut info = wgpu::AdapterInfo::new(kind, wgpu::Backend::Metal);
-    info.name = device.name().to_string();
-    info.driver = "rune metal".into();
-    info
+fn info(device: &MTLDevice) -> crate::types::AdapterInfo {
+    autoreleasepool(|| {
+        let kind = if device.has_unified_memory() {
+            crate::types::DeviceType::IntegratedGpu
+        } else {
+            crate::types::DeviceType::DiscreteGpu
+        };
+        let mut info = crate::types::AdapterInfo::new(kind, crate::types::Backend::Metal);
+        info.name = device.name().to_string();
+        info.driver = "rune metal".into();
+        info
+    })
 }
 
-/// What `device`, a Metal GPU of the Apple or Mac 2 families, can do, in wgpu's terms. Buffer and
-/// binding sizes and compute workgroups are the device's own, as wgpu reports them: a compute
-/// renderer sizing its work buffers from `Adapter::limits` isn't held to wgpu's defaults. Sizes
-/// stop at `u32::MAX` as wgpu-core's do, since shaders read binding sizes as `u32`s.
-fn limits(device: &ProtocolObject<dyn MTLDevice>) -> wgpu::Limits {
-    let buffer = (device.maxBufferLength() as u64).min(u64::from(u32::MAX));
-    let storage = buffer & !(u64::from(wgpu::wgt::STORAGE_BINDING_SIZE_ALIGNMENT) - 1);
-    let threads = device.maxThreadsPerThreadgroup();
-    wgpu::Limits {
-        max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_immediate_size: MAX_IMMEDIATE_SIZE,
-        max_buffer_size: buffer, max_storage_buffer_binding_size: storage, max_uniform_buffer_binding_size: buffer,
-        max_compute_workgroup_storage_size: device.maxThreadgroupMemoryLength() as u32,
+fn limits(
+    device: &MTLDevice,
+    caps: crate::features::MetalCapabilities,
+) -> crate::types::Limits {
+    let buffer = (device.max_buffer_length() as u64).min(u64::from(u32::MAX));
+    let storage = buffer & !(u64::from(crate::types::STORAGE_BINDING_SIZE_ALIGNMENT) - 1);
+    let threads = device.max_threads_per_threadgroup();
+    let apple4 = device.supports_family(MTLGPUFamily::Apple4);
+    crate::types::Limits {
+        max_texture_dimension_1d: 16384,
+        max_texture_dimension_2d: 16384,
+        max_texture_array_layers: 2048,
+        max_color_attachments: crate::features::max_color_attachments(caps),
+        max_color_attachment_bytes_per_sample: crate::features::max_color_attachment_bytes_per_sample(apple4, caps),
+        max_immediate_size: MAX_IMMEDIATE_SIZE,
+        max_buffer_size: buffer,
+        max_storage_buffer_binding_size: storage,
+        max_uniform_buffer_binding_size: buffer,
+        max_compute_workgroup_storage_size: device.max_threadgroup_memory_length() as u32,
         max_compute_invocations_per_workgroup: threads.width as u32,
         max_compute_workgroup_size_x: threads.width as u32,
         max_compute_workgroup_size_y: threads.height as u32,
         max_compute_workgroup_size_z: threads.depth as u32,
-        ..wgpu::Limits::default()
+        ..crate::types::Limits::default()
     }
-}
-
-impl AdapterInterface for MetalAdapter {
-    fn request_device(&self, desc: &wgpu::DeviceDescriptor<'_>) -> Pin<Box<dyn RequestDeviceFuture>> {
-        Box::pin(ready(device::new(self.device.clone(), desc).map(|(device, queue)| {
-            (DispatchDevice::custom(device), DispatchQueue::custom(queue))
-        })))
-    }
-    fn is_surface_supported(&self, _: &DispatchSurface) -> bool { true }
-    fn features(&self) -> wgpu::Features {
-        if query::supported(&self.device) { FEATURES } else { FEATURES - wgpu::Features::TIMESTAMP_QUERY }
-    }
-    fn limits(&self) -> wgpu::Limits { limits(&self.device) }
-    fn downlevel_capabilities(&self) -> wgpu::DownlevelCapabilities { Default::default() }
-    fn get_info(&self) -> wgpu::AdapterInfo { info(&self.device) }
-    fn get_texture_format_features(&self, format: wgpu::TextureFormat) -> wgpu::TextureFormatFeatures {
-        use wgpu::TextureFormatFeatureFlags as F;
-        let float = format.sample_type(None, None).is_some_and(|t| matches!(t, wgpu::TextureSampleType::Float { .. }));
-        let mut flags = if float { F::FILTERABLE | F::BLENDABLE | F::MULTISAMPLE_RESOLVE } else { F::empty() };
-        if !format.is_compressed() {
-            if self.device.supportsTextureSampleCount(2) { flags |= F::MULTISAMPLE_X2; }
-            if self.device.supportsTextureSampleCount(4) { flags |= F::MULTISAMPLE_X4; }
-            if self.device.supportsTextureSampleCount(8) { flags |= F::MULTISAMPLE_X8; }
-        }
-        wgpu::TextureFormatFeatures { allowed_usages: wgpu::TextureUsages::all(), flags }
-    }
-    fn get_presentation_timestamp(&self) -> wgpu::PresentationTimestamp { wgpu::PresentationTimestamp(0) }
-    fn cooperative_matrix_properties(&self) -> Vec<wgpu::wgt::CooperativeMatrixProperties> { Vec::new() }
 }

@@ -5,7 +5,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
-use super::{ExitFlags, ExitStep, cleanup_hosts, exiting_hosts, finish_orderly_exiting, is_error_exit, quit_hosts, run_display_close};
+use super::{ExitFlags, ExitStep, cleanup_hosts, exiting_hosts, finish_orderly_exiting, focus_requested_host, is_error_exit, quit_hosts, run_display_close};
 use crate::clipboard::MemoryClipboard;
 use crate::quit::{Effect, Event, State as QuitState, step as quit_step};
 use crate::runtime::{Env, Runtime};
@@ -671,4 +671,191 @@ fn cleanup_and_exiting_run_on_window_released_before_display_close_and_drop() {
             "b:drop",
         ],
     );
+}
+
+#[test]
+fn focus_requested_host_routes_by_key_honors_latest_order_and_closing_sender() {
+    use std::num::NonZeroU64;
+
+    struct FakeHost {
+        key: Option<&'static str>,
+        finished: bool,
+        shown: bool,
+        pending: Option<(NonZeroU64, String)>,
+        focus_calls: usize,
+    }
+
+    let order = |n| NonZeroU64::new(n).expect("nonzero");
+    let run = |hosts: &mut [Option<Box<FakeHost>>]| {
+        focus_requested_host(
+            hosts,
+            |h| h.pending.take(),
+            |h| h.finished,
+            |h| h.key,
+            |h| {
+                if !h.shown {
+                    return false;
+                }
+                h.focus_calls += 1;
+                true
+            },
+        )
+    };
+
+    // 1. Pop-out requests "main" -> slot 0 focused.
+    let mut hosts: Vec<Option<Box<FakeHost>>> = vec![
+        Some(Box::new(FakeHost { key: Some("main"), finished: false, shown: true, pending: None, focus_calls: 0 })),
+        Some(Box::new(FakeHost { key: None, finished: false, shown: true, pending: None, focus_calls: 0 })),
+        Some(Box::new(FakeHost { key: Some("popout"), finished: false, shown: true, pending: Some((order(1), "main".into())), focus_calls: 0 })),
+    ];
+    assert_eq!(run(&mut hosts), Some(0));
+    assert_eq!(hosts[0].as_deref().unwrap().focus_calls, 1);
+    assert!(hosts[2].as_deref().unwrap().pending.is_none());
+
+    // 2. Lower slot has newer monotonic order than higher slot -> newer wins.
+    hosts[0].as_deref_mut().unwrap().pending = Some((order(5), "popout".into()));
+    hosts[2].as_deref_mut().unwrap().pending = Some((order(3), "main".into()));
+    assert_eq!(run(&mut hosts), Some(2));
+    assert_eq!(hosts[0].as_deref().unwrap().focus_calls, 1);
+    assert_eq!(hosts[2].as_deref().unwrap().focus_calls, 1);
+    assert!(hosts[0].as_deref().unwrap().pending.is_none());
+    assert!(hosts[2].as_deref().unwrap().pending.is_none());
+
+    // 3. Focusing self succeeds.
+    hosts[2].as_deref_mut().unwrap().pending = Some((order(6), "popout".into()));
+    assert_eq!(run(&mut hosts), Some(2));
+    assert_eq!(hosts[2].as_deref().unwrap().focus_calls, 2);
+
+    // 4. Finished sender (`tx.focus_window("main"); tx.close_window()`) still focuses live target.
+    hosts[2].as_deref_mut().unwrap().finished = true;
+    hosts[2].as_deref_mut().unwrap().pending = Some((order(7), "main".into()));
+    assert_eq!(run(&mut hosts), Some(0));
+    assert_eq!(hosts[0].as_deref().unwrap().focus_calls, 2);
+
+    // 5. Finished target, unknown key, empty key, and hidden target are all safe no-ops.
+    for key in ["popout", "missing", ""] {
+        hosts[0].as_deref_mut().unwrap().pending = Some((order(8), key.into()));
+        assert_eq!(run(&mut hosts), None);
+    }
+    hosts[0].as_deref_mut().unwrap().shown = false;
+    hosts[0].as_deref_mut().unwrap().pending = Some((order(9), "main".into()));
+    assert_eq!(run(&mut hosts), None);
+    assert_eq!(hosts[0].as_deref().unwrap().focus_calls, 2);
+}
+
+#[test]
+fn hide_before_quit_hooks_only_defers_for_fast_exit_handoff() {
+    use super::exit::hide_before_quit_hooks;
+    assert!(hide_before_quit_hooks(true, false));
+    assert!(!hide_before_quit_hooks(true, true));
+    assert!(hide_before_quit_hooks(false, true));
+    assert!(hide_before_quit_hooks(false, false));
+}
+
+#[test]
+fn native_focus_gate_suppresses_initial_and_duplicate_unfocused_events_until_first_focus() {
+    use crate::window::host::Host;
+
+    // Pure gate truth table: blurs before focus or while already unfocused are suppressed;
+    // focus gains and blurs after focus deliver.
+    assert!(!Host::should_deliver_native_focus(false, false));
+    assert!(Host::should_deliver_native_focus(false, true));
+    assert!(Host::should_deliver_native_focus(true, false));
+    assert!(Host::should_deliver_native_focus(true, true));
+
+    // Mirror a blur-to-close launcher (`on_focus(|_, focused, tx| if !focused { tx.close_window() })`)
+    // receiving X11's initial `MapNotify` `Focused(false)`, then focusing, blurring, duplicating
+    // blur, and reopening with another pre-focus `Focused(false)` before `Focused(true)`.
+    #[derive(Default)]
+    struct LauncherFocus {
+        app_focus: Vec<bool>,
+        el_focus: Vec<bool>,
+    }
+    fn launcher_view(_: &LauncherFocus, _: &mut Cx<LauncherFocus>) -> El {
+        el().key("panel")
+            .size(120.0, 80.0)
+            .on_window_focus(|s: &mut LauncherFocus, focused, _| s.el_focus.push(focused))
+    }
+
+    let mut rt = Runtime::new(LauncherFocus::default(), launcher_view, (120.0, 80.0), Env::default());
+    rt.hooks.on_focus = Some(|s, focused, tx| {
+        s.app_focus.push(focused);
+        if !focused {
+            tx.close_window();
+        }
+    });
+    rt.frame(0.0);
+
+    let deliver_native_focus = |rt: &mut Runtime<LauncherFocus>, focused: bool| -> bool {
+        if !Host::should_deliver_native_focus(rt.window_focused(), focused) {
+            rt.keys_lost();
+            return false;
+        }
+        rt.window_focus(focused);
+        rt.frame(0.0);
+        true
+    };
+
+    // 1. Focused(false) before first focus -> suppressed; launcher never closes.
+    assert!(!deliver_native_focus(&mut rt, false));
+    assert!(!rt.window_focused());
+    assert!(rt.state.app_focus.is_empty());
+    assert!(rt.state.el_focus.is_empty());
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    // 2. Focused(true) -> delivered.
+    assert!(deliver_native_focus(&mut rt, true));
+    assert!(rt.window_focused());
+    assert_eq!(rt.state.app_focus, [true]);
+    assert_eq!(rt.state.el_focus, [true]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    // 3. Focused(false) -> delivered once and requests close.
+    assert!(deliver_native_focus(&mut rt, false));
+    assert!(!rt.window_focused());
+    assert_eq!(rt.state.app_focus, [true, false]);
+    assert_eq!(rt.state.el_focus, [true, false]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::ProgrammaticClose);
+
+    // 4. Duplicate Focused(false) -> suppressed; does not re-fire callbacks or close again.
+    assert!(!deliver_native_focus(&mut rt, false));
+    assert_eq!(rt.state.app_focus, [true, false]);
+    assert_eq!(rt.state.el_focus, [true, false]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    // 5. Reopen Focused(false) before focus -> suppressed.
+    assert!(!deliver_native_focus(&mut rt, false));
+    assert_eq!(rt.state.app_focus, [true, false]);
+    assert_eq!(rt.state.el_focus, [true, false]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    // 6. Reopen Focused(true) -> delivered.
+    assert!(deliver_native_focus(&mut rt, true));
+    assert!(rt.window_focused());
+    assert_eq!(rt.state.app_focus, [true, false, true]);
+    assert_eq!(rt.state.el_focus, [true, false, true]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    // 7. Programmatic close/hide while focused (before any blur arrives) resets tracked focus
+    //    state so a replacement/reopened window receiving an initial MapNotify Focused(false)
+    //    never blur-closes, and still receives Focused(true) once the WM focuses it.
+    rt.keys_lost();
+    rt.core_mut().reset_window_focus();
+    assert!(!rt.window_focused());
+    assert!(!deliver_native_focus(&mut rt, false));
+    assert_eq!(rt.state.app_focus, [true, false, true]);
+    assert_eq!(rt.state.el_focus, [true, false, true]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    assert!(deliver_native_focus(&mut rt, true));
+    assert!(rt.window_focused());
+    assert_eq!(rt.state.app_focus, [true, false, true, true]);
+    assert_eq!(rt.state.el_focus, [true, false, true, true]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::None);
+
+    assert!(deliver_native_focus(&mut rt, false));
+    assert!(!rt.window_focused());
+    assert_eq!(rt.state.app_focus, [true, false, true, true, false]);
+    assert_eq!(rt.state.el_focus, [true, false, true, true, false]);
+    assert_eq!(take_shell_action(rt.core_mut()), ShellCloseAction::ProgrammaticClose);
 }

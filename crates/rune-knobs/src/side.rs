@@ -1,17 +1,22 @@
-//! ⌘⇧K as a side panel down the window's right edge: it slides in on [`Knobs::slide`] and pushes the
-//! page over, its left edge drags to resize it, and its groups are listed in one scroll (see
+//! ⌃⌥⌘K as a side panel down the window's right edge: it slides in on [`Knobs::slide`] and pushes
+//! the page over, its left edge drags to resize it, and its groups are listed in one scroll (see
 //! [`crate::tree`] for what's listed and folded, [`crate::side_list`] for how). The group last
 //! used is the panel's: its name heads the panel, over its presets, and Random and Reset act
 //! on it. Under the list, a line says what the hovered or keyboard's knob does.
 
 use std::collections::BTreeSet;
 
-use rune::{Cursor, Drag, El, Phase, ScrollSpec, Spring, SpringPair, TextStyle, Transition, Tx, col, edit_access, el, row, spacer, text, text_input};
+use rune::{
+    Cursor, Curve, El, Phase, ScrollSpec, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
+    row, spacer, text, text_input,
+};
 
+use crate::lens::KnobsLens;
+use crate::menu::{Host, overlays};
 use crate::rows::{Ctx, LABEL, PAD, VALUE, presets};
 use crate::side_list::{list, tabs};
 use crate::tree::{Did, Node, Plan, plan};
-use crate::view::{head, overlay};
+use crate::view::{closed_overlay, head, overlay};
 use crate::{Group, Knob, Knobs, SIDE_MAX, SIDE_MIN, Style};
 
 /// The panel's inset from its edges.
@@ -27,14 +32,44 @@ pub(crate) fn section_key(i: usize) -> String {
 fn node_key(n: Node, groups: &[Group]) -> String {
     match n {
         Node::Page(p) => format!("knobs-page-{}", groups.iter().position(|g| g.page() == p).unwrap_or(0)),
-        Node::Group(g) => format!("{}/head", section_key(g)),
-        Node::Knob(g, i) => format!("{}/body/knobs-card/knobs-knob-{i}", section_key(g)),
+        // One formatted key each, not `section_key` built and then copied into a second string.
+        Node::Group(g) => format!("knobs-sec-{g}/head"),
+        Node::Knob(g, i) => format!("knobs-sec-{g}/body/knobs-card/knobs-knob-{i}"),
     }
 }
 
 /// `page` with the knobs beside it: put it where the page would go, filling the window. Read
 /// [`Knobs::side_room`] for the width the page loses while it's open.
 pub fn side<S: 'static>(page: El, k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&mut S) -> &mut Knobs) -> El {
+    if !k.open {
+        return side_closed(page, k);
+    }
+    side_inner(page, k, groups, st, &KnobsLens::new(lens))
+}
+
+#[inline(never)]
+fn side_closed(page: El, k: &Knobs) -> El {
+    let host = col()
+        .key("knobs-page")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(page)
+        .child(closed_overlay("knobs-over"));
+    let bx = el()
+        .key("knobs-side")
+        .w(0.0)
+        .h_full()
+        .clip_soft(0.0)
+        .hover_motion_within(Curve::Instant, Curve::Instant)
+        .motion(k.slide());
+    row().key("knobs-frame").w_full().h_full().min_h(0.0).child(host).child(bx)
+}
+
+#[inline(never)]
+fn side_inner(page: El, k: &Knobs, groups: &'static [Group], st: Style, lens: &KnobsLens) -> El {
     let w = k.side_w();
     let host = col().key("knobs-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).child(page).child(overlay(k, groups, st, lens, "knobs-over"));
     // The panel keeps its width and is anchored to the box's left edge, so as the box opens the
@@ -42,9 +77,14 @@ pub fn side<S: 'static>(page: El, k: &Knobs, groups: &'static [Group], st: Style
     // Shut, the panel isn't built: it was a few hundred elements every commit of every app.
     // Its removal holds it through the slide out.
     let slide = k.slide();
-    let panel = k.open.then(|| {
+    let open_plan = k.open.then(|| plan(k, groups, seen(k, groups)));
+    let menus = match &open_plan {
+        Some(p) => overlays(k, groups, st, lens, Host::Side(p)),
+        None => Vec::new(),
+    };
+    let panel = open_plan.map(|plan| {
         let out = Transition::identity().springs(SpringPair::new(slide, Spring::new(slide.duration * 1.4, 0.0)));
-        panel(k, groups, st, lens, w).transition(out)
+        panel(k, groups, st, lens, w, plan).transition(out)
     });
     let edge = el()
         .key("knobs-edge")
@@ -53,9 +93,8 @@ pub fn side<S: 'static>(page: El, k: &Knobs, groups: &'static [Group], st: Style
         .h_full()
         .cursor(Cursor::ResizeColumn)
         .help("Drag to resize; double-click for the default width")
-        .on_drag(move |s: &mut S, g: &mut Drag, tx: &mut Tx| {
+        .on_drag_handler(lens.drag(|k, g, tx| {
             tx.instant();
-            let k = lens(s);
             match g.phase {
                 // The gesture keeps the width it started from; the view reads nothing new.
                 Phase::Down => {
@@ -66,13 +105,27 @@ pub fn side<S: 'static>(page: El, k: &Knobs, groups: &'static [Group], st: Style
                 Phase::Up if g.cancelled() => k.width = g.data,
                 Phase::Up => tx.live_only(),
             }
-        })
-        .on_double_press(move |s: &mut S| lens(s).width = 0.0);
-    let mut bx = el().key("knobs-side").w(if k.open { w } else { 0.0 }).h_full().clip_soft(0.0).motion(slide).children(panel);
+        }))
+        .on_double_press(lens.press(|k, _| k.width = 0.0));
+    let mut bx = el()
+        .key("knobs-side")
+        .w(if k.open { w } else { 0.0 })
+        .h_full()
+        .clip_soft(0.0)
+        .hover_motion_within(Curve::Instant, Curve::Instant)
+        .motion(slide)
+        .children(panel);
     if k.open {
         bx = bx.child(edge);
     }
-    row().key("knobs-frame").w_full().h_full().min_h(0.0).child(host).child(bx)
+    row()
+        .key("knobs-frame")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(host)
+        .child(bx)
+        .children(menus)
 }
 
 /// The groups whose part of the window shows now: their region is laid out and overlaps the
@@ -87,14 +140,13 @@ fn seen(k: &Knobs, groups: &[Group]) -> BTreeSet<usize> {
     (0..groups.len()).filter(|&g| !groups[g].region.is_empty() && rune::memo::window_layout_with(groups[g].region, overlaps) == Some(true)).collect()
 }
 
-fn panel<S: 'static>(k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&mut S) -> &mut Knobs, w: f32) -> El {
+fn panel(k: &Knobs, groups: &'static [Group], st: Style, lens: &KnobsLens, w: f32, plan: Plan) -> El {
     let g = k.current(groups);
     let title = match g {
         Some(g) => g.name,
         None => "Pick a part",
     };
     let cx = Ctx { k, st, lens, w: w - 2.0 * INSET };
-    let plan = plan(k, groups, seen(k, groups));
     let mut top = col().key("knobs-top").w_full().px(INSET).pt(INSET).pb(8.0).gap(PAD).child(head(k, groups, st, lens, g, title, true).pl(PAD));
     top = match g {
         Some(g) => top.child(presets(cx, &g)),
@@ -105,7 +157,7 @@ fn panel<S: 'static>(k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&m
         top = top.child(tabs(st, lens, &plan));
     }
     let scroll = col().key("knobs-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).child(list(cx, groups, &plan));
-    let keys = plan.clone();
+    let keys = plan;
     col()
         .key("knobs-panel")
         .absolute(0.0, 0.0)
@@ -115,24 +167,26 @@ fn panel<S: 'static>(k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&m
         .fill(st.bg)
         .focusable(true)
         .no_focus_ring()
-        .on_key(move |s: &mut S, ev, tx: &mut Tx| {
-            let k = lens(s);
+        .on_key_handler(lens.key(move |k, ev, tx| {
             if !k.open {
                 return false;
             }
+            k.prune_menu(groups, false, Some(&keys));
+            if k.menu_open() {
+                return k.handle_menu_key(groups, ev, tx);
+            }
             let did = k.tree_key(groups, &keys, ev);
             took(k, did, groups, tx)
-        })
+        }))
         // The pointer moving takes the highlight from the keyboard's row, so only one row is lit.
-        .on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| {
-            let k = lens(s);
+        .on_pointer_move_local_handler(lens.pointer(|k, _, tx| {
             if k.kbd && k.drag.is_none() {
                 k.kbd = false;
                 tx.instant();
             } else {
                 tx.live_only();
             }
-        })
+        }))
         .child(el().key("knobs-rim").absolute(0.0, 0.0).w(0.5).h_full().fill(st.border))
         .child(top)
         .child(scroll)
@@ -157,7 +211,7 @@ fn took(k: &mut Knobs, did: Did, groups: &[Group], tx: &mut Tx) -> bool {
 /// How to start typing, or the field: a single-line text field while it edits, with the
 /// keys the panel keeps (↑ ↓ Tab, Return, Esc) handled before it, and the matches counted on
 /// the right.
-fn filter<S: 'static>(k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&mut S) -> &mut Knobs, plan: &Plan) -> El {
+fn filter(k: &Knobs, groups: &'static [Group], st: Style, lens: &KnobsLens, plan: &Plan) -> El {
     let typed = !k.query.is_empty();
     let mut r = row().key("knobs-filter").w_full().h(28.0).px(PAD).gap(8.0).center_y().radius(7.0).fill(st.inset);
     if k.filtering {
@@ -173,39 +227,36 @@ fn filter<S: 'static>(k: &Knobs, groups: &'static [Group], st: Style, lens: fn(&
             .caret(st.fg2, st.fg.alpha(0.22))
             .grow(1.0)
             .min_w(0.0)
-            .on_edit(edit_access(move |s: &mut S| lens(s).edit_mut()))
-            .on_input_key(move |s: &mut S, ev, tx: &mut Tx| {
-                let k = lens(s);
+            .on_edit_handler(lens.edit(Knobs::edit_mut))
+            .on_input_key_handler(lens.key(move |k, ev, tx| {
                 k.sync_edit();
                 let did = k.filter_key(groups, &keys, ev);
                 took(k, did, groups, tx)
-            });
+            }));
         let keys = plan.clone();
-        let field = field.on_input_change(move |s: &mut S, tx: &mut Tx| {
+        let field = field.on_input_change_handler(lens.press(move |k, tx| {
             tx.instant();
-            let k = lens(s);
             k.edited();
             k.kbd = true;
             k.refilter(groups, &keys);
-        });
+        }));
         // Taking the field out gives focus back to the panel.
         r = r.child(el().key("knobs-filter-field").grow(1.0).min_w(0.0).h_full().center_y().focus_return("knobs-panel").child(field));
     } else {
         r = r
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(lens.press(|k, tx| {
                 tx.instant();
-                let k = lens(s);
                 k.kbd = true;
                 k.start_filter();
-            })
-            .child(text(if typed { k.query.clone() } else { "Press / to filter".to_owned() }).font(LABEL).color(if typed { st.fg } else { st.fg3 }).truncate_fade().shrink());
+            }))
+            .child(text(if typed { k.query.as_str() } else { "Press / to filter" }).font(LABEL).color(if typed { st.fg } else { st.fg3 }).truncate_fade().shrink());
     }
     if typed {
         let n: usize = plan.sections.iter().flat_map(|s| &s.subs).map(|s| s.knobs.len()).sum();
         if !k.filtering {
             r = r.child(spacer());
         }
-        r = r.child(text(if n == 1 { "1 knob".to_owned() } else { format!("{n} knobs") }).font(VALUE).color(st.fg3));
+        r = r.child(text(if n == 1 { std::borrow::Cow::Borrowed("1 knob") } else { std::borrow::Cow::Owned(format!("{n} knobs")) }).font(VALUE).color(st.fg3));
     }
     r
 }
@@ -231,11 +282,11 @@ fn about(k: &Knobs, groups: &[Group], st: Style) -> El {
             let c = if d.describe().is_empty() { c } else { c.child(text(d.describe()).key("knobs-about-line").font(ABOUT).color(st.fg3).wrap()) };
             let opt = match &k.hot_opt {
                 Some((n, j)) if *n == d.name => Some(*j),
-                _ if !d.labels.is_empty() => Some(k.get(d).round() as usize),
+                _ if !d.labels.is_empty() => Some(d.choice_index(k.get(d))),
                 _ => None,
             };
             match opt.and_then(|j| Some((d.labels.get(j)?, d.hint(j)))) {
-                Some((label, hint)) if !hint.is_empty() => c.child(text(format!("{label}: {hint}")).key("knobs-about-option").font(ABOUT).color(st.fg2).truncate_fade()),
+                Some((label, hint)) if !hint.is_empty() => c.child(text([*label, ": ", hint].concat()).key("knobs-about-option").font(ABOUT).color(st.fg2).truncate_fade()),
                 _ => c,
             }
         }

@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::render::cpu_boot::{CpuPainter, Scene, Target};
-use crate::render::{KIND_LAYER, KIND_RADIAL, KIND_SEGMENT, KIND_TRIANGLE};
+use crate::render::KIND_RADIAL;
 use crate::shape::Gradient;
 use crate::{Area, Color, Env, FillRule, LineCap, Live, Path, Runtime, Shape, canvas, col, el};
 
@@ -45,8 +45,8 @@ fn linear_gradient_compound_svg_rasterizes_smoothly_without_seams_and_respects_e
     rt.page_mode();
     rt.frame(0.0);
 
-    let layer_count = rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count();
-    let tri_count = rt.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).count();
+    let layer_count = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count();
+    let tri_count = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).count();
     assert_eq!(layer_count, 0, "gradient shape must emit zero KIND_LAYER markers");
     assert!(tri_count >= 16, "linear gradient should slice into multiple bands, got {tri_count}");
 
@@ -126,8 +126,8 @@ fn radial_gradient_shape_rasterizes_smoothly_without_seams_and_respects_hole() {
     rt.page_mode();
     rt.frame(0.0);
 
-    assert_eq!(rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
-    assert!(rt.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).count() > 20);
+    assert_eq!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
+    assert!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).count() > 20);
 
     let px = cpu_render(&rt, 100.0, 100.0, 1.0);
     let bg_px = rgba_at(&px, 100, 2, 2);
@@ -165,8 +165,8 @@ fn rect_gradient_uses_analytic_radial_unrotated_and_rotates_directly_without_lay
     );
     rt_up.page_mode();
     rt_up.frame(0.0);
-    assert_eq!(rt_up.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
-    assert_eq!(rt_up.instances.iter().filter(|i| i.params[1] == KIND_RADIAL).count(), 1);
+    assert_eq!(rt_up.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
+    assert_eq!(rt_up.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Radial)).count(), 1);
 
     // Rotated 90 deg CW: directly triangulated & rotated with ZERO KIND_LAYER; red moves to right,
     // blue moves to left!
@@ -178,8 +178,8 @@ fn rect_gradient_uses_analytic_radial_unrotated_and_rotates_directly_without_lay
     );
     rt_rot.page_mode();
     rt_rot.frame(0.0);
-    assert_eq!(rt_rot.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0, "rotated rect_gradient shape must emit zero KIND_LAYER");
-    assert!(rt_rot.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).count() > 4);
+    assert_eq!(rt_rot.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0, "rotated rect_gradient shape must emit zero KIND_LAYER");
+    assert!(rt_rot.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).count() > 4);
 
     let px = cpu_render(&rt_rot, 80.0, 80.0, 1.0);
     let right = rgba_at(&px, 80, 64, 40);
@@ -220,7 +220,7 @@ fn rotated_shape_emits_zero_layers_for_static_and_live_rotation_and_keeps_hit_te
     rt.frame(0.0);
 
     // At 0 rad: right arm is lit, bottom arm is black, zero layers.
-    assert_eq!(rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
+    assert_eq!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
     let px0 = cpu_render(&rt, 100.0, 100.0, 1.0);
     assert!(rgba_at(&px0, 100, 75, 50)[0] > 200, "at 0 rad right arm must be lit");
     assert!(rgba_at(&px0, 100, 50, 75)[0] < 10, "at 0 rad bottom arm must be black");
@@ -229,12 +229,12 @@ fn rotated_shape_emits_zero_layers_for_static_and_live_rotation_and_keeps_hit_te
     rt.state.angle.set(FRAC_PI_2);
     rt.frame(1.0 / 120.0);
     assert_eq!(
-        rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(),
+        rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(),
         0,
         "live-rotated pure shape must emit ZERO KIND_LAYER markers"
     );
-    assert!(rt.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).count() >= 2);
-    assert!(rt.instances.iter().filter(|i| i.params[1] == KIND_SEGMENT).count() >= 1);
+    assert!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).count() >= 2);
+    assert!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Segment)).count() >= 1);
     let px90 = cpu_render(&rt, 100.0, 100.0, 1.0);
     assert!(rgba_at(&px90, 100, 50, 75)[0] > 200, "at +90 deg CW bottom arm must be lit: {:?}", rgba_at(&px90, 100, 50, 75));
     assert!(rgba_at(&px90, 100, 75, 50)[0] < 10, "at +90 deg CW old right arm must be black");
@@ -242,7 +242,7 @@ fn rotated_shape_emits_zero_layers_for_static_and_live_rotation_and_keeps_hit_te
     // Live-rotate to 180 deg (PI): arm now points left, still ZERO KIND_LAYER!
     rt.state.angle.set(PI);
     rt.frame(2.0 / 120.0);
-    assert_eq!(rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
+    assert_eq!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
     let px180 = cpu_render(&rt, 100.0, 100.0, 1.0);
     assert!(rgba_at(&px180, 100, 25, 50)[0] > 200, "at 180 deg left arm must be lit");
     assert!(rgba_at(&px180, 100, 50, 75)[0] < 10, "at 180 deg bottom arm must be black");
@@ -270,7 +270,7 @@ fn rotated_shape_hit_testing_and_parent_clip_and_non_pure_fallback() {
     );
     rt.page_mode();
     rt.frame(0.0);
-    assert_eq!(rt.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
+    assert_eq!(rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
     // Centre is (60, 60). Upright box was x in [20, 100], y in [50, 70].
     // Rotated 90 deg CW, box is x in [50, 70], y in [20, 100].
     assert!(rt.contains("bar", 60.0, 30.0), "rotated vertical bar must hit at (60, 30)");
@@ -298,7 +298,7 @@ fn rotated_shape_hit_testing_and_parent_clip_and_non_pure_fallback() {
     );
     rt_clip.page_mode();
     rt_clip.frame(0.0);
-    assert_eq!(rt_clip.instances.iter().filter(|i| i.params[1] == KIND_LAYER).count(), 0);
+    assert_eq!(rt_clip.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Layer)).count(), 0);
     let px = cpu_render(&rt_clip, 120.0, 120.0, 1.0);
     assert!(rgba_at(&px, 120, 60, 35)[0] > 200, "inside parent clip (y=35) must paint");
     assert!(rgba_at(&px, 120, 60, 80)[0] < 10, "outside parent clip (y=80) must be clipped");
@@ -313,7 +313,7 @@ fn rotated_shape_hit_testing_and_parent_clip_and_non_pure_fallback() {
     rt_box.page_mode();
     rt_box.frame(0.0);
     assert!(
-        rt_box.instances.iter().any(|i| i.params[1] == KIND_LAYER),
+        rt_box.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Layer)),
         "element with both box fill and shape must still open KIND_LAYER when rotated"
     );
 }
@@ -347,4 +347,137 @@ fn svg_export_emits_defs_for_linear_and_radial_shape_gradients() {
     assert!(node.inner.contains("fill=\"url(#sg0)\""), "expected url(#sg0) in {}", node.inner);
     assert!(node.inner.contains("fill-rule=\"evenodd\""), "expected evenodd in {}", node.inner);
     assert!(node.inner.contains("fill=\"url(#sg1)\""), "expected url(#sg1) in {}", node.inner);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reference_try_push_rect_gradient(
+    out: &mut Vec<crate::render::Instance>,
+    rect_px: [f32; 4],
+    radii_px: [f32; 4],
+    origin: [f32; 2],
+    k: [f32; 2],
+    gradient: &Gradient,
+    opacity: f32,
+    srgb: bool,
+    clip: [f32; 4],
+    fade: [f32; 4],
+) -> bool {
+    let [x0, y0, bw, bh] = rect_px;
+    let stops: Vec<(f32, [f32; 4])> =
+        gradient.stops().iter().map(|&(t, c)| (t, super::premul(c, opacity, srgb))).collect();
+    if stops.len() < 2 {
+        return true;
+    }
+    let uv = match gradient.kind() {
+        crate::shape::GradientKind::LinearAngle { angle } => {
+            let (sin, cos) = angle.sin_cos();
+            let (dx, dy) = (sin, -cos);
+            let span = (dx.abs() * bw + dy.abs() * bh).max(1e-3);
+            [dx / span, dy / span, 0.0, 0.0]
+        }
+        crate::shape::GradientKind::Radial { center, radius, rotation } if rotation.abs() <= 1e-6 => {
+            let cx = (origin[0] + center[0] * k[0]) - x0;
+            let cy = (origin[1] + center[1] * k[1]) - y0;
+            let rx = (radius[0] * k[0]).max(1e-3);
+            let ry = (radius[1] * k[1]).max(1e-3);
+            [cx, cy, rx, ry]
+        }
+        _ => return false,
+    };
+    let segs = stops.len() - 1;
+    for seg in 0..segs {
+        let (t0_val, c0) = stops[seg];
+        let (t1_val, c1) = stops[seg + 1];
+        if c0[3] <= 0.0005 && c1[3] <= 0.0005 {
+            continue;
+        }
+        let t0 = t0_val + if seg > 0 { 2.0 } else { 0.0 };
+        let t1 = t1_val + if seg + 1 < segs { 2.0 } else { 0.0 };
+        out.push(crate::render::Instance {
+            rect: [x0, y0, bw, bh],
+            radii: radii_px,
+            fill: c0,
+            border: c1,
+            params: [t0, KIND_RADIAL, 0.0, t1],
+            uv,
+            clip,
+            fade: crate::render::pack_fade(fade, clip, clip),
+        });
+    }
+    true
+}
+
+#[test]
+fn try_push_rect_gradient_and_premul_stops_match_vec_reference_bit_for_bit() {
+    let make_stops = |n: usize| -> Vec<(f32, Color)> {
+        (0..n)
+            .map(|i| {
+                let t = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
+                let a = if i % 4 == 2 { 0.0 } else { 0.25 + 0.75 * t };
+                (t, Color { r: 1.0 - t, g: (t * 0.7).min(1.0), b: t, a })
+            })
+            .collect()
+    };
+
+    let gradients = [
+        Gradient::linear_angle(PI, []),
+        Gradient::linear([0.0, 0.0], [10.0, 0.0], []),
+        Gradient::linear_angle(PI, [(0.3, RED)]),
+        Gradient::vertical(RED, BLUE),
+        Gradient::vertical(Color::TRANSPARENT, Color::TRANSPARENT),
+        Gradient::linear_angle(0.75, make_stops(3)),
+        Gradient::linear_angle(FRAC_PI_2, make_stops(5)),
+        Gradient::radial([30.0, 25.0], [18.0, 12.0], make_stops(2)),
+        Gradient::radial([30.0, 25.0], 20.0, make_stops(8)),
+        Gradient::linear_angle(PI, make_stops(9)),
+        Gradient::linear_angle(PI, make_stops(12)),
+        Gradient::linear([0.0, 0.0], [60.0, 40.0], [(0.0, RED), (1.0, BLUE)]),
+        Gradient::radial([30.0, 25.0], [18.0, 12.0], [(0.0, RED), (1.0, BLUE)]).rotated(0.5, [30.0, 25.0]),
+    ];
+
+    let rect_px = [12.0, 18.0, 64.0, 40.0];
+    let radii_px = [4.0, 6.0, 2.0, 8.0];
+    let origin = [10.0, 14.0];
+    let k = [2.0, 2.0];
+    let clip = [0.0, 0.0, 200.0, 200.0];
+    let fade = [0.0, 0.0, 0.0, 0.0];
+
+    for grad in &gradients {
+        for &opacity in &[0.0f32, 0.65, 1.0] {
+            for &srgb in &[false, true] {
+                let mut got = Vec::new();
+                let mut want = Vec::new();
+                let got_ok = super::try_push_rect_gradient(
+                    &mut got, rect_px, radii_px, origin, k, grad, opacity, srgb, clip, fade,
+                );
+                let want_ok = reference_try_push_rect_gradient(
+                    &mut want, rect_px, radii_px, origin, k, grad, opacity, srgb, clip, fade,
+                );
+                assert_eq!(got_ok, want_ok, "return mismatch for len={}", grad.stops().len());
+                assert_eq!(got.len(), want.len(), "instance count mismatch for len={}", grad.stops().len());
+                for (a, b) in got.iter().zip(&want) {
+                    assert_eq!(
+                        bytemuck::bytes_of(a),
+                        bytemuck::bytes_of(b),
+                        "bit mismatch for len={} opacity={opacity} srgb={srgb}",
+                        grad.stops().len(),
+                    );
+                }
+
+                let ps = super::premul_stops(grad, opacity, srgb);
+                let expect_inline = grad.stops().len() <= super::INLINE_PREMUL_STOPS;
+                assert_eq!(matches!(ps, super::PremulStops::Inline { .. }), expect_inline);
+                let ref_ps: Vec<(f32, [f32; 4])> =
+                    grad.stops().iter().map(|&(t, c)| (t, super::premul(c, opacity, srgb))).collect();
+                assert_eq!(ps.as_slice().len(), ref_ps.len());
+                for (&(gt, gc), &(wt, wc)) in ps.as_slice().iter().zip(&ref_ps) {
+                    assert_eq!(gt.to_bits(), wt.to_bits());
+                    assert_eq!(gc.map(f32::to_bits), wc.map(f32::to_bits));
+                }
+            }
+        }
+    }
+
+    assert_eq!(std::mem::size_of::<crate::El>(), 160);
+    assert!(std::mem::size_of::<crate::Tx>() <= 400);
 }

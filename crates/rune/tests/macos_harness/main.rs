@@ -17,27 +17,14 @@ mod harness_support;
 #[path = "../macos_support/mod.rs"]
 mod macos_support;
 
-// Shared crate-root items required by `#[path = "../../src/native_menu/..."]` modules included in
-// `default_menu_macos` and `menu_key_equivalent_macos`.
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-#[path = "../../src/labels.rs"]
-mod labels;
-#[cfg(target_os = "macos")]
-use labels::Label;
-#[cfg(target_os = "macos")]
-use rune::{Direction, PhysicalKeyCode, Shortcut};
-
 #[cfg(target_os = "macos")]
 mod accessibility_macos;
 #[cfg(target_os = "macos")]
 mod default_menu_macos;
 #[cfg(target_os = "macos")]
-mod help_macos;
-#[cfg(target_os = "macos")]
-mod fork_launcher_panel_hide;
-#[cfg(target_os = "macos")]
 mod fork_nested_loop_quit;
+#[cfg(target_os = "macos")]
+mod help_macos;
 #[cfg(target_os = "macos")]
 mod launcher_wakes;
 #[cfg(target_os = "macos")]
@@ -63,10 +50,12 @@ mod open_activates;
 #[cfg(target_os = "macos")]
 mod popup_menu_macos;
 #[cfg(target_os = "macos")]
+mod share_macos;
+#[cfg(target_os = "macos")]
 mod shortcut_layout_macos;
 #[cfg(target_os = "macos")]
 mod tray_macos;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "media"))]
 mod video_gui;
 
 #[cfg(target_os = "macos")]
@@ -116,12 +105,6 @@ fn main() {
             gui_only: true,
             skip_message: "macos_appearance_kvo: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
             run: macos_appearance_kvo::main,
-        },
-        Suite {
-            name: "fork_launcher_panel_hide",
-            gui_only: true,
-            skip_message: "fork_launcher_panel_hide: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
-            run: fork_launcher_panel_hide::main,
         },
         Suite {
             name: "launcher_wakes",
@@ -178,6 +161,13 @@ fn main() {
             skip_message: "popup_menu_macos: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
             run: popup_menu_macos::main,
         },
+        Suite {
+            name: "share_macos",
+            gui_only: true,
+            skip_message: "share_macos: skipped (set RUNE_GUI_TESTS=1 in a GUI session)",
+            run: share_macos::main,
+        },
+        #[cfg(feature = "media")]
         Suite {
             name: "video_gui",
             gui_only: true,

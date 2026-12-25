@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::render::cpu_boot::{CpuPainter, Scene, Target};
-use crate::render::{KIND_LAYER, KIND_RECT, KIND_SEGMENT, KIND_TRIANGLE};
 use crate::{Color, Cx, El, Env, Runtime, ScrollSpec, Shape, canvas, canvas_with, col, el};
 
 const BAR_COLOR: Color = Color { r: 0.25, g: 0.55, b: 0.92, a: 1.0 };
@@ -55,7 +54,7 @@ fn cpu_render<S: 'static>(rt: &Runtime<S>, w: f32, h: f32, scale: f32) -> Vec<u8
     let (dw, dh) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let mut buf = vec![0u8; (dw * dh * 4) as usize];
     let mut painter = CpuPainter::new(1);
-    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (dw, dh), rt.clear_color());
+    let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (dw, dh), rt.clear_color()).spatial_nodes(rt.spatial_nodes());
     painter.paint(&scene, &mut Target::new(&mut buf, dw, dh)).expect("CPU paint succeeds");
     buf
 }
@@ -63,7 +62,7 @@ fn cpu_render<S: 'static>(rt: &Runtime<S>, w: f32, h: f32, scale: f32) -> Vec<u8
 fn rect_instances<S: 'static>(rt: &Runtime<S>) -> Vec<([f32; 4], [f32; 4], [f32; 4])> {
     rt.instances
         .iter()
-        .filter(|i| i.params[1] == KIND_RECT && i.fill[3] > 0.0)
+        .filter(|i| i.kind() == Some(crate::render::Kind::Rect) && i.fill[3] > 0.0)
         .map(|i| (i.rect, i.radii, i.fill))
         .collect()
 }
@@ -321,7 +320,7 @@ fn scrolled_canvas_with_keeps_spacing_and_passes_paint_keep_strict_shift() {
             let rects = rect_instances(&rt);
             assert!(rects.iter().all(|(r, _, _)| r.iter().all(|v| v.fract() == 0.0)), "scale {scale}: {rects:?}");
             // Every bar rect retains its exact device-pixel width across scroll offsets.
-            assert!(rt.instances.iter().any(|q| q.params[1] == KIND_SEGMENT));
+            assert!(rt.instances.iter().any(|q| q.kind() == Some(crate::render::Kind::Segment)));
         }
         // Scrolling rows whose size/scale did not change should not rebuild already-cached rows.
         assert!(calls.get() <= 12, "scale {scale}: expected at most 12 row builds, got {} (initial {initial_calls})", calls.get());
@@ -343,7 +342,7 @@ fn fading_canvas_with_isolates_only_when_shape_overlaps() {
         Env::new(true, 2.0),
     );
     single.frame(0.0);
-    assert!(!single.instances.iter().any(|i| i.params[1] == KIND_LAYER), "single rect does not need layer");
+    assert!(!single.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Layer)), "single rect does not need layer");
 
     let mut multi = Runtime::new(
         (),
@@ -362,7 +361,7 @@ fn fading_canvas_with_isolates_only_when_shape_overlaps() {
         Env::new(true, 2.0),
     );
     multi.frame(0.0);
-    assert!(multi.instances.iter().any(|i| i.params[1] == KIND_LAYER), "multi-rect faded shape isolates into layer");
+    assert!(multi.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Layer)), "multi-rect faded shape isolates into layer");
 }
 
 #[test]
@@ -464,7 +463,7 @@ fn shape_triangles_suppresses_aa_on_shared_interior_edges_and_eliminates_seams()
     );
     rt.frame(0.0);
 
-    let tris: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).collect();
+    let tris: Vec<_> = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).collect();
     assert_eq!(tris.len(), 2, "two ready-made triangles emitted");
 
     let aa0 = (tris[0].params[0] + 0.5) as u32;
@@ -532,7 +531,7 @@ fn shape_triangles_repeats_last_color_skips_invisible_and_non_finite_and_exports
     rt.page_mode();
     rt.frame(0.0);
 
-    let tris: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_TRIANGLE).collect();
+    let tris: Vec<_> = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).collect();
     // 3 finite visible triangles from multi + 1 visible triangle from with_clear_neighbor.
     assert_eq!(tris.len(), 4);
     assert_eq!(tris[0].fill, c0.premul_srgb(1.0));
@@ -564,4 +563,254 @@ fn shape_triangles_repeats_last_color_skips_invisible_and_non_finite_and_exports
         "tri 1 and tri 2 merged into one path: {}",
         multi_node.inner
     );
+}
+
+#[test]
+fn fill_svg_crisp_repro_3913_has_zero_gray_pixels_across_scales() {
+    const D: &str = "M1 1H3V5H1Z M4 2H5V4H4Z";
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    for scale in [1.0f32, 1.5, 2.0, 3.0] {
+        let crisp = Shape::new().view_box(7.0, 7.0).fill_svg_crisp(D, Color::BLACK);
+        let mut rt = Runtime::new(
+            crisp,
+            |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).size(20.0, 20.0)),
+            (20.0, 20.0),
+            Env::new(true, scale),
+        );
+        rt.frame(0.0);
+
+        let tris: Vec<_> = rt.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).collect();
+        assert!(!tris.is_empty(), "scale {scale}: crisp fill emits triangles");
+        for (idx, t) in tris.iter().enumerate() {
+            assert_eq!(t.params[0], 0.0, "scale {scale}: tri {idx} must have zero AA mask");
+        }
+
+        let buf = cpu_render(&rt, 20.0, 20.0, scale);
+        let (mut black, mut white, mut gray) = (0usize, 0usize, 0usize);
+        for px in buf.chunks_exact(4) {
+            match [px[0], px[1], px[2], px[3]] {
+                BLACK => black += 1,
+                WHITE => white += 1,
+                _ => gray += 1,
+            }
+        }
+        assert_eq!(gray, 0, "scale {scale}: crisp fill must emit zero intermediate gray pixels");
+        assert!(black > 0 && white > 0, "scale {scale}: expected both foreground ({black}) and background ({white}) pixels");
+
+        // Verify both subpaths actually painted inside their expected device-pixel interiors.
+        let dw = (20.0 * scale).round() as u32;
+        let sample = |vx: f32, vy: f32| {
+            let x = (vx * dw as f32 / 7.0) as u32;
+            let y = (vy * dw as f32 / 7.0) as u32;
+            let off = ((y * dw + x) * 4) as usize;
+            [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+        };
+        assert_eq!(sample(2.0, 3.0), BLACK, "scale {scale}: left bar interior is black");
+        assert_eq!(sample(4.5, 3.0), BLACK, "scale {scale}: right bar interior is black");
+        assert_eq!(sample(3.5, 3.0), WHITE, "scale {scale}: gap between bars is white");
+    }
+
+    // Default `fill_svg` on the exact #3913 repro retains antialiased gray fringe pixels at 2x.
+    let smooth = Shape::new().view_box(7.0, 7.0).fill_svg(D, Color::BLACK);
+    let mut rt = Runtime::new(
+        smooth,
+        |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).size(20.0, 20.0)),
+        (20.0, 20.0),
+        Env::new(true, 2.0),
+    );
+    rt.frame(0.0);
+    let buf = cpu_render(&rt, 20.0, 20.0, 2.0);
+    let gray = buf
+        .chunks_exact(4)
+        .filter(|px| {
+            let p = [px[0], px[1], px[2], px[3]];
+            p != BLACK && p != WHITE
+        })
+        .count();
+    assert!(gray > 0, "default fill_svg must retain antialiasing on fractional edges");
+}
+
+#[test]
+fn crisp_fills_support_fill_rules_translucency_rotation_mixed_ops_and_degenerate_tris() {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    let distinct = |buf: &[u8]| -> Vec<[u8; 4]> {
+        let mut set = Vec::new();
+        for px in buf.chunks_exact(4) {
+            let p = [px[0], px[1], px[2], px[3]];
+            if !set.contains(&p) {
+                set.push(p);
+            }
+        }
+        set
+    };
+
+    // 1. EvenOdd vs NonZero on same-winding concentric squares at fractional 7x7 -> 20x20 @2x.
+    let ring = "M1 1H6V6H1Z M2 2H5V5H2Z";
+    for (rule, expect_center) in [(crate::FillRule::EvenOdd, WHITE), (crate::FillRule::NonZero, BLACK)] {
+        let sh = Shape::new().view_box(7.0, 7.0).fill_svg_crisp_with(ring, rule, Color::BLACK);
+        let mut rt = Runtime::new(
+            sh,
+            |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).size(20.0, 20.0)),
+            (20.0, 20.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let buf = cpu_render(&rt, 20.0, 20.0, 2.0);
+        assert!(distinct(&buf).iter().all(|&p| p == BLACK || p == WHITE), "{rule:?}: only black/white");
+        let center_off = ((20 * 40 + 20) * 4) as usize;
+        assert_eq!([buf[center_off], buf[center_off + 1], buf[center_off + 2], buf[center_off + 3]], expect_center, "{rule:?} center");
+    }
+
+    // 2. Translucent adjacent grid modules + element opacity: strictly 2 distinct colors (no fringe, no seam, no double-blend).
+    let adjacent = "M1 1H3V5H1Z M3 1H5V5H3Z";
+    let half_blue = Color { r: 0.1, g: 0.4, b: 0.9, a: 0.5 };
+    let sh = Shape::new().view_box(7.0, 7.0).fill_svg_crisp(adjacent, half_blue);
+    let mut rt = Runtime::new(
+        sh,
+        |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).size(20.0, 20.0).opacity(0.6)),
+        (20.0, 20.0),
+        Env::new(true, 2.0),
+    );
+    rt.frame(0.0);
+    let buf = cpu_render(&rt, 20.0, 20.0, 2.0);
+    let colors = distinct(&buf);
+    assert_eq!(colors.len(), 2, "translucent crisp fill must yield exactly bg + uniform fg, got {colors:?}");
+
+    // 3. Direct-turn rotation and Shape::rotated stay binary with zero gray pixels.
+    let rot_sh = Shape::new()
+        .view_box(7.0, 7.0)
+        .fill_svg_crisp("M1 1H3V5H1Z M4 2H5V4H4Z", Color::BLACK)
+        .rotated(0.35, [3.5, 3.5]);
+    let mut rt_rot = Runtime::new(
+        rot_sh,
+        |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).size(20.0, 20.0).rotate(0.2)),
+        (20.0, 20.0),
+        Env::new(true, 2.0),
+    );
+    rt_rot.frame(0.0);
+    let buf_rot = cpu_render(&rt_rot, 20.0, 20.0, 2.0);
+    let rot_colors = distinct(&buf_rot);
+    assert_eq!(rot_colors.len(), 2, "rotated crisp fill must stay strictly binary, got {rot_colors:?}");
+    assert!(rot_colors.iter().all(|&p| p == BLACK || p == WHITE), "rotated crisp fill colors: {rot_colors:?}");
+
+    // 4. Mixed crisp + antialiased fill inside one Shape, plus fill_crisp and fill_area_crisp, and web SVG export.
+    let path = crate::Path::from_svg("M0 0 H4 V4 H0 Z");
+    let area = crate::Area::new(&path, crate::FillRule::NonZero);
+    let mixed = Shape::new()
+        .fill_crisp([[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]], Color::BLACK)
+        .fill([[6.0, 0.0], [11.0, 0.0], [11.0, 5.0]], Color::BLACK)
+        .fill_area_crisp(&area, Color::BLACK)
+        .fill_svg_crisp("M12 0 H16 V4 H12 Z", Color::BLACK)
+        .fill_svg("M17 0 H20 V4 H17 Z", Color::BLACK);
+    let mut rt_mix = Runtime::new(
+        mixed,
+        |s, _| el().size(24.0, 12.0).child(canvas(s.clone()).key("mix").size(24.0, 12.0)),
+        (24.0, 12.0),
+        Env::new(true, 1.0),
+    );
+    rt_mix.page_mode();
+    rt_mix.frame(0.0);
+    let masks: Vec<u32> = rt_mix
+        .instances
+        .iter()
+        .filter(|i| i.kind() == Some(crate::render::Kind::Triangle))
+        .map(|i| (i.params[0] + 0.5) as u32)
+        .collect();
+    assert!(masks.contains(&0), "crisp ops emit aa_mask == 0");
+    assert!(masks.iter().any(|&m| m != 0), "default ops keep non-zero aa_mask");
+
+    let nodes = rt_mix.export_nodes();
+    let mix_node = nodes.iter().find(|n| n.path.ends_with("mix")).expect("mix node");
+    assert_eq!(
+        mix_node.inner.matches("shape-rendering=\"crispEdges\"").count(),
+        3,
+        "crisp fill, area, and svg export shape-rendering=crispEdges without merging into smooth fills: {}",
+        mix_node.inner
+    );
+    assert_eq!(
+        mix_node.inner.matches("<path ").count(),
+        5,
+        "adjacent crisp and smooth Op::Fill of the same color must not merge: {}",
+        mix_node.inner
+    );
+
+    // 5. Degenerate zero-height canvas drops collinear crisp triangles instead of filling a 1 px half-plane.
+    let collapsed = Shape::new().view_box(7.0, 7.0).fill_svg_crisp("M1 1H6V6H1Z", Color::BLACK);
+    let mut rt_zero = Runtime::new(
+        collapsed,
+        |s, _| el().size(20.0, 20.0).fill(Color::WHITE).child(canvas(s.clone()).absolute(0.0, 10.0).size(20.0, 0.0)),
+        (20.0, 20.0),
+        Env::new(true, 1.0),
+    );
+    rt_zero.frame(0.0);
+    assert_eq!(
+        rt_zero.instances.iter().filter(|i| i.kind() == Some(crate::render::Kind::Triangle)).count(),
+        0,
+        "collinear crisp triangles must be skipped"
+    );
+    let buf_zero = cpu_render(&rt_zero, 20.0, 20.0, 1.0);
+    assert!(buf_zero.chunks_exact(4).all(|px| px == WHITE), "zero-height crisp canvas paints nothing");
+}
+
+#[test]
+fn packed_ops_paint_and_export_svg_identically_across_rect_corners_styled_tris_and_gradients() {
+    let style = crate::StrokeStyle::new()
+        .with_cap(crate::LineCap::Square)
+        .with_join(crate::LineJoin::Miter)
+        .with_dash_array([4.0, 2.0]);
+    let grad = crate::ShapeGradient::vertical(Color::WHITE, BAR_COLOR);
+    let shape = Shape::new()
+        .rounded_rect([2.0, 4.0, 20.0, 10.0], 3.0, Color::WHITE)
+        .rounded_rect_corners([2.0, 18.0, 20.0, 10.0], [3.0, 1.0, 0.0, 2.0], FOOT_COLOR)
+        .stroke_styled([[2.0, 32.0], [22.0, 32.0], [22.0, 40.0]], false, 2.0, style, BAR_COLOR)
+        .triangles([[26.0, 4.0], [36.0, 4.0], [31.0, 14.0]], [BAR_COLOR])
+        .rounded_rect_corners_gradient([26.0, 18.0, 12.0, 10.0], [2.0, 1.0, 0.0, 2.0], grad);
+
+    assert!(matches!(&shape.ops[0], crate::shape::Op::Rect { radius, .. } if *radius == 3.0));
+    assert!(matches!(&shape.ops[1], crate::shape::Op::RectCorners(..)));
+    assert!(matches!(&shape.ops[2], crate::shape::Op::StrokeStyled(..)));
+    assert!(matches!(&shape.ops[3], crate::shape::Op::Tris(..)));
+    assert!(matches!(&shape.ops[4], crate::shape::Op::RectGradient { .. }));
+
+    let mut rt = Runtime::new(
+        shape,
+        |s, _| el().size(48.0, 48.0).child(canvas(s.clone()).key("packed").size(48.0, 48.0)),
+        (48.0, 48.0),
+        Env::new(true, 1.0),
+    );
+    rt.page_mode();
+    rt.frame(0.0);
+
+    let rects: Vec<[f32; 4]> = rt
+        .instances
+        .iter()
+        .filter(|i| i.kind() == Some(crate::render::Kind::Rect))
+        .map(|i| i.radii)
+        .collect();
+    assert!(rects.contains(&[3.0; 4]), "uniform Op::Rect must emit [3, 3, 3, 3] radii: {rects:?}");
+    assert!(
+        rects.contains(&[3.0, 1.0, 0.0, 2.0]),
+        "non-uniform Op::RectCorners must emit [3, 1, 0, 2] radii: {rects:?}"
+    );
+    assert!(
+        rt.instances.iter().any(|i| i.kind() == Some(crate::render::Kind::Triangle)),
+        "styled stroke and triangles must emit KIND_TRIANGLE instances"
+    );
+
+    let nodes = rt.export_nodes();
+    let node = nodes.iter().find(|n| n.path.ends_with("packed")).expect("packed canvas node");
+    assert!(
+        node.inner.contains(r##"<rect x="2" y="4" width="20" height="10" rx="3" ry="3" fill="#ffffff"/>"##),
+        "uniform Op::Rect must export as <rect>: {}",
+        node.inner
+    );
+    assert!(
+        node.inner.contains(r#"stroke-dasharray="4 2""#),
+        "Op::StrokeStyled must export dasharray: {}",
+        node.inner
+    );
+    assert!(node.inner.contains("<linearGradient "), "Op::RectGradient must export gradient def: {}", node.inner);
 }

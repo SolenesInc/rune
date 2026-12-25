@@ -14,7 +14,7 @@ fn sample_state(
     maximized: bool,
     full_screen: bool,
 ) -> WindowGeometry {
-    WindowGeometry { physical_size, scale_factor, has_output, maximized, full_screen }
+    WindowGeometry::from_parts(physical_size, scale_factor, has_output, maximized, full_screen)
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn wayland_output_removal_re_entry_and_multi_output_transitions() {
 }
 
 /// Structural seam guard: every native window open path (GPU creation/recreation, Linux
-/// CPU-first, Windows CPU-first, and any future open path) must announce creation through
+/// CPU-first, macOS CPU, Windows CPU-first, and any future open path) must announce creation through
 /// `Host::announce_created`, which runs `on_created`, `on_window`, and `creation_geometry`
 /// before the first focus and frame. Fails immediately if an open path forgets it.
 #[test]
@@ -149,7 +149,7 @@ fn every_window_open_path_announces_creation_and_samples_geometry() {
         }
     }
 
-    let window_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/window");
+    let window_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rune-host/src/window");
     let mut files = Vec::new();
     walk(&window_dir, &mut files);
 
@@ -158,11 +158,11 @@ fn every_window_open_path_announces_creation_and_samples_geometry() {
     for path in files {
         let rel = path.strip_prefix(&window_dir).unwrap().to_string_lossy().replace('\\', "/");
         let src = std::fs::read_to_string(&path).unwrap();
-        if src.contains("self.win = Some(") {
+        if src.contains("self.win = Some(") || src.contains("install_cpu_win(self,") {
             open_paths.push(rel.clone());
             assert!(
                 src.contains("self.announce_created("),
-                "src/window/{rel} creates a native window (`self.win = Some(...)`) without calling `self.announce_created(...)`",
+                "src/window/{rel} creates a native window without calling `self.announce_created(...)`",
             );
         }
         if rel != "geometry.rs" {
@@ -181,8 +181,8 @@ fn every_window_open_path_announces_creation_and_samples_geometry() {
     open_paths.sort();
     assert_eq!(
         open_paths,
-        vec!["host/create/mod.rs", "linux/cpu_frame.rs", "win32/cpu_frame.rs"],
-        "expected every native window open path (GPU, Linux CPU-first, Windows CPU-first) to be covered",
+        vec!["host/create/mod.rs", "linux/cpu_frame.rs", "macos.rs", "win32/cpu_frame.rs"],
+        "expected every native window open path (GPU, Linux CPU-first, macOS CPU, Windows CPU-first) to be covered",
     );
     assert!(
         bypasses.is_empty(),
@@ -247,46 +247,6 @@ fn wayland_duplicate_monitor_insertion_and_destruction() {
     assert_eq!(mixed_dup, vec![59]);
     assert_eq!(select_live_output(&[58], &mixed_dup), None);
     assert_eq!(select_live_output(&[58, 59], &mixed_dup), Some(59));
-}
-
-/// Structural seam guard: vendored winit's Wayland `WinitState` must deduplicate `monitors` on
-/// `new_output` and remove every matching entry with `retain` on `output_destroyed`, so an output
-/// seeded in `WinitState::new` and re-announced by `new_output` can never leave a stale duplicate
-/// behind when Sway destroys the global without `wl_surface.leave`.
-#[test]
-fn vendored_winit_wayland_monitors_dedup_and_retain_on_destroy() {
-    let state_rs = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vendor/winit/src/platform_impl/linux/wayland/state.rs"
-    ))
-    .expect("read vendor/winit Wayland state.rs");
-
-    let output_handler = state_rs
-        .split("impl OutputHandler for WinitState")
-        .nth(1)
-        .and_then(|s| s.split("impl CompositorHandler for WinitState").next())
-        .expect("OutputHandler impl in vendor/winit Wayland state.rs");
-
-    assert!(
-        !output_handler.contains(".push(MonitorHandle::new(output))"),
-        "WinitState::new_output must deduplicate instead of unconditionally pushing MonitorHandle",
-    );
-    assert!(
-        output_handler.contains("upsert_monitor(&mut monitors, output, same_monitor)"),
-        "WinitState::new_output must route through upsert_monitor",
-    );
-    assert!(
-        output_handler.contains("remove_monitor(&mut monitors, &removed, same_monitor)"),
-        "WinitState::output_destroyed must route through remove_monitor",
-    );
-    assert!(
-        !output_handler.contains("monitors.remove(pos)"),
-        "WinitState::output_destroyed must not remove only the first matching monitor entry",
-    );
-    assert!(
-        state_rs.contains("monitors.retain(|existing| !same(existing, removed))"),
-        "remove_monitor must use Vec::retain so duplicate entries can never survive destruction",
-    );
 }
 
 #[test]
@@ -409,7 +369,7 @@ fn idle_state_only_transition_delivers_geometry_and_syncs_tx_window_maximized() 
 fn announce_created_syncs_chrome_before_creation_geometry() {
     let geometry_rs = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/window/geometry.rs"
+        "/../rune-host/src/window/geometry.rs"
     ))
     .expect("read src/window/geometry.rs");
 
@@ -449,12 +409,13 @@ fn windows_window_options_composition_topmost_defaults_false_and_forwards() {
     assert!(enabled.composition_topmost);
     assert!(!enabled.clone().composition_topmost(false).composition_topmost);
 
-    let configured = crate::WindowOptions { transparent: true, ..Default::default() }
-        .windows(enabled.clone());
-    assert!(configured.windows.composition_topmost);
+    let configured = crate::WindowOptions::default()
+        .transparent(true)
+        .windows(|_| enabled.clone());
+    assert!(configured.windows_options().composition_topmost);
 
     let spec = || crate::AppSpec::new("Shell", (320.0, 200.0), || (), |_, _| crate::el());
-    let app = crate::App::new(spec()).configured_options(configured);
+    let app = crate::App::new(spec()).window_options(configured);
     assert!(app.windows_window.composition_topmost);
 
     let via_spec = crate::WindowSpec::new("dock", spec()).windows_window(enabled);
@@ -464,8 +425,8 @@ fn windows_window_options_composition_topmost_defaults_false_and_forwards() {
 #[test]
 fn dcomp_handover_plan_selects_topmost_only_for_transparent_dxgi_from_visual() {
     use crate::window::host::create::{DcompHandoverPlan, dcomp_handover_plan};
-    let visual = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-    let hwnd = wgpu::Dx12SwapchainKind::DxgiFromHwnd;
+    let visual = rune_gpu::Dx12SwapchainKind::DxgiFromVisual;
+    let hwnd = rune_gpu::Dx12SwapchainKind::DxgiFromHwnd;
 
     // Transparent + composition_topmost claims topmost = true even without windows-system-material.
     assert_eq!(
@@ -579,7 +540,7 @@ fn every_window_destroy_path_notifies_window_released() {
         }
     }
 
-    let window_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/window");
+    let window_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rune-host/src/window");
     let mut files = Vec::new();
     walk(&window_dir, &mut files);
 
@@ -593,8 +554,15 @@ fn every_window_destroy_path_notifies_window_released() {
             if trimmed.starts_with("//") { continue; }
             if trimmed.contains("self.win = None") || trimmed.contains("destroy_window_now(") {
                 destroy_files.push(format!("{rel}:{}", idx + 1));
-                let window_start = idx.saturating_sub(15);
-                let preceded = lines[window_start..idx]
+                let min_start = idx.saturating_sub(32);
+                let fn_start = (min_start..idx)
+                    .rev()
+                    .find(|&k| {
+                        let t = lines[k].trim_start();
+                        !t.starts_with("//") && (t.starts_with("fn ") || t.contains(" fn "))
+                    })
+                    .unwrap_or(min_start);
+                let preceded = lines[fn_start..idx]
                     .iter()
                     .any(|prev| prev.contains("self.notify_window_released()"));
                 assert!(

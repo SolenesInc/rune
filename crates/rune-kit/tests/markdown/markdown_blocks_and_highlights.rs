@@ -313,7 +313,7 @@ fn strikethrough_parses_and_paints_in_light_and_dark_themes() {
         .spans
         .iter()
         .filter(|s| matches!(s.2, Style::Strike))
-        .map(|&(a, z, _)| &p.text[a..z])
+        .map(|&(a, z, _)| &p.text[a as usize..z as usize])
         .collect();
     assert_eq!(struck, ["struck", "bold \u{202f}\u{202f}\u{2066}code\u{2069}\u{202f}\u{202f}"]);
 
@@ -608,7 +608,6 @@ fn review_highlight_mapping_edges_and_streaming() {
         ("> `one\n> two three four five`", "three", "three"),
         ("- `one\n  two three four five`", "three", "three"),
         ("https://example.org/needle", "needle", "needle"),
-        // A footnote's mark draws as its number, which a highlight in its label lands on.
         ("reference [^needle]\n\n[^needle]: text", "needle", "¹"),
     ] {
         let start = src.find(needle).unwrap();

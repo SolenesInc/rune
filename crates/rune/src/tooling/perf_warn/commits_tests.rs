@@ -219,3 +219,281 @@ fn a_budget_line_names_the_phase_that_took_most_and_why_the_frame_committed() {
     assert_eq!(line, "rune: commit took 14.2 ms, over RUNE_COMMIT_BUDGET_MS=8: view 9.0, layout 3.0 (text 1.0), apply 1.5 ms; \
         most in the view (63%); committed for poll (3 more over budget since the last line)");
 }
+#[test]
+fn live_only_hover_verification_commits_stay_quiet() {
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        let list = col().key("rows").w_full().children((0..10).map(|k| {
+            row()
+                .key(format!("r{k}"))
+                .w_full()
+                .h(20.0)
+                .fill(Color::WHITE)
+                .on_hover_change(|_: &mut u32, _, tx: &mut Tx| tx.live_only())
+        }));
+        col().size(200.0, 200.0).child(list)
+    }
+    let mut rt = runtime(0u32, view);
+    let commits0 = rt.stats.commits;
+    for y in 0..10 {
+        rt.frame(0.3);
+        rt.pointer_move(100.0, 10.0 + 20.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    assert!(
+        rt.stats.commits - commits0 >= 10,
+        "expected debug live_only verification commits across all 10 rows, got {}",
+        rt.stats.commits - commits0
+    );
+    assert!(rt.live_only_warnings().is_empty(), "{:?}", rt.live_only_warnings());
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect();
+    assert_eq!(log, Vec::<String>::new());
+}
+
+#[test]
+fn bind_path_live_only_hover_change_any_verification_commits_stay_quiet() {
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        let list = col().key("areas").w_full().children((0..10).map(|k| {
+            row()
+                .key(format!("a{k}-scroll-area"))
+                .w_full()
+                .h(20.0)
+                .fill(Color::WHITE)
+                .bind_path(|_, patch| {
+                    patch.on_hover_change_any(|_, tx| {
+                        tx.live_only();
+                    });
+                })
+        }));
+        col().size(200.0, 200.0).child(list)
+    }
+    let mut rt = runtime(0u32, view);
+    let commits0 = rt.stats.commits;
+    for y in 0..10 {
+        rt.frame(0.3);
+        rt.pointer_move(100.0, 10.0 + 20.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    assert!(
+        rt.stats.commits - commits0 >= 10,
+        "expected debug live_only verification commits across all 10 scroll areas, got {}",
+        rt.stats.commits - commits0
+    );
+    assert!(rt.live_only_warnings().is_empty(), "{:?}", rt.live_only_warnings());
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect();
+    assert_eq!(log, Vec::<String>::new());
+}
+
+#[test]
+fn conditional_live_only_hover_counts_only_non_verification_commits() {
+    take_log();
+    fn view(_: &Option<usize>, _: &mut Cx<Option<usize>>) -> El {
+        let list = col().key("rows").w_full().children((0..18).map(|k| {
+            row()
+                .key(format!("r{k}"))
+                .w_full()
+                .h(10.0)
+                .fill(Color::WHITE)
+                .on_hover_change(move |s: &mut Option<usize>, inside, tx: &mut Tx| {
+                    if k < 8 {
+                        tx.live_only();
+                    } else {
+                        *s = inside.then_some(k);
+                    }
+                })
+        }));
+        col().size(200.0, 200.0).child(list)
+    }
+    let mut rt = runtime(None, view);
+    let commits0 = rt.stats.commits;
+    // First 8 rows call tx.live_only() with dt >= 0.25s so debug verification commits run on each.
+    for y in 0..8 {
+        rt.frame(0.3);
+        rt.pointer_move(100.0, 5.0 + 10.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    assert!(
+        rt.stats.commits - commits0 >= 8,
+        "expected 8 live_only verification commits, got {}",
+        rt.stats.commits - commits0
+    );
+    assert_eq!(
+        take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+    // Next 7 rows commit for real (starting with a same-frame live_only leave on r7 + real enter on r8).
+    for y in 8..15 {
+        rt.frame(0.3);
+        rt.pointer_move(100.0, 5.0 + 10.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    assert_eq!(
+        take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect::<Vec<_>>(),
+        Vec::<String>::new(),
+        "earlier live_only verification commits must not pre-populate hover_rows"
+    );
+    // The 8th real committing row crosses HOVER_ROWS and warns once.
+    rt.pointer_move(100.0, 5.0 + 10.0 * 15.0);
+    rt.frame(1.0 / 120.0);
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(
+        log[0].contains("`on_hover_change` set at ") && log[0].contains("commits_tests.rs:"),
+        "{}",
+        log[0]
+    );
+}
+
+#[test]
+fn chained_non_live_only_hover_with_live_only_bind_path_still_warns() {
+    take_log();
+    fn view(_: &Option<usize>, _: &mut Cx<Option<usize>>) -> El {
+        let list = col().key("rows").w_full().children((0..10).map(|k| {
+            row()
+                .key(format!("r{k}"))
+                .w_full()
+                .h(20.0)
+                .fill(Color::WHITE)
+                .on_hover_change(move |s: &mut Option<usize>, inside, _: &mut Tx| {
+                    *s = inside.then_some(k);
+                })
+                .bind_path(|_, patch| {
+                    patch.on_hover_change_any(|_, tx| tx.live_only());
+                })
+        }));
+        col().size(200.0, 200.0).child(list)
+    }
+    let mut rt = runtime(None, view);
+    for y in 0..10 {
+        rt.pointer_move(100.0, 10.0 + 20.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains("`on_hover_change` set at "), "{}", log[0]);
+}
+
+#[test]
+fn live_only_hover_that_changes_view_still_emits_stale_view_warning_without_hover_row_warning() {
+    take_log();
+    fn view(hovered: &Option<usize>, _: &mut Cx<Option<usize>>) -> El {
+        let list = col().key("rows").w_full().children((0..10).map(|k| {
+            row()
+                .key(format!("r{k}"))
+                .w_full()
+                .h(20.0)
+                .fill(if *hovered == Some(k) { Color::BLACK } else { Color::WHITE })
+                .on_hover_change(move |s: &mut Option<usize>, inside, tx: &mut Tx| {
+                    *s = inside.then_some(k);
+                    tx.live_only();
+                })
+        }));
+        col().size(200.0, 200.0).child(list)
+    }
+    let mut rt = runtime(None, view);
+    for y in 0..10 {
+        rt.frame(0.3);
+        rt.pointer_move(100.0, 10.0 + 20.0 * y as f32);
+        rt.frame(1.0 / 120.0);
+    }
+    assert!(
+        !rt.live_only_warnings().is_empty(),
+        "stale-view live_only check must still fire when view output changes"
+    );
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("for 8 elements")).collect();
+    assert_eq!(log, Vec::<String>::new());
+}
+
+#[test]
+fn live_only_on_layout_tx_verification_commits_stay_quiet_through_a_scroll() {
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        rows(|r, k| if k == 4 { r.on_layout_tx(|n: &mut u32, _, tx: &mut Tx| { *n += 1; tx.live_only(); }) } else { r })
+    }
+    let mut rt = runtime(0u32, view);
+    let commits0 = rt.stats.commits;
+    for _ in 0..10 {
+        rt.wheel(100.0, 100.0, -4.0);
+        rt.frame(0.3);
+    }
+    assert!(
+        rt.stats.commits - commits0 >= 6,
+        "expected debug live_only verification commits during scroll, got {}",
+        rt.stats.commits - commits0
+    );
+    let log: Vec<_> = take_log().into_iter().filter(|l| l.contains("of a scroll")).collect();
+    assert_eq!(log, Vec::<String>::new());
+}
+
+#[test]
+fn effective_budget_prefers_env_override_and_marks_stderr_source() {
+    assert_eq!(budget::effective_budget(None, None), None);
+    assert_eq!(budget::effective_budget(Some(0.0), None), None);
+    assert_eq!(budget::effective_budget(Some(f64::NAN), None), None);
+    assert_eq!(budget::effective_budget(None, Some(8.0)), Some((8.0, false)));
+    assert_eq!(budget::effective_budget(Some(4.0), Some(8.0)), Some((4.0, true)));
+    assert_eq!(budget::effective_budget(Some(-1.0), Some(8.0)), Some((8.0, false)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn commit_budget_emits_diagnostic_without_env_var() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::{
+        App, AppSpec, Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSubsystem,
+        tap_diagnostics,
+    };
+
+    static BUDGET_TEST_LOCK: Mutex<()> = Mutex::new(());
+    struct ResetBudget;
+    impl Drop for ResetBudget {
+        fn drop(&mut self) {
+            rune_runtime::runtime::watchdog::set_commit_budget(Duration::ZERO);
+            budget::reset_for_test();
+        }
+    }
+
+    let _lock = BUDGET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = ResetBudget;
+    budget::reset_for_test();
+
+    let spec = AppSpec::new("budget", (200.0, 120.0), || (), |_, _| crate::el::el());
+    let app = App::new(spec).commit_budget(Duration::from_micros(100));
+    assert!(budget::on());
+
+    let tid = std::thread::current().id();
+    let seen: Arc<Mutex<Vec<Diagnostic>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _tap = tap_diagnostics(move |diag| {
+        if std::thread::current().id() == tid
+            && diag.code() == DiagnosticCode::CommitOverBudget
+            && diag.window() == Some("budget-test-win")
+        {
+            sink.lock().unwrap_or_else(|e| e.into_inner()).push(diag.clone());
+        }
+    });
+
+    let commit = budget::Commit::start();
+    budget::add(crate::frame::profile::Phase::View, 3.0);
+    budget::add(crate::frame::profile::Phase::Layout, 1.5);
+    std::thread::sleep(Duration::from_millis(2));
+    commit.end_for(crate::runtime::CommitWhy::POLL, Some("budget-test-win"));
+
+    let list = seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(list.len(), 1, "expected one CommitOverBudget diagnostic: {list:?}");
+    let diag = &list[0];
+    assert_eq!(diag.subsystem(), DiagnosticSubsystem::Runtime);
+    assert_eq!(diag.severity(), DiagnosticSeverity::Degraded);
+    assert_eq!(diag.code(), DiagnosticCode::CommitOverBudget);
+    assert_eq!(diag.window(), Some("budget-test-win"));
+    assert!(diag.message().contains("view 3.0"), "{}", diag.message());
+    assert!(diag.message().contains("layout 1.5"), "{}", diag.message());
+    assert!(diag.message().contains("poll"), "{}", diag.message());
+    drop(list);
+
+    let _disabled = app.commit_budget(Duration::ZERO);
+    assert_eq!(rune_runtime::runtime::watchdog::commit_budget_ms(), None);
+}

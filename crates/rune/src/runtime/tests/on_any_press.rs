@@ -257,7 +257,7 @@ fn on_any_press_dismisses_popup_without_consuming_click_or_stealing_focus() {
     // Clicking near the start of an editable combobox's text_input opens its list via
     // on_any_press while the editor still takes focus and places the caret where the click landed.
     assert_eq!(rt.state.combo.focus, "apple".len());
-    let combo_rect = rt.core().node("root/combo").unwrap().target;
+    let combo_rect = { let c = rt.core(); c.node_target(c.node_index("root/combo").unwrap()) };
     let click_x = combo_rect[0] + 1.0;
     let click_y = (combo_rect[1] + combo_rect[3]) * 0.5;
     rt.pointer_down(click_x, click_y);
@@ -489,7 +489,7 @@ fn on_any_press_is_passive_tracks_has_any_press_flag_and_supports_live_only() {
     assert_eq!(rt.cursor(), Cursor::Pointer, "element underneath still receives hover and press_cursor");
 
     let node = rt.core().node("root/passive-cover").unwrap();
-    assert_ne!(node.role, "button");
+    assert_ne!(node.role(), "button");
     assert!(!crate::runtime::web_a11y::takes_pointer(node));
 
     // Clicking empty space fires live_only observer without rebuilding view.

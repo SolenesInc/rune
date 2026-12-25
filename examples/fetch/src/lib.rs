@@ -29,30 +29,36 @@ struct State {
     latest: Latest<(bool, Result<String, String>)>,
 }
 
+#[cold]
+#[inline(never)]
+fn request_error(message: std::fmt::Arguments<'_>) -> String {
+    message.to_string()
+}
+
 fn format_json(raw: &str) -> Result<String, String> {
-    let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-    serde_json::to_string_pretty(&value).map_err(|e| format!("Format error: {e}"))
+    let doc = rune_json::parse(raw).map_err(|e| request_error(format_args!("Invalid JSON: {e}")))?;
+    rune_json::node_to_string_pretty(doc.root()).map_err(|e| request_error(format_args!("Format error: {e}")))
 }
 
 #[cfg(target_arch = "wasm32")]
 async fn fetch_json(url: &str) -> Result<String, String> {
+    use js_sys::futures::JsFuture;
     use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
 
     let window = web_sys::window().ok_or_else(|| "No browser window".to_string())?;
-    let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
-    headers.set("Accept", "application/json").map_err(|e| format!("{e:?}"))?;
+    let headers = web_sys::Headers::new().map_err(|e| request_error(format_args!("{e:?}")))?;
+    headers.set("Accept", "application/json").map_err(|e| request_error(format_args!("{e:?}")))?;
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
     init.set_headers_headers(&headers);
     let promise: js_sys::Promise = window.fetch_with_str_and_init(url, &init);
     let resp: web_sys::Response = JsFuture::from(promise).await
-        .map_err(|e| format!("Request failed: {e:?}"))?
+        .map_err(|e| request_error(format_args!("Request failed: {e:?}")))?
         .dyn_into().map_err(|_| "Unexpected fetch response".to_string())?;
-    if !resp.ok() { return Err(format!("HTTP {}", resp.status())); }
-    let text_promise = resp.text().map_err(|e| format!("Read failed: {e:?}"))?;
+    if !resp.ok() { return Err(request_error(format_args!("HTTP {}", resp.status()))); }
+    let text_promise = resp.text().map_err(|e| request_error(format_args!("Read failed: {e:?}")))?;
     let body = JsFuture::from(text_promise).await
-        .map_err(|e| format!("Body failed: {e:?}"))?
+        .map_err(|e| request_error(format_args!("Body failed: {e:?}")))?
         .as_string().ok_or_else(|| "Non-string response body".to_string())?;
     format_json(&body)
 }
@@ -64,7 +70,7 @@ fn fetch_target(state: &mut State, initial: bool) {
     state.seq = state.seq.wrapping_add(1);
     let (id, handle) = (state.seq, state.handle.clone());
     state.status = Status::Loading;
-    wasm_bindgen_futures::spawn_local(async move {
+    js_sys::futures::spawn_local(async move {
         let res = fetch_json(&url).await;
         handle.update_if(move |s, tx| {
             if s.seq != id { return false; }
@@ -84,7 +90,7 @@ fn fetch_target(state: &mut State, initial: bool) {
         // Drop in any blocking HTTP client here (for example `ureq::get(&target)` or
         // `reqwest::blocking::get(&target)`): `Latest` runs this closure on its worker pool.
         let res = std::fs::read_to_string(&target)
-            .map_err(|e| format!("Read {target}: {e}"))
+            .map_err(|e| request_error(format_args!("Read {target}: {e}")))
             .and_then(|raw| format_json(&raw));
         (initial, res)
     });

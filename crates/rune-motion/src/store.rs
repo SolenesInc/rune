@@ -9,19 +9,21 @@
 //!   lists, and the event and touched buffers keep their capacity.
 //! - **Ids, not references.** `NodeId` + `Prop<T>` or a generational `TrackId`.
 
+use core::num::NonZeroU32;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::carry::Carry;
-use crate::curve::{Anim, Blend, Curve, Decay, Velocity};
+use crate::curve::{Anim, Blend, Curve, Decay};
 use crate::layer::{Kind, Layer};
-use crate::props::{NodeId, Prop, PropClass, PropId};
+use crate::props::{NodeId, Prop, PropClass, PropId, prop};
 use crate::spring::Spring;
 use crate::value::{Animatable, MAX_LANES, lanes};
 
 mod clock;
 mod compact;
 mod lanes;
+mod raw;
 mod started;
 mod tracks;
 mod typed;
@@ -29,12 +31,42 @@ mod typed;
 use self::tracks::Mode;
 
 const NONE: u32 = u32::MAX;
+const TOUCH_LOG_CAP: usize = 256;
+const _: () = assert!(TOUCH_LOG_CAP.is_power_of_two());
+
+#[inline]
+fn is_default_spatial_touch(prop_id: PropId, class: PropClass) -> bool {
+    matches!(
+        class,
+        PropClass::Spatial
+            | PropClass::Scale
+            | PropClass::Gesture
+            | PropClass::Presence
+            | PropClass::Shape
+    ) && prop_id != prop::RADIUS.id
+        && prop_id != prop::MASK.id
+        && prop_id != prop::PRESENCE_OPACITY.id
+}
 
 /// A generational handle to one track.
+///
+/// `generation` starts at `1` and wraps `u32::MAX -> 1` via [`NonZeroU32`] so `Option<TrackId>`
+/// niche-packs into 8 bytes (keeping each 4-track `HotTrackSlab` entry at 32 B).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrackId {
     index: u32,
-    generation: u32,
+    generation: NonZeroU32,
+}
+
+const _: () = assert!(core::mem::size_of::<TrackId>() == 8);
+const _: () = assert!(core::mem::size_of::<Option<TrackId>>() == 8);
+
+#[inline]
+const fn next_generation(generation: NonZeroU32) -> NonZeroU32 {
+    match NonZeroU32::new(generation.get().wrapping_add(1)) {
+        Some(next) => next,
+        None => NonZeroU32::MIN,
+    }
 }
 
 impl TrackId {
@@ -42,8 +74,9 @@ impl TrackId {
         self.index as usize
     }
 
-    pub(crate) fn set_index(&mut self, index: u32) {
-        self.index = index;
+    #[cfg(test)]
+    pub(crate) const fn generation_raw(self) -> u32 {
+        self.generation.get()
     }
 }
 
@@ -84,16 +117,26 @@ struct Pending {
     velocity: f32,
     curve: Curve,
     blend: Blend,
+    /// `None`: derive from `PropClass::eps(pixel_scale)` when due.
+    rest_within: Option<f32>,
     next: u32,
 }
+
+const META_ALIVE: u8 = 1 << 0;
+/// Set on tracks created or updated through `Scene` (so `Scene::shrink_to_live` can safely
+/// retire settled at-base tracks and recreate them from `Scene::base` on demand). Cleared on
+/// direct `AnimationStore` / `Choreography` writes so explicitly seeded tracks survive compaction.
+const META_SCENE_OWNED: u8 = 1 << 1;
+/// This flight, not the property or the node, originated in a layout reflow.
+const META_REFLOW: u8 = 1 << 2;
 
 #[derive(Clone, Copy)]
 struct Meta {
     node: NodeId,
     prop: PropId,
     class: PropClass,
-    generation: u32,
-    alive: bool,
+    generation: NonZeroU32,
+    flags: u8,
     epoch: u32,
     token: u64,
     logical_at: f64,
@@ -105,9 +148,22 @@ struct Meta {
 pub struct Fx(u64);
 impl Hasher for Fx {
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.add(b as u64);
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.add(u64::from_ne_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]));
         }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rem.len()].copy_from_slice(rem);
+            self.add(u64::from_ne_bytes(tail));
+        }
+        self.add(bytes.len() as u64);
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64)
     }
     fn write_u16(&mut self, i: u16) {
         self.add(i as u64)
@@ -156,6 +212,8 @@ pub struct AnimationStore {
     reduced_motion: bool,
 
     l_target: Vec<f32>,
+    /// Reversing-adjusted start value per lane for `Blend::Proportional` tween scaling.
+    l_origin: Vec<f32>,
     l_value: Vec<f32>,
     l_vel: Vec<f32>,
     l_layer: Vec<Layer>,
@@ -177,6 +235,10 @@ pub struct AnimationStore {
     /// clears it wherever a track's timing or pose changes.
     t_held: Vec<bool>,
     track_free: Vec<u32>,
+    /// Minimum generation assigned to newly pushed or relocated track slots; bumped past all seen
+    /// generations whenever compaction discards dead slots. Wraps `u32::MAX -> 1` to keep
+    /// `NonZeroU32` valid (avoiding `0` rather than guaranteeing infinite ABA prevention).
+    min_generation: NonZeroU32,
 
     /// Index 0 stands for the store's own clock and is never read.
     clocks: Vec<SubClock>,
@@ -188,6 +250,16 @@ pub struct AnimationStore {
     /// where these are read, and freeing a track never scans them.
     touched: Vec<TrackId>,
     set_touched: Vec<TrackId>,
+    /// Monotonic count of deactivated/settled and ticked-`set` touches appended to `touch_log`.
+    touch_seq: u64,
+    /// Monotonic count of all deactivated/settled and ticked-`set` touches before `touch_filter`.
+    any_touch_seq: u64,
+    /// Monotonic count of live tracks freed (`remove`, `remove_node`, or base-track retirement).
+    track_remove_gen: u64,
+    /// Lazily allocated bounded ring (power-of-two `TOUCH_LOG_CAP`) preserving `(NodeId, PropId)`
+    /// across ticks after `touched` is cleared, without unbounded growth when no reader attaches.
+    touch_log: Vec<(NodeId, PropId)>,
+    touch_filter: Option<fn(PropId) -> bool>,
     /// Tracks started or retargeted since the last tick, and between the two before (`started`).
     starts: Vec<TrackId>,
     ticked_starts: Vec<TrackId>,
@@ -199,6 +271,11 @@ pub struct AnimationStore {
 
     index: FxMap<(u64, u16), u32>,
     node_head: FxMap<u64, u32>,
+    /// Exact per-bucket `(prop.0 & 127)` live-track counts backing `prop_mask` (0..63 built-ins
+    /// and 64..127 custom runtime properties stay disjoint).
+    prop_counts: [u32; 128],
+    /// Bit `k` is set iff at least one live track in `index` has `(prop.0 & 127) == k`.
+    prop_mask: u128,
 
     events: Carry<MotionEvent>,
     retarget_audit: Option<RetargetAudit>,
@@ -211,12 +288,35 @@ impl Default for AnimationStore {
 }
 
 impl AnimationStore {
+    #[inline(always)] #[doc(hidden)]
+    pub fn has_prop_bucket(&self, prop: PropId) -> bool {
+        (self.prop_mask & (1_u128 << (prop.0 & 127))) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn note_prop_insert(&mut self, prop: PropId) {
+        let b = (prop.0 & 127) as usize;
+        self.prop_counts[b] += 1;
+        self.prop_mask |= 1_u128 << b;
+    }
+
+    #[inline(always)]
+    pub(crate) fn note_prop_remove(&mut self, prop: PropId) {
+        let b = (prop.0 & 127) as usize;
+        debug_assert!(self.prop_counts[b] > 0);
+        self.prop_counts[b] -= 1;
+        if self.prop_counts[b] == 0 {
+            self.prop_mask &= !(1_u128 << b);
+        }
+    }
+
     pub fn new() -> Self {
         AnimationStore {
             now: 0.0,
             pixel_scale: 2.0,
             reduced_motion: false,
             l_target: Vec::new(),
+            l_origin: Vec::new(),
             l_value: Vec::new(),
             l_vel: Vec::new(),
             l_layer: Vec::new(),
@@ -233,12 +333,18 @@ impl AnimationStore {
             t_clock: Vec::new(),
             t_held: Vec::new(),
             track_free: Vec::new(),
+            min_generation: NonZeroU32::MIN,
             clocks: Vec::new(),
             clock_free: Vec::new(),
             node_clock: FxMap::default(),
             active: Vec::new(),
             touched: Vec::new(),
             set_touched: Vec::new(),
+            touch_seq: 0,
+            any_touch_seq: 0,
+            track_remove_gen: 0,
+            touch_log: Vec::new(),
+            touch_filter: None,
             starts: Vec::new(),
             ticked_starts: Vec::new(),
             extra: Vec::new(),
@@ -247,6 +353,8 @@ impl AnimationStore {
             pending_free: NONE,
             index: FxMap::default(),
             node_head: FxMap::default(),
+            prop_counts: [0; 128],
+            prop_mask: 0,
             events: Carry::new(),
             retarget_audit: None,
         }
@@ -258,6 +366,7 @@ impl AnimationStore {
         let mut s = Self::new();
         let lanes = tracks * lanes_per_track;
         s.l_target.reserve(lanes);
+        s.l_origin.reserve(lanes);
         s.l_value.reserve(lanes);
         s.l_vel.reserve(lanes);
         s.l_layer.reserve(lanes);
@@ -299,9 +408,18 @@ impl AnimationStore {
     }
 
     /// Sets the frame's target presentation time. Apply this frame's commits after this, then `tick`.
+    ///
+    /// Non-finite timestamps (`NaN`, `±inf`) are ignored so they cannot poison the store or active
+    /// sub-clocks.
     pub fn set_time(&mut self, t: f64) {
+        if !t.is_finite() {
+            return;
+        }
         let dt = t - self.now;
         self.now = t;
+        if self.node_clock.is_empty() {
+            return;
+        }
         for c in self.clocks.iter_mut().skip(1).filter(|c| c.nodes > 0 && c.scale != 0.0) {
             c.time += dt * c.scale as f64;
         }
@@ -314,7 +432,11 @@ impl AnimationStore {
     }
 
     /// Device pixels per point; sets settle thresholds below the 1/64 px snap quantum.
+    /// Non-finite and non-positive scales are ignored; positive scales below `1.0` clamp to `1.0`.
     pub fn set_pixel_scale(&mut self, scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
         self.pixel_scale = scale.max(1.0);
     }
 
@@ -334,14 +456,55 @@ impl AnimationStore {
     // ------------------------------------------------------------------------------------------
     // The frame
 
+    /// Overrides the predicate deciding which deactivated/settled and ticked-`set` tracks enter the
+    /// bounded touch ring ([`Self::touch_seq`] / [`Self::touches_since`]). By default only
+    /// bounds-affecting property classes are recorded (excluding `Opacity`, `Blur`, `Color`,
+    /// `Rotation`, `Other`, `RADIUS`, `MASK`, and `PRESENCE_OPACITY`).
+    #[inline]
+    pub fn set_touch_log_filter(&mut self, filter: fn(PropId) -> bool) {
+        self.touch_filter = Some(filter);
+    }
+
+    #[inline]
+    fn record_touch(&mut self, node: NodeId, prop_id: PropId, class: PropClass) {
+        self.any_touch_seq = self.any_touch_seq.wrapping_add(1);
+        let keep = match self.touch_filter {
+            Some(f) => f(prop_id),
+            None => is_default_spatial_touch(prop_id, class),
+        };
+        if !keep {
+            return;
+        }
+        let idx = (self.touch_seq as usize) & (TOUCH_LOG_CAP - 1);
+        if self.touch_log.len() < TOUCH_LOG_CAP {
+            // Reserve the full ring once on the first recorded touch so steady-frame ticks avoid
+            // incremental `Vec` doubling reallocations before reaching `TOUCH_LOG_CAP`.
+            if self.touch_log.is_empty() {
+                self.touch_log.reserve_exact(TOUCH_LOG_CAP);
+            }
+            self.touch_log.push((node, prop_id));
+        } else {
+            self.touch_log[idx] = (node, prop_id);
+        }
+        self.touch_seq = self.touch_seq.wrapping_add(1);
+    }
+
     /// Samples every active track at `now()`, applies due delayed animations, settles finished
     /// tracks. Allocation-free once buffers have grown to the working-set size.
     pub fn tick(&mut self) {
         self.events.begin();
         self.touched.clear();
-        let meta = &self.t_meta;
-        let live = |id: &&TrackId| meta[id.index as usize].alive && meta[id.index as usize].generation == id.generation;
-        self.touched.extend(self.set_touched.iter().filter(live));
+        for i in 0..self.set_touched.len() {
+            let id = self.set_touched[i];
+            if let Some(m) = self.t_meta.get(id.index as usize)
+                && m.is_alive()
+                && m.generation == id.generation
+            {
+                let (node, prop_id, class) = (m.node, m.prop, m.class);
+                self.touched.push(id);
+                self.record_touch(node, prop_id, class);
+            }
+        }
         self.set_touched.clear();
         std::mem::swap(&mut self.starts, &mut self.ticked_starts);
         self.starts.clear();
@@ -361,7 +524,7 @@ impl AnimationStore {
             if self.t_next_due[t] <= now {
                 self.apply_due(t, now);
             }
-            self.t_held[t] = mode.holds();
+            self.t_held[t] = self.mode(t).holds();
             let l0 = self.t_lane0[t] as usize;
             let n = self.t_n[t] as usize;
             let range = l0..l0 + n;
@@ -404,6 +567,12 @@ impl AnimationStore {
         self.events.as_slice()
     }
 
+    /// Marks every event pushed so far (including post-tick removals in `Scene::frame`) as
+    /// reported for this frame so the next `tick` drains them without duplicating delivery.
+    pub(crate) fn seal_events(&mut self) {
+        self.events.end();
+    }
+
     /// The values presented at the last tick for a track, as raw lanes.
     pub fn values_of(&self, id: TrackId) -> Option<&[f32]> {
         self.contains(id).then(|| self.lane_values(id.index as usize))
@@ -444,6 +613,26 @@ impl AnimationStore {
         true
     }
 
+    /// Remember a reflow until this track lands or takes a new target.
+    #[doc(hidden)]
+    pub fn mark_reflow<T>(&mut self, node: NodeId, prop: Prop<T>) {
+        if self.active.is_empty() {
+            return;
+        }
+        if let Some(&t) = self.index.get(&(node.0, prop.id.0))
+            && self.t_slot[t as usize] != NONE
+        {
+            self.t_meta[t as usize].flags |= META_REFLOW;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn is_reflowing<T>(&self, node: NodeId, prop: Prop<T>) -> bool {
+        !self.active.is_empty() && self.index.get(&(node.0, prop.id.0))
+            .is_some_and(|&t| self.t_meta[t as usize].flags & META_REFLOW != 0)
+    }
+
+    #[inline]
     pub fn active_len(&self) -> usize {
         self.active.len()
     }
@@ -456,235 +645,91 @@ impl AnimationStore {
         self.active.iter().any(|&t| !matches!(self.mode(t as usize), Mode::Frozen))
     }
 
+    #[inline]
     pub fn track_len(&self) -> usize {
-        self.t_meta.iter().filter(|m| m.alive).count()
+        self.index.len()
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Untyped core (used by the scene, keyframes and choreography)
-
-    pub(crate) fn ensure(&mut self, node: NodeId, prop: PropId, class: PropClass, init: &[f32]) -> u32 {
-        if let Some(&t) = self.index.get(&(node.0, prop.0)) {
-            self.check_lanes(t as usize, init.len());
-            return t;
-        }
-        let n = init.len();
-        assert!(n > 0 && n <= MAX_LANES);
-        let l0 = self.lane_free[n].pop().unwrap_or_else(|| {
-            let l0 = self.l_target.len();
-            let end = l0 + n;
-            self.l_target.resize(end, 0.0);
-            self.l_value.resize(end, 0.0);
-            self.l_vel.resize(end, 0.0);
-            self.l_layer.resize(end, Layer::REST);
-            self.l_more.resize(end, NONE);
-            self.l_pending.resize(end, NONE);
-            self.l_curve.resize(end, Curve::Instant);
-            l0 as u32
-        });
-        for (i, &x) in init.iter().enumerate() {
-            let l = l0 as usize + i;
-            self.l_target[l] = x;
-            self.l_value[l] = x;
-            self.l_vel[l] = 0.0;
-            self.l_layer[l] = Layer::REST;
-            self.l_more[l] = NONE;
-            self.l_pending[l] = NONE;
-            self.l_curve[l] = Curve::Instant;
-        }
-        let head = self.node_head.get(&node.0).copied().unwrap_or(NONE);
-        let clock = if self.node_clock.is_empty() { 0 } else { self.node_clock.get(&node.0).copied().unwrap_or(0) };
-        let t = match self.track_free.pop() {
-            Some(t) => {
-                let t = t as usize;
-                let generation = self.t_meta[t].generation.wrapping_add(1);
-                self.t_meta[t] = Meta::new(node, prop, class, generation, head);
-                self.t_lane0[t] = l0;
-                self.t_n[t] = n as u8;
-                self.t_settle_at[t] = f64::NEG_INFINITY;
-                self.t_next_due[t] = f64::INFINITY;
-                self.t_slot[t] = NONE;
-                self.t_clock[t] = clock;
-                self.resample(t);
-                t as u32
-            }
-            None => {
-                self.t_meta.push(Meta::new(node, prop, class, 0, head));
-                self.t_lane0.push(l0);
-                self.t_n.push(n as u8);
-                self.t_settle_at.push(f64::NEG_INFINITY);
-                self.t_next_due.push(f64::INFINITY);
-                self.t_slot.push(NONE);
-                self.t_clock.push(clock);
-                self.t_held.push(false);
-                (self.t_meta.len() - 1) as u32
-            }
-        };
-        self.index.insert((node.0, prop.0), t);
-        self.node_head.insert(node.0, t);
-        t
-    }
-
-    pub(crate) fn id_of(&self, t: usize) -> TrackId {
-        TrackId { index: t as u32, generation: self.t_meta[t].generation }
-    }
-
-    fn check_lanes(&self, t: usize, n: usize) {
-        assert_eq!(
-            self.t_n[t] as usize, n,
-            "property {:?} of {:?} was created with {} lanes, used with {}",
-            self.t_meta[t].prop, self.t_meta[t].node, self.t_n[t], n
-        );
-    }
-
-    pub(crate) fn lane_targets_4(&self, t: usize) -> [f32; 4] {
-        let l0 = self.t_lane0[t] as usize;
-        core::array::from_fn(|i| self.final_target(l0 + i))
-    }
-
-    fn lane_values(&self, t: usize) -> &[f32] {
-        let l0 = self.t_lane0[t] as usize;
-        &self.l_value[l0..l0 + self.t_n[t] as usize]
-    }
-
-    pub(crate) fn set_raw(&mut self, t: u32, values: &[f32]) {
-        let t = t as usize;
-        let l0 = self.t_lane0[t] as usize;
-        for (i, &x) in values.iter().enumerate() {
-            let l = l0 + i;
-            self.cancel_pending(l);
-            self.free_extra(l);
-            self.l_layer[l] = Layer::REST;
-            self.l_target[l] = x;
-            self.l_value[l] = x;
-            self.l_vel[l] = 0.0;
-            self.l_curve[l] = Curve::Instant;
-        }
-        self.t_next_due[t] = f64::INFINITY;
-        self.t_settle_at[t] = f64::NEG_INFINITY;
-        self.take_token(t, false);
-        self.t_meta[t].epoch = self.t_meta[t].epoch.wrapping_add(1);
-        if self.t_slot[t] != NONE {
-            let slot = self.t_slot[t] as usize;
-            self.deactivate(t, slot);
-        }
-        self.set_touched.push(TrackId { index: t as u32, generation: self.t_meta[t].generation });
-    }
-
-    /// Animates lanes of track `t` toward `targets`. `lane_vel` overrides per-lane start velocity.
-    /// False when no lane's target changed, so nothing moves.
-    pub(crate) fn animate_raw(&mut self, t: usize, targets: &[f32], mut anim: Anim, lane_vel: Option<&[f32]>) -> bool {
-        let now = self.time_of(t);
-        if self.t_next_due[t] <= now {
-            self.apply_due(t, now);
-        }
-        let class = self.t_meta[t].class;
-        if self.reduced_motion {
-            anim.curve = class.reduce(anim.curve);
-        }
-        let eps = class.eps(self.pixel_scale);
-        let blend = anim.resolved_blend();
-        let l0 = self.t_lane0[t] as usize;
-        let mut changed = false;
-        for (i, &target) in targets.iter().enumerate() {
-            let l = l0 + i;
-            let vel = match (lane_vel, anim.velocity) {
-                (Some(v), _) => Some(v[i]),
-                (None, Velocity::Inherit) => None,
-                (None, Velocity::Zero) => Some(0.0),
-                (None, Velocity::Uniform(u)) => Some(u),
-            };
-            let decay = matches!(anim.curve, Curve::Decay(_));
-            if vel.is_none() && !decay && self.final_target(l) == target {
-                continue; // unchanged target: keep the running trajectory and any pending due time
-            }
-            changed = true;
-            self.cancel_pending(l);
-            if anim.delay > 0.0 {
-                self.push_pending(l, Pending {
-                    at: now + anim.delay as f64,
-                    target,
-                    velocity: vel.unwrap_or(f32::NAN),
-                    curve: anim.curve,
-                    blend,
-                    next: NONE,
-                });
-            } else {
-                let before = (self.retarget_audit.is_some() && class == PropClass::Spatial
-                    && matches!(anim.curve, Curve::Spring(_)) && vel.is_none()
-                    && self.l_layer[l].end > now).then(|| self.sample_lane(l, now).1);
-                self.start_lane(l, now, target, anim.curve, blend, vel, eps);
-                if let Some(before) = before {
-                    let error = (self.sample_lane(l, now).1 - before).abs();
-                    if let Some(audit) = self.retarget_audit.as_mut() {
-                        audit.lanes += 1;
-                        audit.max_velocity_error = audit.max_velocity_error.max(error);
-                    }
-                }
-            }
-        }
-        if changed {
-            let end = now + anim.delay as f64 + anim.curve.logical_duration() as f64;
-            self.commit_scheduled(t, end, anim.token);
-        } else if anim.token != 0 {
-            if self.t_slot[t] == NONE {
-                let m = self.t_meta[t];
-                self.events.push(MotionEvent::Completed { token: anim.token, node: m.node, prop: m.prop, finished: true });
-            } else {
-                self.take_token(t, false);
-                self.t_meta[t].token = anim.token;
-            }
-        }
-        changed
-    }
-
-    /// Animates a 2-lane track (`prop::TRAVEL`) with independent per-axis curves and starting
-    /// velocities in one pass, avoiding double-starting lane 0 when `anim_x` and `anim_y` are
-    /// additive tweens or differ by axis.
-    pub(crate) fn animate_axes_2(
-        &mut self,
-        t: usize,
-        targets: [f32; 2],
-        anims: [Anim; 2],
-        vels: [f32; 2],
-    ) {
-        let now = self.time_of(t);
-        if self.t_next_due[t] <= now {
-            self.apply_due(t, now);
-        }
-        let class = self.t_meta[t].class;
-        let eps = class.eps(self.pixel_scale);
-        let l0 = self.t_lane0[t] as usize;
-        let mut end = now;
-        for (i, (&target, &vel)) in targets.iter().zip(&vels).enumerate() {
-            let mut anim = anims[i];
-            if self.reduced_motion {
-                anim.curve = class.reduce(anim.curve);
-            }
-            let blend = anim.resolved_blend();
-            let l = l0 + i;
-            self.cancel_pending(l);
-            if anim.delay > 0.0 {
-                self.push_pending(l, Pending {
-                    at: now + anim.delay as f64,
-                    target,
-                    velocity: vel,
-                    curve: anim.curve,
-                    blend,
-                    next: NONE,
-                });
-            } else {
-                self.start_lane(l, now, target, anim.curve, blend, Some(vel), eps);
-            }
-            end = end.max(now + anim.delay as f64 + anim.curve.logical_duration() as f64);
-        }
-        let token = if anims[1].token != 0 { anims[1].token } else { anims[0].token };
-        self.commit_scheduled(t, end, token);
+    /// Estimates heap bytes retained by this animation store's lane, track, pool, and map tables.
+    pub fn estimated_bytes(&self) -> usize {
+        let lane_free_inner = self
+            .lane_free
+            .iter()
+            .fold(0usize, |acc, v| acc.saturating_add(v.capacity().saturating_mul(size_of::<u32>())));
+        [
+            self.l_target.capacity().saturating_mul(size_of::<f32>()),
+            self.l_origin.capacity().saturating_mul(size_of::<f32>()),
+            self.l_value.capacity().saturating_mul(size_of::<f32>()),
+            self.l_vel.capacity().saturating_mul(size_of::<f32>()),
+            self.l_layer.capacity().saturating_mul(size_of::<Layer>()),
+            self.l_more.capacity().saturating_mul(size_of::<u32>()),
+            self.l_pending.capacity().saturating_mul(size_of::<u32>()),
+            self.l_curve.capacity().saturating_mul(size_of::<Curve>()),
+            self.lane_free.capacity().saturating_mul(size_of::<Vec<u32>>()),
+            lane_free_inner,
+            self.t_lane0.capacity().saturating_mul(size_of::<u32>()),
+            self.t_n.capacity().saturating_mul(size_of::<u8>()),
+            self.t_settle_at.capacity().saturating_mul(size_of::<f64>()),
+            self.t_next_due.capacity().saturating_mul(size_of::<f64>()),
+            self.t_slot.capacity().saturating_mul(size_of::<u32>()),
+            self.t_meta.capacity().saturating_mul(size_of::<Meta>()),
+            self.t_clock.capacity().saturating_mul(size_of::<u32>()),
+            self.t_held.capacity().saturating_mul(size_of::<bool>()),
+            self.track_free.capacity().saturating_mul(size_of::<u32>()),
+            self.clocks.capacity().saturating_mul(size_of::<SubClock>()),
+            self.clock_free.capacity().saturating_mul(size_of::<u32>()),
+            self.node_clock.capacity().saturating_mul(size_of::<(u64, u32)>() + 1),
+            self.active.capacity().saturating_mul(size_of::<u32>()),
+            self.touched.capacity().saturating_mul(size_of::<TrackId>()),
+            self.set_touched.capacity().saturating_mul(size_of::<TrackId>()),
+            self.starts.capacity().saturating_mul(size_of::<TrackId>()),
+            self.ticked_starts.capacity().saturating_mul(size_of::<TrackId>()),
+            self.extra.capacity().saturating_mul(size_of::<Extra>()),
+            self.pending.capacity().saturating_mul(size_of::<Pending>()),
+            self.index.capacity().saturating_mul(size_of::<((u64, u16), u32)>() + 1),
+            self.node_head.capacity().saturating_mul(size_of::<(u64, u32)>() + 1),
+            self.events.capacity().saturating_mul(size_of::<MotionEvent>()),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
     }
 }
 
 impl Meta {
-    fn new(node: NodeId, prop: PropId, class: PropClass, generation: u32, node_next: u32) -> Meta {
-        Meta { node, prop, class, generation, alive: true, epoch: 0, token: 0, logical_at: f64::NEG_INFINITY, node_next }
+    fn new(node: NodeId, prop: PropId, class: PropClass, generation: NonZeroU32, node_next: u32) -> Meta {
+        Meta { node, prop, class, generation, flags: META_ALIVE, epoch: 0, token: 0, logical_at: f64::NEG_INFINITY, node_next }
+    }
+
+    #[inline]
+    fn is_alive(self) -> bool {
+        self.flags & META_ALIVE != 0
+    }
+
+    #[inline]
+    fn mark_dead(&mut self) {
+        self.flags &= !META_ALIVE;
+    }
+
+    #[inline]
+    fn is_scene_owned(self) -> bool {
+        self.flags & META_SCENE_OWNED != 0
+    }
+
+    #[inline]
+    fn set_scene_owned(&mut self, owned: bool) {
+        if owned {
+            self.flags |= META_SCENE_OWNED;
+        } else {
+            self.flags &= !META_SCENE_OWNED;
+        }
+    }
+}
+
+#[cfg(test)]
+impl AnimationStore {
+    pub(crate) fn set_track_generation_for_test(&mut self, id: TrackId, generation: NonZeroU32) {
+        if let Some(meta) = self.t_meta.get_mut(id.index as usize) {
+            meta.generation = generation;
+        }
     }
 }

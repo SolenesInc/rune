@@ -57,6 +57,7 @@ pub struct G {
     pub popup_menu_theme: String,
     pub focus_caret_edit: TextEdit,
     pub aria_combo_edit: TextEdit,
+    pub scrub_xyz: [rune_kit::NumberFieldState; 3],
     pub combo: rune_kit::ComboboxState,
     pub combo_animated: rune_kit::ComboboxState,
     pub combo_localized: rune_kit::ComboboxState,
@@ -69,6 +70,9 @@ pub struct G {
     /// The lazy-branches tree story's files and loaded folder ids.
     pub lazy_files: rune_kit::TreeModel<rune_kit::FileNode<()>>,
     pub lazy_loaded: HashSet<String>,
+    /// The checkbox tree story's files and checked leaf ids.
+    pub checkbox_files: rune_kit::TreeModel<rune_kit::FileNode<()>>,
+    pub checkbox_checked: HashSet<String>,
     /// Open tree context menu: (story key, row id, anchor point).
     pub tree_menu: Option<(&'static str, String, rune::PointerPress)>,
     /// Last context-menu action picked in the tree story.
@@ -99,6 +103,8 @@ pub struct G {
     pub search: TextEdit,
     /// Whether the explorer sidebar is open.
     pub sidebar_open: bool,
+    /// Live tuning knobs (`⌘⇧K`).
+    pub knobs: rune_knobs::Knobs,
 }
 
 impl G {
@@ -158,6 +164,11 @@ fn init() -> G {
         popup_menu_theme: "system".into(),
         focus_caret_edit: TextEdit::new(stories::focus_caret_sample()),
         aria_combo_edit: TextEdit::new("Ap"),
+        scrub_xyz: [
+            rune_kit::NumberFieldState::new(Some(12.5)),
+            rune_kit::NumberFieldState::new(Some(-4.0)),
+            rune_kit::NumberFieldState::new(Some(1.0)),
+        ],
         combo: Default::default(),
         combo_animated: Default::default(),
         combo_localized: Default::default(),
@@ -166,6 +177,8 @@ fn init() -> G {
         scroll_files: scroll_files(),
         lazy_files: lazy_files(),
         lazy_loaded: HashSet::new(),
+        checkbox_files: checkbox_files(),
+        checkbox_checked: checkbox_checked(),
         tree_menu: None,
         tree_action: None,
         split_sidebar: rune_kit::PaneState::new(180.0).range(120.0, 280.0),
@@ -189,6 +202,7 @@ fn init() -> G {
         appearance: explorer::Appearance::System,
         search: TextEdit::new(""),
         sidebar_open: true,
+        knobs: rune_knobs::Knobs::default(),
     }
 }
 
@@ -243,6 +257,38 @@ pub(crate) fn lazy_files() -> rune_kit::TreeModel<rune_kit::FileNode<()>> {
     m
 }
 
+/// A file tree with tri-state checkboxes for `rune-tree--checkboxes`.
+pub(crate) fn checkbox_files() -> rune_kit::TreeModel<rune_kit::FileNode<()>> {
+    let paths = [
+        "src/app.rs",
+        "src/tree.rs",
+        "src/theme.rs",
+        "tests/smoke.rs",
+        "tests/a11y.rs",
+        "docs/guide.md",
+        "docs/api.md",
+        "Cargo.toml",
+        "README.md",
+    ];
+    let mut m = rune_kit::FileTree::new()
+        .key("checkbox-files")
+        .compact_folders(false)
+        .build(paths.map(|p| (p, ())));
+    m.set_expanded("src", true);
+    m.set_expanded("tests", true);
+    m.select("src");
+    m
+}
+
+/// Initial checked leaves for `rune-tree--checkboxes`: `src` is partly checked, `tests` is
+/// checked, and `docs` is unchecked.
+pub(crate) fn checkbox_checked() -> HashSet<String> {
+    ["src/app.rs", "src/theme.rs", "tests/smoke.rs", "tests/a11y.rs", "Cargo.toml"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn kit(s: &G, dark: bool) -> &'static Kit {
     if s.palette {
         static D: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
@@ -272,6 +318,21 @@ pub fn kit(s: &G, dark: bool) -> &'static Kit {
     rune_theme_opencode::kit(dark)
 }
 
+fn contrasted(k: &'static Kit) -> &'static Kit {
+    thread_local! {
+        static MADE: std::cell::RefCell<Vec<(*const Kit, &'static Kit)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key: *const Kit = k;
+    MADE.with_borrow_mut(|made| {
+        if let Some((_, more)) = made.iter().find(|(from, _)| std::ptr::eq(*from, key)) {
+            return *more;
+        }
+        let more: &'static Kit = Box::leak(Box::new(k.increased_contrast()));
+        made.push((key, more));
+        more
+    })
+}
+
 fn view(s: &G, cx: &mut Cx<G>) -> El {
     if s.reduced {
         cx.reduced_motion(true);
@@ -280,6 +341,7 @@ fn view(s: &G, cx: &mut Cx<G>) -> El {
     }
     let dark = s.appearance.resolve(cx.system_dark());
     let k = kit(s, dark);
+    let k = if cx.system_increased_contrast() { contrasted(k) } else { k };
     if s.story == "rune-tooltip--help-arrow" {
         cx.help_look(
             rune_kit::TooltipStyle::from_kit(k, rune_kit::TooltipAppearance::Compact)
@@ -323,7 +385,15 @@ fn view(s: &G, cx: &mut Cx<G>) -> El {
                 .child(body)
         }
     };
+    if s.knobs.open {
+        let kst = if dark { rune_knobs::Style::dark() } else { rune_knobs::Style::light() };
+        overlays.push(rune_knobs::layer(&s.knobs, stories::KNOB_GROUPS, kst, |s: &mut G| &mut s.knobs));
+    }
     rune_kit::root(frame, overlays)
+}
+
+fn on_key(s: &mut G, ev: &rune::KeyEvent, _tx: &mut rune::Tx) -> bool {
+    rune_knobs::key(&mut s.knobs, ev)
 }
 
 pub fn build_app() -> rune::App<G> {
@@ -343,6 +413,7 @@ pub fn build_app() -> rune::App<G> {
         }),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
+        on_key: Some(on_key),
         ..AppSpec::new("Rune Components", (1120.0, 720.0), init, view)
     })
     .on_field_menu(|s: &mut G, req, _| {

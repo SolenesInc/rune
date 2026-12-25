@@ -2,12 +2,12 @@ use super::*;
 use crate::{Env, Mods, PhysicalInput, PhysicalKeyCode, el};
 
 #[derive(Default)]
-struct State { ups: Vec<crate::Key>, swallow: bool, zoom: Vec<f32>, from_wheel: Vec<bool> }
+struct State { ups: Vec<crate::Key>, swallow: bool, zoom: Vec<f32>, from_wheel: Vec<bool>, ticks: Vec<Option<f32>> }
 
 fn view(_: &State, _: &mut crate::Cx<State>) -> El {
     el().w_full().h_full()
         .on_key_up(|s: &mut State, e, _| { s.ups.push(e.key.clone()); true })
-        .on_magnify(|s: &mut State, e, _| { s.zoom.push(e.delta); s.from_wheel.push(e.wheel); true })
+        .on_magnify(|s: &mut State, e, _| { s.zoom.push(e.delta); s.from_wheel.push(e.wheel); s.ticks.push(e.ticks); true })
         .child(el().key("field").size(40.0, 40.0).focusable(true).on_physical_input(|s: &mut State, _, _| s.swallow))
 }
 
@@ -104,6 +104,7 @@ fn a_ctrl_wheel_pinches_only_where_a_magnify_handler_is() {
     rt.frame(0.0);
     assert_eq!(rt.state.zoom, [20.0 / PINCH_WHEEL]);
     assert_eq!(rt.state.from_wheel, [true], "a handler tells Ctrl + wheel from a pinch gesture");
+    assert_eq!(rt.state.ticks, [None]);
     assert!(!rt.pinch_wheel(500.0, 50.0, -20.0, None), "off the window nothing takes it");
 }
 
@@ -119,8 +120,46 @@ fn ctrl_wheel_line_ticks_scale_by_chrome_step_and_round_trip() {
     rt.frame(0.0);
     assert_eq!(rt.state.zoom.len(), 2);
     assert_eq!(rt.state.from_wheel, [true, true]);
+    assert_eq!(rt.state.ticks, [Some(1.0), Some(-1.0)]);
     assert!((rt.state.zoom[0] - 0.2).abs() < 1e-5, "one forward notch is +0.2, got {}", rt.state.zoom[0]);
     assert!(((1.0 + rt.state.zoom[0]) * (1.0 + rt.state.zoom[1]) - 1.0).abs() < 1e-5, "forward + backward round-trips to 1.0");
+}
+
+#[test]
+fn ctrl_wheel_ticks_disambiguate_notched_from_precise_and_reject_invalid() {
+    let mut rt = Runtime::new(State::default(), view, (100.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // Bit-identical delta (-1/6): precise Ctrl + scroll (ticks: None) vs -1 notched tick (ticks: Some(-1.0)).
+    let exact_delta = PINCH_WHEEL_STEP.powf(-1.0) - 1.0;
+    let exact_dy = exact_delta * PINCH_WHEEL;
+    assert!(rt.pinch_wheel(50.0, 50.0, exact_dy, None));
+    assert!(rt.pinch_wheel(50.0, 50.0, -100.0, Some(-1.0)));
+    // Finite zero dy with valid ticks (e.g. Windows 0 scroll lines) still zooms by ticks.
+    assert!(rt.pinch_wheel(50.0, 50.0, 0.0, Some(1.0)));
+    // Multi-notch and fractional high-res wheel ticks are preserved verbatim.
+    assert!(rt.pinch_wheel(50.0, 50.0, -200.0, Some(-2.0)));
+    assert!(rt.pinch_wheel(50.0, 50.0, 12.5, Some(0.125)));
+
+    // Zero, non-finite, and overflow-producing inputs are rejected before queuing.
+    for bad_ticks in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e6] {
+        assert!(!rt.pinch_wheel(50.0, 50.0, 100.0, Some(bad_ticks)), "must reject ticks={bad_ticks:?}");
+    }
+    for bad_dy in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(!rt.pinch_wheel(50.0, 50.0, bad_dy, Some(1.0)), "must reject non-finite dy={bad_dy:?} even with ticks");
+    }
+    for bad_dy in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(!rt.pinch_wheel(50.0, 50.0, bad_dy, None), "must reject dy={bad_dy:?}");
+    }
+
+    rt.frame(0.0);
+    assert_eq!(rt.state.from_wheel, [true, true, true, true, true]);
+    assert_eq!(rt.state.ticks, [None, Some(-1.0), Some(1.0), Some(-2.0), Some(0.125)]);
+    assert_eq!(rt.state.zoom[0].to_bits(), rt.state.zoom[1].to_bits(), "precise and notched deltas must be bit-identical");
+    assert!((rt.state.zoom[0] - exact_delta).abs() < 1e-5);
+    assert!((rt.state.zoom[2] - 0.2).abs() < 1e-5);
+    assert!((rt.state.zoom[3] - (PINCH_WHEEL_STEP.powf(-2.0) - 1.0)).abs() < 1e-5);
+    assert!((rt.state.zoom[4] - (PINCH_WHEEL_STEP.powf(0.125) - 1.0)).abs() < 1e-5);
 }
 
 #[derive(Default)]
@@ -147,7 +186,7 @@ fn deltas_queued_before_a_new_gesture_began_finish_with_the_gesture_s_owner() {
     rt.wheel_began();
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, [10.0, 190.0], "both deltas in the handler's own points");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 0.0, "the whole gesture stays with the handler");
 }
 
@@ -163,7 +202,7 @@ fn a_queued_delta_picks_its_handler_before_a_newer_gesture_s_scroll() {
     rt.wheel_event(crate::WheelEvent::new(0.0, -10.0).at(290.0, 50.0));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, [10.0], "the queued delta reaches the handler it was offered to");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 10.0, "only the newer gesture's own delta scrolled");
 }
 
@@ -185,7 +224,7 @@ fn a_queued_delta_keeps_its_owner_when_the_next_gesture_scrolls_first() {
     rt.wheel_event(crate::WheelEvent::new(0.0, -10.0).at(290.0, 50.0));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, [10.0, 190.0], "the queued delta still reaches the gesture's owner");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 10.0, "only the newer gesture's own delta scrolled");
 }
 
@@ -221,7 +260,7 @@ fn a_drained_gesture_gives_its_owner_up_to_the_next_queued_one() {
     rt.wheel_began();
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, ["a", "b", "b"], "the queued delta still reaches b");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 0.0, "every delta reached a handler");
 }
 
@@ -254,7 +293,7 @@ fn three_gestures_queued_before_one_frame_each_reach_their_own_handler() {
     rt.wheel_event(crate::WheelEvent::new(0.0, -10.0).at(30.0, 50.0));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, ["a", "b", "a"], "each delta goes to the handler its own gesture found");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 0.0, "every delta reached a handler");
 }
 
@@ -272,7 +311,7 @@ fn a_third_gesture_scrolling_before_the_frame_keeps_both_queued_owners() {
     rt.wheel_event(crate::WheelEvent::new(0.0, -10.0).at(290.0, 50.0));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.heard, ["a", "b"], "the first two gestures' deltas still reach their handlers");
-    let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
     assert_eq!(rt.scroll.scrolls[&id].offset, 10.0, "only the third gesture's own delta scrolled");
 }
 
@@ -292,7 +331,7 @@ fn wheel_routing_ancestor_on_wheel_hears_deltas_past_scroll_view_and_on_modifier
     }
     let mut rt = Runtime::new(S::default(), view, (400.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let vp = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("vp")).unwrap().id;
+    let vp = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("vp")).unwrap().id;
     let ctrl_shift = Mods { ctrl: true, cmd: true, shift: true, ..Mods::default() };
 
     // Plain wheel bubbles to ancestor (returns false) and scrolls the viewport.
@@ -330,7 +369,7 @@ fn wheel_routing_declined_delta_from_owning_handler_bubbles_and_scrolls() {
     }
     let mut rt = Runtime::new(S { inner_takes: true, outer_takes: true, log: Vec::new() }, view, (300.0, 200.0), Env::default());
     rt.frame(0.0);
-    let list = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+    let list = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
 
     // Tick 1: inner claims the gesture.
     rt.wheel_event(crate::WheelEvent::new(0.0, -20.0).at(50.0, 50.0));
@@ -369,7 +408,7 @@ fn wheel_routing_phased_vertical_gesture_latches_across_columns_and_momentum() {
     }
     let mut rt = Runtime::new((), strip, (800.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let id = |k: &str| rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(k)).unwrap().id;
+    let id = |k: &str| rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some(k)).unwrap().id;
     let (c0, c1, strip_id) = (id("c0"), id("c1"), id("strip"));
 
     let phases = [crate::GesturePhase::Began, crate::GesturePhase::Moved, crate::GesturePhase::Moved, crate::GesturePhase::Ended];

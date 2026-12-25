@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use accesskit::{Action as Ak, ActionRequest, TreeId};
+use rune_a11y::{Action as Ak, ActionRequest, TreeId};
 use rune_motion::{Edge, Transition};
 
-use crate::edit::{Key, KeyEvent, Mods, TextEdit};
+use crate::edit::{Key, KeyEvent, Mark, MarkRange, Mods, TextEdit};
 use crate::el::{GrowthSpec, ScrollSpec};
 use crate::text::{Link, Run, TextHighlight};
 use crate::tok::TextStyle;
@@ -105,7 +105,7 @@ fn tx_read_elements_runs_lazily_from_handlers_and_defers_nested_reads() {
             .child(el().key("plain").size(80.0, 30.0))
             .child(
                 el().key("card").size(120.0, 40.0).border(1.5, ACCENT)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut Tx| {
                         let nest = s.nest;
                         tx.element_at::<State>(10.0, 10.0, |s, picked, _| {
                             s.log.push(format!("pick:{}", picked.and_then(|p| p.key().map(str::to_owned)).unwrap_or_default()));
@@ -127,7 +127,7 @@ fn tx_read_elements_runs_lazily_from_handlers_and_defers_nested_reads() {
             )
             .child(
                 el().key("pick-only").size(120.0, 40.0)
-                    .on_press_tx(|_: &mut State, tx| {
+                    .on_press(|_: &mut State, tx: &mut Tx| {
                         tx.element_at::<State>(10.0, 10.0, |s, _, _| {
                             s.log.push("pick-only".into());
                         });
@@ -734,22 +734,122 @@ fn presented_pose_includes_active_stuck_shadows_at_current_fade() {
     let combo_pose = rt.presented_pose("combo").unwrap();
     assert_eq!(combo_pose.shadows(), &[BASE, DROP, HAIRLINE]);
 }
-
 #[test]
-fn fork_element_info_reports_the_sharpest_level_of_the_picture_an_element_draws() {
-    let view = |p: &crate::Pixels, _: &mut Cx<crate::Pixels>| {
+fn element_info_reports_busy_and_clears_when_false() {
+    let view = |busy: &bool, _: &mut Cx<bool>| {
         col().key("root").size(300.0, 200.0)
-            .child(el().key("shot").size(40.0, 20.0).pixels(p))
             .child(el().key("plain").size(40.0, 20.0))
+            .child(el().key("explicit-false").size(40.0, 20.0).busy(false))
+            .child(el().key("loading").role("list").label("Items").size(40.0, 20.0).busy(*busy))
+            .child(
+                text("Click docs or mark")
+                    .key("busy-text")
+                    .busy(*busy)
+                    .link(Link::new(6..10, "docs"))
+                    .text_highlight(TextHighlight::new(14..18, HL_YELLOW).key("mk")),
+            )
     };
-    let pixels = crate::Pixels::new();
-    let mut rt = Runtime::new(pixels.clone(), view, (300.0, 200.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    assert_eq!(info(&rt.elements(), "shot").picture, None, "no picture until it holds one");
 
-    pixels.set(8, 4, vec![255; 8 * 4 * 4]);
+    let mut rt = Runtime::new(true, view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
+
+    assert!(!info(&els, "plain").busy);
+    assert!(!info(&els, "explicit-false").busy);
+    assert!(info(&els, "loading").busy);
+    assert!(info(&els, "busy-text").busy);
+    assert!(!info(&els, "docs").busy, "inline link must not inherit parent busy");
+    assert!(!info(&els, "mk").busy, "inline mark must not inherit parent busy");
+    assert!(!ElementInfo::stub("stub").busy);
+    assert!(!ElementInfo::default().busy);
+
+    rt.update(|busy, _| *busy = false);
     rt.frame(1.0 / 60.0);
     let els = rt.elements();
-    assert_eq!(info(&els, "shot").picture, Some((8, 4)));
-    assert_eq!(info(&els, "plain").picture, None);
+    assert!(!info(&els, "loading").busy);
+    assert!(!info(&els, "busy-text").busy);
+}
+
+#[test]
+fn presented_focus_key_and_elements_track_text_input_links_deletion_and_exit() {
+    struct State {
+        edit: TextEdit,
+        show_field: bool,
+    }
+    let view = |s: &State, _: &mut Cx<State>| {
+        let mut root = col().key("root").size(320.0, 120.0).padding(8.0);
+        if s.show_field {
+            root = root.child(
+                text_input(&s.edit, TextStyle::new(14.0, 400.0).lh(20.0))
+                    .key("f")
+                    .label("Rich field")
+                    .size(280.0, 28.0)
+                    .single_line()
+                    .on_edit(|s: &mut State| &mut s.edit)
+                    .transition(Transition::opacity()),
+            );
+        }
+        root
+    };
+    let link_a = "https://example.com/a";
+    let link_b = "https://example.com/b";
+    let edit = TextEdit::from_parts(
+        "See alpha and beta",
+        vec![
+            MarkRange::new(4..9, Mark::Link(link_a.into())),
+            MarkRange::new(14..18, Mark::Link(link_b.into())),
+        ],
+        vec![],
+    );
+    let mut rt = Runtime::new(
+        State { edit, show_field: true },
+        view,
+        (320.0, 120.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    let assert_agrees = |rt: &Runtime<State>, expected: Option<&str>, ctx: &str| {
+        let (fast, builds) = super::elements::count_elements_builds(|| rt.presented_focus_key());
+        assert_eq!(builds, 0, "{ctx}: presented_focus_key must never build elements()");
+        let slow = elements_focus_key(rt);
+        assert_eq!(fast, expected, "{ctx}: presented_focus_key");
+        assert_eq!(slow.as_deref(), expected, "{ctx}: elements() focus key");
+    };
+
+    // 1. AccessKit Focus on an inline link inside text_input transfers focus to that link alone.
+    let tree = rt.accessibility_tree();
+    let (ak_link, _) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(link_b)).expect("inline link node");
+    assert!(rt.a11y_action(&ActionRequest { action: Ak::Focus, target_tree: TreeId::ROOT, target_node: *ak_link, data: None }));
+    rt.frame(0.0);
+    assert_agrees(&rt, Some(link_b), "a11y Focus on inline link inside text_input");
+    let els = rt.elements();
+    assert_eq!(els.iter().filter(|e| e.focused).count(), 1, "exactly one focused element");
+    assert!(info(&els, "f").focusable && !info(&els, "f").focused && !info(&els, "f").focus_visible);
+    assert!(info(&els, link_b).focused && info(&els, link_b).focus_visible);
+    assert_eq!(info(&els, link_b).edit_range, None);
+
+    // 2. Deleting the focused link span while focus stays on `f` restores `Some("f")` on both paths.
+    rt.update(|s, tx| {
+        s.edit.set_selection(14, 18);
+        s.edit.key(&KeyEvent { key: Key::Backspace, mods: Mods::default() }, None);
+        tx.instant();
+    });
+    rt.frame(0.0);
+    assert_agrees(&rt, Some("f"), "after deleting focused link span while another link remains");
+    let els = rt.elements();
+    assert_eq!(els.iter().filter(|e| e.focused).count(), 1);
+    assert!(info(&els, "f").focused && !info(&els, link_a).focused);
+
+    // 3. Exit transition on a focused text_input with links reports None on both paths.
+    let f_path = info(&els, "f").path.clone();
+    rt.update(|s, tx| {
+        s.show_field = false;
+        tx.animated();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_agrees(&rt, None, "exiting focused text_input after sync");
+    rt.set_focus(Some(f_path), false);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("f") && e.exiting && e.focused));
+    assert_agrees(&rt, None, "exiting focused text_input pinned to exiting path");
 }

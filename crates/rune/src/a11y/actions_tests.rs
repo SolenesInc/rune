@@ -1,8 +1,10 @@
 //! Accessibility value actions on ranged controls, including degenerate and non-finite inputs.
 
-use accesskit::{Action as Ak, ActionData, ActionRequest, TreeId};
+#[allow(unused_imports)]
+use crate::runtime::web_ext::*;
+use rune_a11y::{Action as Ak, ActionData, ActionRequest, TreeId};
 
-use crate::{Cx, El, Env, Runtime, ScrollSpec, TextEdit, col, el, text, text_input};
+use crate::{Cx, El, Env, Runtime, TextEdit, col, el, row, text_input};
 
 struct Slider {
     value: f64,
@@ -405,7 +407,7 @@ fn spinbutton_with_on_set_value_handles_both_numeric_and_text_set_value() {
     assert_eq!(rt.state.text.text, "24");
 }
 
-fn node_by_key<'a>(tree: &'a accesskit::TreeUpdate, key: &str) -> &'a accesskit::Node {
+fn node_by_key<'a>(tree: &'a rune_a11y::TreeUpdate, key: &str) -> &'a rune_a11y::Node {
     tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key)).map(|(_, n)| n).expect("node keyed so")
 }
 
@@ -724,7 +726,7 @@ fn delegated_a11y_action_unkeyed_target_uses_path_and_toggling_updates_link() {
 
 #[test]
 fn delegated_a11y_action_mirrors_and_dispatches_on_web() {
-    use serde_json::json;
+    use rune_json::json;
 
     struct WebList {
         log: Vec<(String, Ak)>,
@@ -775,7 +777,7 @@ fn delegated_a11y_action_mirrors_and_dispatches_on_web() {
 
     let opt_path = opt.path.clone();
     let tree_path = tree_item.path.clone();
-    assert!(rt.web_a11y_action(&json!({"kind": "a11y_press", "path": opt_path})));
+    assert!(rt.web_a11y_action(&json!({"kind": "a11y_press", "path": &opt_path})));
     assert!(rt.web_a11y_action(&json!({"kind": "a11y_press", "path": tree_path})));
     // Disabled option rejects web a11y press.
     let disabled_path = opt_path.replace("o1", "o2");
@@ -784,33 +786,92 @@ fn delegated_a11y_action_mirrors_and_dispatches_on_web() {
     assert_eq!(rt.state.log, vec![("o1".to_owned(), Ak::Click), ("t1".to_owned(), Ak::Click)]);
 }
 
-fn nested(_: &(), _: &mut Cx<()>) -> El {
-    let inner = col()
-        .key("inner")
-        .h(60.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().h(200.0))
-        .child(text("Deep").key("deep").h(20.0));
-    col()
-        .key("outer")
-        .h(200.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().h(600.0))
-        .child(inner)
+#[test]
+fn indexed_a11y_actions_resolve_click_caret_browse_and_scroll_without_touching_exiting_nodes() {
+    struct A11yIdx {
+        clicks: usize,
+        epoch: u32,
+    }
+    fn view(s: &A11yIdx, _: &mut Cx<A11yIdx>) -> El {
+        col()
+            .size(240.0, 160.0)
+            .child(
+                el().key("btn")
+                    .size(80.0, 28.0)
+                    .label("Go")
+                    .on_press(|s: &mut A11yIdx| s.clicks += 1),
+            )
+            .child(
+                col()
+                    .key(format!("sc-{}", s.epoch))
+                    .size(200.0, 60.0)
+                    .scroll(crate::ScrollSpec { stick_bottom: false })
+                    .transition(crate::Transition::opacity())
+                    .child(el().key("tall").size(200.0, 300.0).min_h(300.0)),
+            )
+    }
+
+    let mut rt = Runtime::new(A11yIdx { clicks: 0, epoch: 0 }, view, (240.0, 160.0), Env::default());
+    rt.frame(0.0);
+
+    assert!(rt.accessibility_action("btn", Ak::Click, None));
+    assert!(rt.accessibility_action(
+        "sc-0",
+        Ak::ScrollDown,
+        Some(ActionData::ScrollUnit(rune_a11y::ScrollUnit::Item)),
+    ));
+    rt.frame(0.016);
+    assert_eq!(rt.state.clicks, 1);
+    let tall_el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tall")).unwrap();
+    assert!(tall_el.scrolled[1] > 0.0, "tall scrolled={:?}", tall_el.scrolled);
+
+    // Unmount `sc-0` into an exiting fade and verify `a11y_action` rejects the exiting node id.
+    let sc0_node = rt
+        .accessibility_tree()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.author_id() == Some("sc-0"))
+        .map(|(id, _)| *id)
+        .unwrap();
+    rt.update(|s, _| s.epoch = 1);
+    rt.frame(0.016);
+    assert!(!rt.core_mut().a11y_action(&rune_a11y::ActionRequest {
+        action: Ak::ScrollDown,
+        target_tree: rune_a11y::TreeId::ROOT,
+        target_node: sc0_node,
+        data: None,
+    }));
 }
 
 #[test]
-fn fork_scroll_into_view_reveals_through_every_scroll_view_around_the_element() {
-    let mut rt = Runtime::new((), nested, (300.0, 200.0), Env::new(true, 1.0));
-    for _ in 0..4 { rt.frame(0.0); }
-    let shown = |rt: &Runtime<()>| {
-        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("deep")).unwrap();
-        e.visible[3]
-    };
-    assert_eq!(shown(&rt), 0.0, "the row starts out of view");
+fn scroll_actions_match_the_axes_a_viewport_can_actually_scroll() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        col()
+            .size(240.0, 120.0)
+            .child(row().key("strip").size(200.0, 40.0).scroll_x().child(el().w(600.0).h(40.0)))
+            .child(el().key("fixed").role("group").label("Fixed").size(200.0, 40.0))
+    }
+    let mut rt = Runtime::new((), view, (240.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    // The scroll step lands the viewport limits after the first layout.
+    rt.frame(0.5 / 60.0);
+    let id = rt.tree.iter_nodes().find(|n| n.key.as_deref() == Some("strip")).expect("strip").id;
+    assert!(rt.core().semantic_view().scroll_state(id).unwrap().x.max > 0.0, "fixture must overflow horizontally");
+    assert_eq!(rt.core().semantic_view().scroll_state(id).unwrap().max, 0.0, "fixture must not overflow vertically");
 
-    assert!(rt.accessibility_action("deep", Ak::ScrollIntoView, None));
-    for _ in 0..4 { rt.frame(0.0); }
+    let item = || Some(ActionData::ScrollUnit(rune_a11y::ScrollUnit::Item));
+    // Nothing to reveal vertically: the strip takes neither vertical action.
+    assert!(!rt.accessibility_action("strip", Ak::ScrollDown, item()));
+    assert!(!rt.accessibility_action("strip", Ak::ScrollUp, item()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.core().semantic_view().scroll_state(id).unwrap().offset, 0.0);
 
-    assert_eq!(shown(&rt), 20.0, "the whole row shows in the window");
+    // A viewport with no scroll at all takes neither axis.
+    assert!(!rt.accessibility_action("fixed", Ak::ScrollDown, item()));
+    assert!(!rt.accessibility_action("fixed", Ak::ScrollRight, item()));
+
+    // The overflowing horizontal axis still scrolls.
+    assert!(rt.accessibility_action("strip", Ak::ScrollRight, item()));
+    rt.frame(2.0 / 60.0);
+    assert!(rt.core().semantic_view().scroll_state(id).unwrap().x.offset > 0.0, "ScrollRight reveals the right of the strip");
 }

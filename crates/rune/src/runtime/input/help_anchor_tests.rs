@@ -5,7 +5,7 @@ use crate::el::{El, Side, el};
 use crate::{Cx, Env, HelpLook, Key, KeyEvent, Mods, Runtime};
 
 fn node_idx<S: 'static>(rt: &Runtime<S>, key: &str) -> usize {
-    rt.tree.nodes.iter().position(|n| n.named(key)).unwrap_or_else(|| panic!("missing node {key:?}"))
+    rt.tree.find_slot(|n| n.named(key)).unwrap_or_else(|| panic!("missing node {key:?}"))
 }
 
 #[test]
@@ -56,7 +56,6 @@ fn el_help_anchor_places_tooltip_against_face_while_hovering_larger_hit_box() {
                 assert!((tip[0] - (face[2] + 6.0)).abs() < 0.01,
                     "Right tooltip anchors to face right ({}) + 6, not hit ({}): tip {tip:?}", face[2], hit[2]);
             }
-            Side::Over => unreachable!(),
         }
 
         // Moving inside the hit box onto the face keeps the same tooltip open without flicker.
@@ -105,7 +104,7 @@ fn el_help_anchor_applies_to_keyboard_focus_and_a11y_bounds() {
         "keyboard tooltip sits 6 pt above face ({}), not hit ({}): tip {tip:?}", face[1], hit[1]);
 
     let update = rt.a11y_update().expect("a11y update emitted");
-    let tip_node = update.nodes.iter().find(|(_, n)| n.role() == accesskit::Role::Tooltip).expect("Tooltip a11y node");
+    let tip_node = update.nodes.iter().find(|(_, n)| n.role() == rune_a11y::Role::Tooltip).expect("Tooltip a11y node");
     let bounds = tip_node.1.bounds().expect("Tooltip bounds");
     assert!((bounds.y1 - (face[1] - 6.0) as f64).abs() < 0.5,
         "a11y tooltip bounds match face anchor: {bounds:?}, face {face:?}");

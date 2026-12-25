@@ -15,8 +15,8 @@ mod mac {
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    use objc2_foundation::{NSPoint, NSString};
+    use rune_objc::foundation::{NSNotification, NSNotificationCenter};
+    use rune_objc::{AnyObject, NO, NSPoint, NSString, RcBlock, Retained, autoreleasepool, class, msg_send};
     use rune::*;
 
     #[derive(Default)]
@@ -46,7 +46,7 @@ mod mac {
         el()
             .child(el().key("theme").size(120.0, 24.0).pin(Some(40.0), Some(40.0), None, None)
                 .fill(oklch(0.45, 0.02, 260.0)).radius(6.0)
-                .on_press_tx(|_: &mut State, tx: &mut Tx| {
+                .on_press(|_: &mut State, tx: &mut Tx| {
                     PRESSES.fetch_add(1, Ordering::SeqCst);
                     tx.popup_menu(menu(), "theme", record);
                 }))
@@ -115,11 +115,11 @@ mod mac {
                             let chars = NSString::from_str(chars);
                             msg_send![class!(NSEvent), keyEventWithType: kind, location: at, modifierFlags: 0usize,
                                 timestamp: now(), windowNumber: number, context: std::ptr::null::<AnyObject>(),
-                                characters: &*chars, charactersIgnoringModifiers: &*chars, isARepeat: false, keyCode: code]
+                                characters: chars.as_objc_ptr(), charactersIgnoringModifiers: chars.as_objc_ptr(), isARepeat: NO, keyCode: code]
                         }
                     };
                     assert!(!made.is_null(), "NSEvent made the synthetic event");
-                    let _: () = msg_send![app, postEvent: made, atStart: false];
+                    let _: () = msg_send![app, postEvent: made, atStart: NO];
                 }
             }
         });
@@ -142,19 +142,24 @@ mod mac {
 
     /// Notes when a menu starts and stops tracking, keeping the open one for `drive`.
     fn observe_menus() {
-        // SAFETY: main thread; the observer tokens are kept for the process.
-        unsafe {
-            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-            for (name, begin) in [("NSMenuDidBeginTrackingNotification", true), ("NSMenuDidEndTrackingNotification", false)] {
-                let block = block2::RcBlock::new(move |note: *mut AnyObject| {
-                    let menu: *mut AnyObject = msg_send![note, object];
-                    MENU.with(|slot| *slot.borrow_mut() = if begin { Retained::retain(menu) } else { None });
-                    TRACKING.store(begin, Ordering::SeqCst);
-                });
-                let token: Option<Retained<AnyObject>> = msg_send![center, addObserverForName: &*NSString::from_str(name),
-                    object: std::ptr::null::<AnyObject>(), queue: std::ptr::null::<AnyObject>(), usingBlock: &*block];
-                OBSERVERS.with(|o| o.borrow_mut().extend(token));
-            }
+        let center = NSNotificationCenter::default_center();
+        for (name, begin) in [("NSMenuDidBeginTrackingNotification", true), ("NSMenuDidEndTrackingNotification", false)] {
+            let block = RcBlock::new(move |note: std::ptr::NonNull<NSNotification>| {
+                let menu = if begin {
+                    // SAFETY: `NSNotificationCenter` passes a live `NSNotification` on the main thread.
+                    unsafe { note.as_ref() }.object()
+                } else {
+                    None
+                };
+                MENU.with(|slot| *slot.borrow_mut() = menu);
+                TRACKING.store(begin, Ordering::SeqCst);
+            });
+            let ns_name = NSString::from_str(name);
+            let token = autoreleasepool(|| {
+                // SAFETY: main thread; the observer tokens are kept for the process.
+                unsafe { center.add_observer_for_name(Some(&ns_name), None, None, &block) }
+            });
+            OBSERVERS.with(|o| o.borrow_mut().push(token));
         }
     }
 

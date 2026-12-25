@@ -6,7 +6,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -98,6 +100,107 @@ class WatchTests(unittest.TestCase):
             dev.watch(on_change, process, initial, {}, on_tick)
         self.assertEqual([call.args[0] for call in on_change.call_args_list], [edited, {}])
         self.assertEqual(on_tick.call_count, 5)
+
+    def test_inputs_skips_directory_entries(self):
+        (self.root / "examples/settings/subdir").mkdir(parents=True, exist_ok=True)
+        self.names.append("examples/settings/subdir")
+        collected = dev.inputs({})
+        self.assertNotIn("examples/settings/subdir", collected)
+        self.assertEqual(collected, self.fresh())
+
+
+class SubmoduleGitlinkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+
+    @staticmethod
+    def git(directory, *args):
+        dev.subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=directory,
+            capture_output=True,
+            check=True,
+        )
+
+    def init_repo(self, directory, files):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.git(directory, "init", "-q")
+        for rel, content in files.items():
+            path = directory / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, newline="\n")
+        self.git(directory, "add", ".")
+        self.git(directory, "commit", "-q", "-m", "init")
+
+    def test_nested_submodule_gitlinks_are_excluded_from_collection(self):
+        leaf = self.root / "leaf_origin"
+        self.init_repo(leaf, {
+            "Cargo.toml": '[package]\nname = "leaf"\n',
+            "src/lib.rs": "pub fn leaf() {}\n",
+        })
+
+        helper = self.root / "helper_origin"
+        self.init_repo(helper, {
+            "Cargo.toml": '[package]\nname = "helper"\n[dependencies]\nleaf = { path = "vendor/leaf" }\n',
+            "src/lib.rs": "pub fn helper() {}\n",
+        })
+        self.git(helper, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(leaf), "vendor/leaf")
+        self.git(helper, "commit", "-q", "-m", "add leaf")
+
+        app = self.root / "app"
+        self.init_repo(app, {
+            "Cargo.toml": '[package]\nname = "app"\n[dependencies]\nhelper = { path = "deps/helper" }\n',
+            "src/lib.rs": "pub fn app() {}\n",
+        })
+        self.git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(helper), "deps/helper")
+        self.git(app, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q")
+        self.git(app, "commit", "-q", "-m", "add helper")
+
+        # Uninitialized / absent-on-disk 160000 gitlink in the index must also be excluded by mode.
+        leaf_sha = dev.subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=leaf, text=True).strip()
+        self.git(app, "update-index", "--add", "--cacheinfo", f"160000,{leaf_sha},deps/uninit")
+
+        # Untracked file inside submodule should still be collected; untracked nested git repo must not poison scan.
+        (app / "deps/helper/src/extra.rs").write_text("pub fn extra() {}\n", newline="\n")
+        untracked_repo = app / "deps/untracked_repo"
+        self.init_repo(untracked_repo, {"README.md": "nested\n"})
+
+        layout = dev.external_layout(app / "Cargo.toml")
+        with patch.object(dev, "EXTERNAL", layout):
+            ext_keys = [p for p in dev.files() if p.startswith("external/")]
+            self.assertNotIn("external/deps/helper", ext_keys)
+            self.assertNotIn("external/deps/helper/vendor/leaf", ext_keys)
+            self.assertNotIn("external/deps/uninit", ext_keys)
+            self.assertNotIn("external/deps/untracked_repo", ext_keys)
+            for expected in (
+                "external/Cargo.toml",
+                "external/src/lib.rs",
+                "external/deps/helper/Cargo.toml",
+                "external/deps/helper/src/lib.rs",
+                "external/deps/helper/src/extra.rs",
+                "external/deps/helper/vendor/leaf/Cargo.toml",
+                "external/deps/helper/vendor/leaf/src/lib.rs",
+            ):
+                self.assertIn(expected, ext_keys)
+            data = dev.inputs({})
+            self.assertNotIn("external/deps/helper", data)
+            self.assertNotIn("external/deps/helper/vendor/leaf", data)
+            self.assertEqual(data["external/src/lib.rs"], b"pub fn app() {}\n")
+            self.assertEqual(data["external/deps/helper/src/lib.rs"], b"pub fn helper() {}\n")
+            self.assertEqual(data["external/deps/helper/src/extra.rs"], b"pub fn extra() {}\n")
+            self.assertEqual(data["external/deps/helper/vendor/leaf/src/lib.rs"], b"pub fn leaf() {}\n")
+
+        # Non-external ROOT listing must exclude 160000 gitlinks and nested repo dirs too.
+        with patch.object(dev, "EXTERNAL", None), patch.object(dev, "ROOT", app):
+            root_keys = dev.files()
+            self.assertNotIn("deps/helper", root_keys)
+            self.assertNotIn("deps/uninit", root_keys)
+            self.assertNotIn("deps/untracked_repo", root_keys)
+            self.assertNotIn("deps/untracked_repo/", root_keys)
+            self.assertIn("Cargo.toml", root_keys)
+            self.assertIn("src/lib.rs", root_keys)
 
 
 class ArgumentTests(unittest.TestCase):
@@ -279,6 +382,44 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(dev.workspace_key("external/app", {"external/Cargo.toml": b"[workspace]\n", "external/app/Cargo.toml": b'[package]\nworkspace = ".."\n'}), "external/Cargo.toml")
         self.assertEqual(dev.mirror_overrides("external/app", {"external/app/Cargo.toml": b'[package]\nname = "app"\n'}), {}, "a lone crate is mirrored as is")
 
+    def test_staged_workspace_prunes_members_with_crlf_headers(self):
+        for header in ("[workspace]", "  [workspace]  ", "[workspace] # comment"):
+            lf = (
+                f'{header}\n'
+                'resolver = "2"\n'
+                'members = [\n'
+                '  "app",  # staged\n'
+                '  "crates/*",\n'
+                '  "other",\n'
+                ']\n'
+                'default-members = ["app", "other"]\n'
+                'exclude = ["crates/old"]\n'
+                '\n'
+                '[workspace.dependencies]\n'
+                'ui = { path = "crates/ui" }\n'
+            )
+            crlf = lf.replace("\n", "\r\n")
+            with self.subTest(header=header):
+                lf_out = dev.staged_workspace(lf, ["app", "crates/ui", "crates/old"])
+                crlf_out = dev.staged_workspace(crlf, ["app", "crates/ui", "crates/old"])
+                self.assertEqual(crlf_out.replace("\r\n", "\n"), lf_out)
+                self.assertIn("\r\n", crlf_out)
+                parsed = dev.tomllib.loads(crlf_out)
+                self.assertEqual(parsed["workspace"]["members"], ["app", "crates/ui"])
+                self.assertEqual(parsed["workspace"]["default-members"], ["app"])
+                self.assertEqual(parsed["workspace"]["dependencies"], {"ui": {"path": "crates/ui"}})
+        # Production mirror_overrides() path decodes raw CRLF bytes without universal-newline translation.
+        data = {
+            "external/Cargo.toml": b'[workspace]\r\nmembers = ["app", "other"]\r\ndefault-members = ["app", "other"]\r\n',
+            "external/app/Cargo.toml": b'[package]\r\nname = "app"\r\n',
+        }
+        overrides = dev.mirror_overrides("external/app", data)
+        self.assertEqual(list(overrides), ["external/Cargo.toml"])
+        self.assertEqual(
+            overrides["external/Cargo.toml"],
+            b'[workspace]\r\nmembers = ["app"]\r\ndefault-members = ["app"]\r\n',
+        )
+
     def test_only_globbed_rust_files_in_the_app_crate_patch(self):
         allowed = dev.patchable("external/work/app", ["src/ui/*.rs", "src/views/**/*.rs"])
         self.assertTrue(allowed("external/work/app/src/ui/list.rs"))
@@ -308,6 +449,144 @@ class ExternalTests(unittest.TestCase):
                                      ("[!]", "[!]", True), ("[!]a]", "b", True), ("[!]a]", "]", False), ("[]]", "]", True),
                                      ("**", ".", True), ("*", ".", False), ("**/**", ".", True)]:
             self.assertEqual(dev.glob_regex(glob).match(dev.posix_str(path)) is not None, expected, (glob, path))
+
+    def test_mirror_dir_isolates_external_apps_and_packages(self):
+        for rel, body in (
+            ("alpha/Cargo.toml", '[package]\nname = "alpha"\n'),
+            ("beta/Cargo.toml", '[package]\nname = "beta"\n'),
+            ("same_a/Cargo.toml", '[package]\nname = "app"\n'),
+            ("same_b/Cargo.toml", '[package]\nname = "app"\n'),
+            ("ws_a/Cargo.toml", '[workspace]\nmembers = ["app"]\n'),
+            ("ws_a/app/Cargo.toml", '[package]\nname = "app"\n'),
+            ("ws_b/Cargo.toml", '[workspace]\nmembers = ["app"]\n'),
+            ("ws_b/app/Cargo.toml", '[package]\nname = "app"\n'),
+            ("virtual/Cargo.toml", '[workspace]\nmembers = ["a", "b"]\n'),
+        ):
+            self.write(rel, body)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        fake_root = self.root / "rune"
+        cache = self.root / "cache"
+        with patch.object(dev, "ROOT", fake_root), patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)}, clear=False):
+            alpha = dev.external_layout(self.root / "alpha/Cargo.toml")
+            beta = dev.external_layout(self.root / "beta/Cargo.toml")
+            self.assertEqual((alpha.crate, beta.crate), ("external", "external"))
+            alpha_mirror = dev.mirror_dir(alpha.crate, alpha, "alpha", "alpha")
+            self.assertNotEqual(alpha_mirror, dev.mirror_dir(beta.crate, beta, "beta", "beta"))
+
+            same_a = dev.external_layout(self.root / "same_a/Cargo.toml")
+            same_b = dev.external_layout(self.root / "same_b/Cargo.toml")
+            self.assertNotEqual(
+                dev.mirror_dir(same_a.crate, same_a, "app", "app"),
+                dev.mirror_dir(same_b.crate, same_b, "app", "app"),
+            )
+
+            ws_a = dev.external_layout(self.root / "ws_a/app/Cargo.toml")
+            ws_b = dev.external_layout(self.root / "ws_b/app/Cargo.toml")
+            self.assertEqual((ws_a.crate, ws_b.crate), ("external/app", "external/app"))
+            self.assertNotEqual(
+                dev.mirror_dir(ws_a.crate, ws_a, "app", "app"),
+                dev.mirror_dir(ws_b.crate, ws_b, "app", "app"),
+            )
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(elsewhere)
+                alpha_rel = dev.external_layout(Path("../alpha/Cargo.toml"))
+            finally:
+                os.chdir(prev_cwd)
+            self.assertEqual(dev.mirror_dir(alpha_rel.crate, alpha_rel, "alpha", "alpha"), alpha_mirror)
+
+            link = self.root / "alpha-link"
+            try:
+                os.symlink(self.root / "alpha", link, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                alpha_link = dev.external_layout(link / "Cargo.toml")
+                self.assertEqual(dev.mirror_dir(alpha_link.crate, alpha_link, "alpha", "alpha"), alpha_mirror)
+
+            self.assertEqual(dev.mirror_dir(alpha.crate, alpha, None, "alpha"), alpha_mirror)
+            self.assertNotEqual(dev.mirror_dir(alpha.crate, alpha, "other", "alpha"), alpha_mirror)
+
+            virt = dev.external_layout(self.root / "virtual/Cargo.toml")
+            self.assertNotEqual(
+                dev.mirror_dir(virt.crate, virt, "pkg-a", None),
+                dev.mirror_dir(virt.crate, virt, "pkg-b", None),
+            )
+
+            expected_staged = cache / "rune-dev" / dev.hashlib.sha256(f"{fake_root}\0external/app".encode()).hexdigest()[:12]
+            self.assertEqual(dev.mirror_dir("external/app", None, "app", "app"), expected_staged)
+            self.assertEqual(dev.mirror_dir("external/app", None, None, "app"), expected_staged)
+
+    def test_local_run_isolates_and_reuses_external_mirrors(self):
+        self.write("alpha/Cargo.toml", '[package]\nname = "alpha"\nversion = "0.1.0"\n[features]\nhot = []\n')
+        self.write("alpha/src/main.rs", "fn main() {} // alpha\n")
+        self.write("alpha/src/alpha_only.rs", "pub fn only() {}\n")
+        self.write("beta/Cargo.toml", '[package]\nname = "beta"\nversion = "0.1.0"\n[features]\nhot = []\n')
+        self.write("beta/src/main.rs", "fn main() {} // beta\n")
+        self.write("dx", "")
+        cache = self.root / "cache"
+        dx = self.root / "dx"
+        fake_root = self.root / "rune"
+        launched = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["cargo", "build"]:
+                return Mock(returncode=0)
+            if cmd[:2] == ["git", "ls-files"]:
+                raise dev.subprocess.CalledProcessError(128, cmd)
+            raise AssertionError(f"unexpected subprocess.run: {cmd!r}")
+
+        def fake_popen(cmd, **kwargs):
+            launched.append((cmd, kwargs))
+            return Mock(poll=Mock(return_value=0), returncode=0)
+
+        with patch.object(dev, "ROOT", fake_root), patch.object(dev, "EXTERNAL", None), \
+             patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache), "RUNE_DX": str(dx), "PATH": ""}, clear=False), \
+             patch.object(dev.subprocess, "run", side_effect=fake_run), \
+             patch.object(dev.subprocess, "Popen", side_effect=fake_popen):
+            for key in ("RUNE_DEV_TARGET_DIR", "RUNE_DEV_WRAP", "RUNE_DEV_STATE_FILE", "RUNE_DEV_LOCAL"):
+                os.environ.pop(key, None)
+            self.assertEqual(dev.run(["--local", "--manifest-path", str(self.root / "alpha/Cargo.toml"), "--patch", "src/main.rs", "--port", "18744"]), 0)
+            self.assertIsNone(dev.EXTERNAL)
+            self.assertEqual(dev.run(["--local", "--manifest-path", str(self.root / "beta/Cargo.toml"), "--patch", "src/main.rs", "--port", "18745"]), 0)
+            self.assertIsNone(dev.EXTERNAL)
+
+            alpha_cwd = Path(launched[0][1]["cwd"])
+            beta_cwd = Path(launched[1][1]["cwd"])
+            self.assertNotEqual(alpha_cwd, beta_cwd)
+            self.assertEqual(alpha_cwd.parent.parent, cache / "rune-dev")
+            self.assertEqual(beta_cwd.parent.parent, cache / "rune-dev")
+            self.assertEqual((alpha_cwd / "src/main.rs").read_text(), "fn main() {} // alpha\n")
+            self.assertEqual((alpha_cwd / "src/alpha_only.rs").read_text(), "pub fn only() {}\n")
+            self.assertEqual((beta_cwd / "src/main.rs").read_text(), "fn main() {} // beta\n")
+
+            (self.root / "alpha/src/alpha_only.rs").unlink()
+            self.assertEqual(dev.run(["--local", "--manifest-path", str(self.root / "alpha/Cargo.toml"), "--patch", "src/main.rs", "--port", "18746"]), 0)
+            self.assertEqual(Path(launched[2][1]["cwd"]), alpha_cwd)
+            self.assertFalse((alpha_cwd / "src/alpha_only.rs").exists())
+            self.assertEqual((alpha_cwd / "src/main.rs").read_text(), "fn main() {} // alpha\n")
+            self.assertEqual((beta_cwd / "src/main.rs").read_text(), "fn main() {} // beta\n")
+
+        # Staged run ignores and restores any pre-existing EXTERNAL state.
+        staged_root = self.root / "staged"
+        self.write("staged/.rune-dev-files.json", json.dumps(["external/Cargo.toml", "external/src/main.rs"]))
+        self.write("staged/external/Cargo.toml", '[package]\nname = "staged"\n[features]\nhot = []\n')
+        self.write("staged/external/src/main.rs", "fn main() {} // staged\n")
+        stale = dev.external_layout(self.root / "alpha/Cargo.toml")
+        with patch.object(dev, "ROOT", staged_root), patch.object(dev, "EXTERNAL", stale), \
+             patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache), "RUNE_DX": str(dx), "PATH": ""}, clear=False), \
+             patch.object(dev.subprocess, "run", side_effect=fake_run), \
+             patch.object(dev.subprocess, "Popen", side_effect=fake_popen):
+            for key in ("RUNE_DEV_TARGET_DIR", "RUNE_DEV_WRAP", "RUNE_DEV_STATE_FILE", "RUNE_DEV_LOCAL"):
+                os.environ.pop(key, None)
+            self.assertEqual(dev.run(["--local", "--manifest-path", "external/Cargo.toml", "--patch", "src/main.rs"]), 0)
+            self.assertIs(dev.EXTERNAL, stale)
+        staged_cwd = Path(launched[3][1]["cwd"])
+        expected_staged = cache / "rune-dev" / dev.hashlib.sha256(f"{staged_root}\0external".encode()).hexdigest()[:12]
+        self.assertEqual(staged_cwd, expected_staged / "external")
+        self.assertEqual((staged_cwd / "src/main.rs").read_text(), "fn main() {} // staged\n")
 
 
 def ws_frame(opcode, payload, fin=True):
@@ -581,6 +860,41 @@ class DevStateHandoffTests(unittest.TestCase):
         self.assertIsNotNone(seen_handoffs[0])
         self.assertIs(seen_handoffs[0], seen_handoffs[1])
         self.assertFalse(seen_handoffs[0].state_file.parent.exists())
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash is required to invoke scripts/rune-hot")
+class RuneHotTests(unittest.TestCase):
+    SCRIPT = str(Path(__file__).with_name("rune-hot"))
+
+    def run_hot(self, *args):
+        return subprocess.run(
+            ["bash", self.SCRIPT, *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_missing_option_value_exits_two_without_unbound_variable(self):
+        cases = [
+            ("--manifest", ("--manifest",)),
+            ("--patch", ("--patch",)),
+            ("--port", ("--port",)),
+            ("--patch", ("--manifest", "app/Cargo.toml", "--patch")),
+            ("--port", ("--manifest", "app/Cargo.toml", "--port")),
+        ]
+        for flag, args in cases:
+            with self.subTest(args=args):
+                res = self.run_hot(*args)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(res.stderr.strip(), f"rune-hot: {flag} requires a value")
+                self.assertNotIn("unbound variable", res.stderr)
+
+    def test_empty_manifest_still_reports_required(self):
+        res = self.run_hot("--manifest", "")
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr.strip(), "rune-hot: --manifest is required")
+        self.assertNotIn("unbound variable", res.stderr)
 
 
 if __name__ == "__main__":

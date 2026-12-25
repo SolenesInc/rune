@@ -6,7 +6,7 @@ fn reading(i: usize, k: u64) -> String {
 fn glyph_rects_bits(instances: &[crate::render::Instance]) -> Vec<[u32; 4]> {
     instances
         .iter()
-        .filter(|inst| inst.params[1] == crate::render::KIND_GLYPH)
+        .filter(|inst| inst.kind() == Some(crate::render::Kind::Glyph))
         .map(|inst| inst.rect.map(f32::to_bits))
         .collect()
 }
@@ -14,7 +14,7 @@ fn glyph_rects_bits(instances: &[crate::render::Instance]) -> Vec<[u32; 4]> {
 fn glyph_uvs_bits(instances: &[crate::render::Instance]) -> Vec<[u32; 4]> {
     instances
         .iter()
-        .filter(|inst| inst.params[1] == crate::render::KIND_GLYPH)
+        .filter(|inst| inst.kind() == Some(crate::render::Kind::Glyph))
         .map(|inst| inst.uv.map(f32::to_bits))
         .collect()
 }
@@ -198,13 +198,13 @@ fn tabular_live_text_handles_fallback_transitions_selectable_a11y_and_font_switc
         rt.state.prop.set(pv);
         rt.frame((step + 1) as f64 / 60.0);
 
-        let val_has_tab = rt.core().tree.nodes.iter()
+        let val_has_tab = rt.core().tree.iter_nodes()
             .find(|n| n.key.as_deref() == Some("val"))
             .unwrap()
             .cold
             .get()
             .is_some_and(|c| c.tabular_layout.is_some());
-        let prop_has_tab = rt.core().tree.nodes.iter()
+        let prop_has_tab = rt.core().tree.iter_nodes()
             .find(|n| n.key.as_deref() == Some("prop"))
             .unwrap()
             .cold
@@ -224,7 +224,7 @@ fn tabular_live_text_handles_fallback_transitions_selectable_a11y_and_font_switc
         // Selectable tabular LiveText must expose identical AccessKit TextRun geometry & value.
         let a11y_live = rt.accessibility_tree();
         let a11y_ref = fresh.accessibility_tree();
-        let run_of = |tree: &accesskit::TreeUpdate| {
+        let run_of = |tree: &rune_a11y::TreeUpdate| {
             let sel = &tree.nodes.iter().find(|(_, n)| n.author_id() == Some("sel")).unwrap().1;
             let child_id = sel.children()[0];
             let run = &tree.nodes.iter().find(|(id, _)| *id == child_id).unwrap().1;
@@ -331,5 +331,83 @@ fn tabular_live_text_survives_memo_reuse_across_commits_without_reshaping() {
         glyph_rects_bits(&rt.instances),
         glyph_rects_bits(&ref_t2.instances),
         "memo-reused + updated tabular LiveText must match full shaping bit-for-bit"
+    );
+}
+
+#[test]
+fn live_text_preserves_dynamic_element_font_features_across_ticks() {
+    struct State {
+        live: crate::LiveText,
+        plain: String,
+        rebuild: bool,
+    }
+    fn view(s: &State, _: &mut crate::Cx<State>) -> crate::El {
+        let base = crate::TextStyle::new(14.0, 400.0);
+        let label = if s.rebuild {
+            crate::text(s.plain.clone()).font(base.features("'tnum' 1"))
+        } else {
+            crate::text("000.00 bar")
+                .font(base)
+                .font_features([(*b"tnum", 1)])
+                .live_text(&s.live)
+        };
+        crate::col()
+            .size(240.0, 40.0)
+            .child(label.key("readout").size(200.0, 24.0))
+    }
+
+    let mut rt = crate::Runtime::new(
+        State {
+            live: crate::LiveText::new("000.00 bar"),
+            plain: "000.00 bar".into(),
+            rebuild: false,
+        },
+        view,
+        (240.0, 40.0),
+        crate::Env::new(true, 2.0),
+    );
+    rt.frame(0.0);
+
+    let span_right = |instances: &[crate::render::Instance]| -> f32 {
+        instances
+            .iter()
+            .filter(|inst| inst.kind() == Some(crate::render::Kind::Glyph))
+            .map(|inst| inst.rect[0] + inst.rect[2])
+            .fold(0.0_f32, f32::max)
+    };
+
+    let mut right_111 = 0.0;
+    let mut right_888 = 0.0;
+    for (step, sample) in ["111.11 bar", "888.88 bar", "456.78 bar"].into_iter().enumerate() {
+        rt.state.live.set(sample);
+        rt.frame((step + 1) as f64 / 60.0);
+        if sample.starts_with("111") {
+            right_111 = span_right(&rt.instances);
+        } else if sample.starts_with("888") {
+            right_888 = span_right(&rt.instances);
+        }
+
+        let mut fresh = crate::Runtime::new(
+            State {
+                live: crate::LiveText::new(""),
+                plain: sample.into(),
+                rebuild: true,
+            },
+            view,
+            (240.0, 40.0),
+            crate::Env::new(true, 2.0),
+        );
+        fresh.frame(0.0);
+        assert_eq!(
+            glyph_rects_bits(&rt.instances),
+            glyph_rects_bits(&fresh.instances),
+            "tick {step} ({sample}): El::font_features must stay active across single-line live_text updates"
+        );
+    }
+    // Under tabular figures (`tnum`), "111.11 bar" and "888.88 bar" advance the trailing 'r' to
+    // the exact same x position (whereas proportional digits would differ substantially).
+    assert!(
+        (right_111 - right_888).abs() < 0.01,
+        "tnum must keep '111.11 bar' ({right_111}) and '888.88 bar' ({right_888}) equal-width"
     );
 }
