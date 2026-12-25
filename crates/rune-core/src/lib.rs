@@ -33,6 +33,7 @@ pub mod headless;
 #[doc(hidden)]
 pub mod hosted_surface;
 pub mod hour_cycle;
+#[doc(hidden)] pub mod fork_input_tag;
 #[doc(hidden)]
 pub mod input_scope;
 pub mod key_code;

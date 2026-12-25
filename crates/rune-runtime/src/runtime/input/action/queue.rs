@@ -157,6 +157,8 @@ impl RuntimeCore {
     #[doc(hidden)] pub press_activation: Option<crate::PressActivation>,
     #[doc(hidden)] pub a11y_fence: Option<crate::runtime::semantic::QueuedActionFence>,
     #[doc(hidden)] pub mods_snapshot: Option<ModifiersSnapshot>,
+    /// `input_tag::current` while the action runs.
+    #[doc(hidden)] pub tag: Option<std::rc::Rc<str>>,
 }
 
 impl Queued {
@@ -172,6 +174,7 @@ impl Queued {
             press_activation: None,
             a11y_fence: None,
             mods_snapshot: None,
+            tag: rune_core::fork_input_tag::current(),
         }
     }
 }
@@ -302,6 +305,7 @@ impl ActionQueue {
             press_activation,
             a11y_fence: None,
             mods_snapshot: None,
+            tag: rune_core::fork_input_tag::current(),
         });
     }
     /// Queues an accessibility action tagged with its execution-time staleness fence.
@@ -320,6 +324,7 @@ impl ActionQueue {
             press_activation: None,
             a11y_fence: Some(fence),
             mods_snapshot: None,
+            tag: rune_core::fork_input_tag::current(),
         });
     }
     /// Marks only an outstanding (not yet followed by Space key-up) queued Space key-down as
@@ -790,6 +795,7 @@ impl IntoIterator for ActionQueue {
         press_activation: None,
         a11y_fence: None,
         mods_snapshot: None,
+        tag: rune_core::fork_input_tag::current(),
     });
     let mut out = Vec::with_capacity(queue.len() + ended.len());
     for queued in queue {

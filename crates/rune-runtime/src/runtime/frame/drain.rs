@@ -225,7 +225,7 @@ impl RuntimeCore {
                 continue;
             }
             let Queued {
-                mut action, at, input, space_suppressed, press_activation, a11y_fence, mods_snapshot,
+                mut action, at, input, space_suppressed, press_activation, a11y_fence, mods_snapshot, tag,
             } = queued;
             if let Some(gesture) = scroll_x::wheel_action_gesture(&action) {
                 self.scroll.take_draining_wheel(gesture);
@@ -341,10 +341,10 @@ impl RuntimeCore {
                 let burst_res: Result<(ActionResult, TextActionKind, bool), Action> = Err(action);
                 let (res, input, text_kind) = match burst_res {
                     Ok((res, last_kind, burst_input)) => (res, burst_input, last_kind),
-                    Err(action) => (
-                        self.run_action(app, action, press_activation, mods_snapshot, ctx.tx),
-                        input, text_kind,
-                    ),
+                    Err(action) => {
+                        let _tag = rune_core::fork_input_tag::scope(tag);
+                        (self.run_action(app, action, press_activation, mods_snapshot, ctx.tx), input, text_kind)
+                    }
                 };
                 self.record_action_result(res, input, true, ctx, #[cfg(debug_assertions)] checks);
                 ctx.deferred_text_edit = if text_kind == TextActionKind::None {

@@ -1,7 +1,7 @@
 //! `Tx::point_in`, `Tx::press_in` and `Tx::drag_in` reach the handlers inside their element, past
 //! what covers it, and leave the pointer, hover and keyboard focus where the person left them.
 
-use rune::{Cx, Drag, El, Env, Phase, Runtime, TextEdit, TextStyle, col, el, text_input};
+use rune::{Cx, Drag, El, Env, Phase, Runtime, TextEdit, TextStyle, Tx, col, el, input_tag, text_input};
 
 #[derive(Default)]
 struct S {
@@ -25,7 +25,7 @@ fn view(s: &S, _: &mut Cx<S>) -> El {
         .child(el().key("cover").pin(Some(0.0), Some(0.0), None, None).size(300.0, 300.0).on_press(|s: &mut S| s.covered += 1))
 }
 
-fn center(rt: &Runtime<S>, key: &str) -> [f32; 2] {
+fn center<T: 'static>(rt: &Runtime<T>, key: &str) -> [f32; 2] {
     let (x, y) = rt.find(key).unwrap();
     [x, y]
 }
@@ -122,4 +122,56 @@ fn an_agent_pointer_moves_inside_the_tile_alone_and_a_press_and_drag_move_it_fir
         "a press moves the pointer to its point; a drag moves it to its start, to its end with the button down, and lets go there",
     );
     assert_eq!(rt.pointer(), pointer, "the pointer stays where the person left it");
+}
+
+#[derive(Default)]
+struct Tagged {
+    heard: Vec<(&'static str, Option<String>)>,
+}
+
+fn tagged_view(_: &Tagged, _: &mut Cx<Tagged>) -> El {
+    fn hear(at: &'static str) -> impl Fn(&mut Tagged, &mut Tx) + 'static {
+        move |s, tx| s.heard.push((at, input_tag::current().map(|tag| tag.to_string())))
+    }
+    let (moved, dragged) = (hear("move"), hear("drag"));
+    col().size(300.0, 300.0).child(
+        el().key("tile").size(200.0, 100.0)
+            .child(el().key("button").size(50.0, 30.0).on_press(hear("press")))
+            .child(
+                el().key("card").size(50.0, 30.0)
+                    .on_pointer_move_local(move |s: &mut Tagged, _, tx: &mut Tx| moved(s, tx))
+                    .on_drag(move |s: &mut Tagged, _: &mut Drag, tx: &mut Tx| dragged(s, tx)),
+            ),
+    )
+}
+
+#[test]
+fn a_tag_reaches_the_handlers_of_the_input_sent_under_it_and_no_other() {
+    let mut rt = Runtime::new(Tagged::default(), tagged_view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (button, card) = (center(&rt, "button"), center(&rt, "card"));
+    let press = |rt: &mut Runtime<Tagged>| {
+        rt.pointer_down(button[0], button[1]);
+        rt.pointer_up(button[0], button[1]);
+    };
+
+    press(&mut rt);
+    rt.update(|_, tx| {
+        {
+            let _one = input_tag::scope(Some("one".into()));
+            tx.press_in("tile", button);
+        }
+        tx.press_in("tile", button);
+        let _two = input_tag::scope(Some("two".into()));
+        tx.drag_in("tile", card, [card[0] + 10.0, card[1]]);
+    });
+    assert_eq!(input_tag::current(), None, "the tag ends with its scope");
+    press(&mut rt);
+    rt.frame(1.0 / 60.0);
+
+    let presses: Vec<_> = rt.state.heard.iter().filter(|(at, _)| *at == "press").map(|(_, tag)| tag.as_deref()).collect();
+    assert_eq!(presses.iter().filter(|tag| **tag == Some("one")).count(), 1, "{presses:?}");
+    assert_eq!(presses.iter().filter(|tag| tag.is_none()).count(), 3, "the person's presses and an untagged one: {presses:?}");
+    let others: Vec<_> = rt.state.heard.iter().filter(|(at, _)| *at != "press").collect();
+    assert!(others.len() >= 5 && others.iter().all(|(_, tag)| tag.as_deref() == Some("two")), "{others:?}");
 }

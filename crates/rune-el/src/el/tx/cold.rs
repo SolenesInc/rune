@@ -232,7 +232,7 @@ tx_cold_fields! {
             /// `Tx::send_key`, in order.
             keys: Vec<crate::KeyEvent>,
             /// `Tx::point_in`, `Tx::press_in` and `Tx::drag_in`, in order.
-            agent_input: Vec<super::fork_agent_input::AgentInput>,
+            agent_input: Vec<super::fork_agent_input::TaggedInput>,
             /// `Tx::dispatch_action`, in order.
             dispatch_actions: Vec<String>,
             playground: Vec<crate::playground::Request>,

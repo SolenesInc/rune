@@ -1,10 +1,11 @@
 //! Delivers [`Tx::point_in`], [`Tx::press_in`] and [`Tx::drag_in`] to handlers without the pointer.
 
 use super::*;
-use crate::el::tx::fork_agent_input::AgentInput;
+use crate::el::tx::fork_agent_input::{AgentInput, TaggedInput};
 
 impl RuntimeCore {
-    #[doc(hidden)] pub fn queue_agent_input(&mut self, input: AgentInput) {
+    #[doc(hidden)] pub fn queue_agent_input(&mut self, TaggedInput { tag, input }: TaggedInput) {
+        let _tag = rune_core::fork_input_tag::scope(tag);
         match input {
             AgentInput::Point { within, at } => self.queue_agent_move(&within, at, false),
             AgentInput::Press { within, at } => {

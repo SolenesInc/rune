@@ -20,6 +20,8 @@ compile_error!(
 extern crate rune_window as winit;
 
 #[doc(hidden)]
+pub use rune_core::fork_input_tag as input_tag;
+#[doc(hidden)]
 pub use rune_core::tls;
 
 #[cfg(all(feature = "flat-core", not(feature = "full-runtime")))]
