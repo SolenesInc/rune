@@ -1,5 +1,5 @@
 //! An isolated element capture holds the video and external surfaces in it, at the frame each shows.
-use rune::native_surface::{ByteFrame, ColorInfo, Format};
+use rune::native_surface::{ByteFrame, ColorInfo, Format, SurfaceDraw};
 use rune::render::subtree_readback::SubtreeReadbackQueue;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{Color, Cx, El, Env, NativeSurface, Pixels, Runtime, SurfaceFit, col, el};
@@ -75,6 +75,15 @@ fn a_captured_element_shows_the_film_in_it_under_its_controls() {
     let again = renderer.capture_subtree_pixels(&gpu.device, &gpu.queue, &mut rt, "card").unwrap();
     assert_shows_the_card(&again);
     assert_eq!(draw(&gpu, &mut renderer, &mut rt), drawn, "the window draws as before the capture");
+}
+
+#[test]
+fn a_capture_shows_the_film_while_the_window_s_own_pipelines_still_compile() {
+    let Some((gpu, mut renderer, mut rt)) = window() else { return };
+    let drawn = SurfaceDraw::new(film(), [0.0, 0.0, 64.0, 64.0]);
+    renderer.build_surfaces(&gpu.device, std::slice::from_ref(&drawn), || {});
+    let shown = renderer.capture_subtree_pixels(&gpu.device, &gpu.queue, &mut rt, "card").unwrap();
+    assert_shows_the_card(&shown);
 }
 
 #[test]

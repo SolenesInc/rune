@@ -47,12 +47,18 @@ impl Renderer {
         pixels
     }
 
+    /// The window waits for the pipelines that compile on a thread of their own, and draws again. A
+    /// capture has no later frame, so it compiles them in place of that thread's.
+    ///
     /// An empty `surfaces` still prepares while the window draws surfaces, which would otherwise
     /// draw in the capture at the window's own places.
     fn prepare_captured_surfaces<S, D: SurfaceRevision>(
         &mut self, device: &rune_gpu::Device, queue: &rune_gpu::Queue, surfaces: &[SurfaceDraw<D>],
         capture: &SubtreeCapture<S>, format: rune_gpu::TextureFormat,
     ) {
+        if surfaces.iter().any(|drawn| drawn.surface.has_latest_frame()) && self.surfaces_pending() {
+            self.surfaces_building = None;
+        }
         if !surfaces.is_empty() || self.surfaces.is_some() {
             self.prepare_surfaces_for_format_generic(
                 device, queue, surfaces, capture.size, format, capture.srgb_blend, self.uploads.edr_headroom,
