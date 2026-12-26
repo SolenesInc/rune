@@ -288,6 +288,13 @@ struct ScaledDrawTarget<'a> {
     load: rune_gpu::LoadOp<rune_gpu::Color>,
 }
 
+#[cfg(feature = "media")]
+#[path = "scaled/fork_capture_surfaces.rs"]
+mod fork_capture_surfaces;
+#[cfg(feature = "media")]
+#[doc(hidden)]
+pub use fork_capture_surfaces::CaptureTarget;
+
 #[path = "scaled_pad.rs"]
 mod pad;
 

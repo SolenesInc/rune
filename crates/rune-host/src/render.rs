@@ -53,6 +53,7 @@ pub mod residency {
         )
     }
 }
+mod fork_capture_surfaces;
 #[doc(hidden)] pub mod subtree_readback;
 #[doc(hidden)] pub mod surface_alpha;
 #[cfg(not(target_arch = "wasm32"))]

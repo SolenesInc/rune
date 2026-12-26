@@ -1,5 +1,6 @@
 //! The fork's tests of `rune` (FORK.md), through its public API.
 mod fork_agent_input;
+mod fork_capture_surfaces;
 mod fork_child_exit;
 mod fork_controls_keep_focus;
 mod fork_dead_key;

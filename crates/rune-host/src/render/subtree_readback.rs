@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-#[doc(hidden)] pub type SubtreeCapture = rune_render_core::SubtreeCapture<crate::text::FontSmoothing>;
+#[doc(hidden)] pub use rune_runtime::render::SubtreeCapture;
 
 use super::{Gpu, Renderer};
 
@@ -278,11 +278,10 @@ impl SubtreeReadbackQueue {
         let srgb_target = target_format.is_srgb();
 
         if w <= req.max_dim && h <= req.max_dim {
-            let readback = target.renderer.render_subtree_to_readback(
-                &target.gpu.device,
-                &target.gpu.queue,
-                target.images,
-                target.atlas,
+            let readback = super::fork_capture_surfaces::to_readback(
+                target.renderer,
+                (&target.gpu.device, &target.gpu.queue),
+                (target.images, target.atlas),
                 req.capture,
                 target_format,
             );
