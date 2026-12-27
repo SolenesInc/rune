@@ -373,7 +373,9 @@ impl RuntimeCore {
         self.cancel_pending_keymap();
         self.cancel_pending_pastes();
         self.disarm_space_notifying(app);
-        if self.has_active_or_queued_ime_composition_for(app) {
+        // The field of an out-of-date view may edit state that is gone. Don't ask it: the queued
+        // finish builds the view first, and then asks the field that is still there.
+        if self.commit.dirty || self.has_active_or_queued_ime_composition_for(app) {
             self.finish_composition();
         }
         self.keys_lost_physical();

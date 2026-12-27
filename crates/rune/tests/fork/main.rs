@@ -6,6 +6,7 @@ mod fork_controls_keep_focus;
 mod fork_dead_key;
 mod fork_disabled_help;
 mod fork_find_links;
+mod fork_focus_loss;
 mod fork_focus_reveal;
 mod fork_grid_caret_spaces;
 mod fork_inspect;
