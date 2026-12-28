@@ -1,8 +1,8 @@
 # SolenesInc/rune, on upstream
 
 This is attn's own Rune: upstream [anomalyco/rune](https://github.com/anomalyco/rune)'s
-`dev` with only the changes attn needs and upstream lacks. This branch starts from upstream
-`080b6271e3f0d3e15b2d7c0a718265217a6a8084`; `git diff 080b6271e` is the whole difference.
+`dev` with only the changes attn needs and upstream lacks. It holds upstream through
+`05f5d0096ca6b058b94b164b87069bf0aa81d864`; `git diff 05f5d0096` is the whole difference.
 
 A change belongs here only when an app cannot do the job through Rune's public API or the raw
 window handle. Remove it, with its tests, once upstream makes it unneeded.
