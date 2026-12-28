@@ -562,6 +562,9 @@ fn prepare_retiring_node(old: &mut Node, text: &mut TextSystem, old_box: rune_la
             }
             let old_parent_slot = old_n.parent();
             let old_parent_id = old_parent_slot.and_then(|p| old.old_node(p)).map(|n| n.id);
+            if !was_removed {
+                scene.unmount_parked_id(old_n.id);
+            }
             let old_in_scene = scene.contains(old_n.id);
             let old_implicit = !old_in_scene
                 && old_n.is_implicit_static()

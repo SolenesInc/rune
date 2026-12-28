@@ -661,6 +661,60 @@ fn animated_exit_and_rapid_remount_keep_parity_and_live_count() {
 }
 
 #[test]
+fn an_exit_under_a_memo_that_unmounts_at_once_ends_with_it() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Page {
+        First,
+        Second,
+        Away,
+    }
+
+    fn view(page: &Page, _: &mut Cx<Page>) -> El {
+        let root = col().key("root").w_full().h_full();
+        if *page == Page::Away {
+            return root.child(el().key("other").size(40.0, 40.0));
+        }
+        let (name, page) = (if *page == Page::First { "first" } else { "second" }, *page);
+        let body = memo("body", page as u8, || {
+            let tile = el().key(name).size(40.0, 40.0).fill(Color::WHITE);
+            let tile = tile.children((0..MIN_PARK_LEN).map(|i| el().key(format!("part.{i}")).size(1.0, 1.0)));
+            col().w_full().h_full().child(tile)
+                .child_exit(crate::Transition::offset(-200.0, 0.0).fade_last(0.01))
+        });
+        root.child(col().key("holder").w_full().h_full().child(body))
+    }
+
+    let mut rt = Runtime::new(Page::First, view, (480.0, 360.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt.update(|page, tx| {
+        *page = Page::Second;
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.05);
+    assert!(rt.presented("first").is_some_and(|(rect, _)| rect[0] < 0.0), "first slides out");
+
+    rt.update(|page, tx| {
+        *page = Page::Away;
+        tx.instant();
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.commit.memo_reuse.parked.len(), 1, "the memo parks");
+    assert!(rt.presented("first").is_none(), "nothing draws first once the memo is gone");
+    assert!(!rt.tree.has_exiting());
+
+    rt.update(|page, tx| {
+        *page = Page::Second;
+        tx.instant();
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.commit.memo_reuse.parked.splice_count(), 1, "the memo comes back from its park");
+    assert!(rt.presented("second").is_some());
+    assert!(rt.presented("first").is_none());
+}
+
+#[test]
 fn measurement_retry_preserves_parking_and_pass2_parked_splice() {
     #[derive(Clone)]
     struct RetryState {

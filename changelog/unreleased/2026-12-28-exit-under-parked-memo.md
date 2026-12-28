@@ -1,0 +1,1 @@
+- Fixed a child still leaving a memo freezing on screen when the memo unmounted at once: it now goes with the memo.
