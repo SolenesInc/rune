@@ -13,7 +13,7 @@ struct S {
 
 fn view(s: &S, cx: &mut Cx<S>) -> El {
     if s.window_wide {
-        cx.controls_keep_focus();
+        cx.controls_preserve_focus_on_press();
     }
     col()
         .size(300.0, 100.0)
@@ -119,7 +119,7 @@ struct Recorder {
 }
 
 fn recorder_view(s: &Recorder, cx: &mut Cx<Recorder>) -> El {
-    cx.controls_keep_focus();
+    cx.controls_preserve_focus_on_press();
     col()
         .size(300.0, 100.0)
         .child(
@@ -165,7 +165,7 @@ struct Pane {
 }
 
 fn pane_view(s: &Pane, cx: &mut Cx<Pane>) -> El {
-    cx.controls_keep_focus();
+    cx.controls_preserve_focus_on_press();
     col()
         .size(300.0, 100.0)
         .child(

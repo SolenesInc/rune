@@ -6,7 +6,7 @@ fn fork_a_child_that_asked_for_no_motion_leaves_at_once_under_its_parents_child_
     fn view(shown: &bool, _: &mut Cx<bool>) -> El {
         let children = shown.then(|| [
             el().key("page").size(100.0, 100.0),
-            el().key("still").size(100.0, 100.0).transition(Transition::none()),
+            el().key("still").size(100.0, 100.0).transition(Transition::none()).keep_own_exit(),
         ]);
         rune::row().size(200.0, 100.0).child_exit(Transition::offset(-200.0, 0.0).fade_last(0.01)).children(children.into_iter().flatten())
     }

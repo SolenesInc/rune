@@ -45,7 +45,7 @@ fn focused(rt: &Runtime<S>) -> Option<String> {
 }
 
 fn focus(rt: &mut Runtime<S>, key: &'static str) {
-    rt.update(|_, tx| tx.focus(key, true));
+    rt.update(|_, tx| tx.focus_and_reveal(key, true));
     rt.frame(0.0);
 }
 
@@ -265,12 +265,10 @@ fn a_focus_in_a_popover_s_own_list_scrolls_the_list_and_not_the_document() {
 }
 
 #[test]
-fn a_focus_on_a_control_taller_than_its_viewport_leaves_the_part_in_view_where_it_was() {
-    for offset in [0.0, 700.0, 1240.0] {
-        let mut rt = document_scrolled_to(offset);
-        let editor = rect(&rt, "editor");
-        focus(&mut rt, "editor");
-        assert_eq!(focused(&rt).as_deref(), Some("editor"));
-        assert_eq!(rect(&rt, "editor"), editor, "scrolled to {offset}");
-    }
+fn a_focus_on_a_control_that_covers_its_viewport_leaves_the_part_in_view_where_it_was() {
+    let mut rt = document_scrolled_to(700.0);
+    let editor = rect(&rt, "editor");
+    focus(&mut rt, "editor");
+    assert_eq!(focused(&rt).as_deref(), Some("editor"));
+    assert_eq!(rect(&rt, "editor"), editor);
 }

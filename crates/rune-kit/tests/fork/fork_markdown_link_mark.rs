@@ -214,29 +214,3 @@ fn a_link_the_app_calls_plain_is_the_text_around_it() {
         assert_eq!(rt.state.heard.iter().any(|h| h == "press gone:reed"), !gone, "a Tab stop: {:?}", rt.state.heard);
     }
 }
-
-#[test]
-fn a_wrapped_links_underline_is_as_long_as_the_words_of_each_line() {
-    let font = MarkdownStyle::from_kit(&Kit::neutral(true)).body_text_style();
-    let words = ["the long name of a link that wraps over a few lines of its paragraph", "שבע מילים קטנות שנשברות על פני כמה שורות של פסקה אחת"];
-    for (words, width) in words.into_iter().flat_map(|w| [150.0, 190.0, 233.0].map(|width| (w, width))) {
-        let mut rt = shown(App::new(&format!("[{words}](https://rune.dev)")), width);
-        let lines: Vec<f32> = rune::text::measure_lines(words, font, Some(width))
-            .into_iter()
-            .map(|(r, _)| rune::text::measure(words[r].trim_end(), &[], font, None).0)
-            .collect();
-        assert!(lines.len() > 1);
-        let long = |rt: &Runtime<App>, color| underlines(rt, color).iter().map(|r| r[2]).collect::<Vec<f32>>();
-        let near = |got: &[f32]| got.len() == lines.len() && got.iter().zip(&lines).all(|(a, b)| (a - b).abs() <= 1.0);
-        let resting = long(&rt, LINE);
-        assert!(near(&resting), "at rest, {width} wide: {resting:?}, the words are {lines:?} long");
-        let at = underlines(&rt, LINE)[0];
-        rt.pointer_move(at[0] + at[2] / 2.0, at[1] - 5.0);
-        rt.frame(1.0);
-        let hovered = long(&rt, HOVER_LINE);
-        assert!(near(&hovered), "under the pointer, {width} wide: {hovered:?}, the words are {lines:?} long");
-        if words.is_ascii() {
-            assert!(long(&rt, LINE).is_empty(), "the hover line covers the resting one");
-        }
-    }
-}

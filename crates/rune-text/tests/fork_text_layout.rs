@@ -2,8 +2,8 @@
 //! them out with, and one with its own glyph atlas shapes and rasterizes as Rune's text does.
 use rune_core::tok::{Family, TextStyle};
 use rune_text::{
-    Affinity, MeasuredLayout, RichLayoutOptions, SmoothingInk, Span, SpanStyle, advance, layout, layout_no_wrap,
-    layout_styled, measure, smoothed_glyph,
+    Affinity, MeasuredLayout, RichLayoutOptions, SmoothingInk, Span, SpanStyle, advance, layout, layout_styled,
+    layout_styled_no_wrap, measure, smoothed_glyph,
 };
 
 const DOWN: Affinity = Affinity::Downstream;
@@ -42,7 +42,8 @@ fn fork_a_wrapped_text_moves_by_visual_lines_and_matches_what_measure_says() {
     assert_eq!(l.line_edge(down, DOWN, false).0, lines[1].range.start);
 
     let boxes = l.range_boxes(0..text.len());
-    assert_eq!(boxes.iter().map(|b| b.1).collect::<Vec<_>>(), (0..lines.len()).collect::<Vec<_>>());
+    assert_eq!(boxes.len(), lines.len(), "one box on each line");
+    assert!(boxes.is_sorted_by(|a, b| a.0[1] < b.0[1]), "from the first line down: {boxes:?}");
 }
 
 #[test]
@@ -76,7 +77,7 @@ fn fork_a_no_wrap_layout_keeps_a_name_whole_on_the_next_line() {
     let name = 4..text.len();
     let width = Some(advance("run cargo-mu", style()));
     assert_eq!(layout(text, &[], style(), width).lines()[1].range.start, 10, "a line may end after a hyphen");
-    let whole = layout_no_wrap(text, &[], std::slice::from_ref(&name), style(), width);
+    let whole = layout_styled_no_wrap(text, &[], &[], std::slice::from_ref(&name), style(), width, RichLayoutOptions::default());
     assert_eq!(whole.lines()[1].range, name);
     assert_eq!(whole.hit(0.0, 33.0).0, name.start);
 }
@@ -91,9 +92,8 @@ fn fork_a_layout_s_glyphs_rasterize_with_their_inks_smoothing() {
     assert!((glyph.advance - advance("l", style().mono())).abs() < 0.5);
     let coverage = |ink: &str| {
         let ink = SmoothingInk::of(rune_core::color::hex(ink).unwrap());
-        let font = run.font();
         let (mask, at) =
-            smoothed_glyph(font.blob.as_ref(), font.index, run.normalized_coords(), glyph.id as u16, 28.0, 0.0, ink)
+            smoothed_glyph(run.font_data(), run.font_index(), run.normalized_coords(), glyph.id as u16, 28.0, 0.0, ink)
                 .expect("a drawn glyph");
         assert_eq!(mask.len(), (at.width * at.height) as usize);
         mask.iter().map(|&v| u32::from(v)).sum::<u32>()

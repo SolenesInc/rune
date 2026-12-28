@@ -87,6 +87,7 @@ fn a_drag_across_text_inside_selects_it_though_what_holds_the_element_drags() {
     fn view(_: &D, _: &mut Cx<D>) -> El {
         col().w_full().h_full()
             .on_drag(|s: &mut D, _: &mut rune::Drag, _| s.dragged += 1)
+            .claims_drag_axis(true).claims_drag_axis_ratio(f32::INFINITY)
             .child(col().key("pane").size(200.0, 100.0).on_press_within(|_: &mut D, _: &mut Tx| {})
                 .child(text("words to select").key("words").selectable(true)))
     }

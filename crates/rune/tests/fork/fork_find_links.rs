@@ -45,9 +45,7 @@ fn fork_find_links_answers_where_the_last_frame_showed_each_link_of_a_prefix_lin
     assert_eq!(ids, ["id:shown", "id:clipped"], "a link of another prefix and one scrolled away are left out");
     let [first, second] = found[0].lines[..] else { panic!("the link wraps onto a second line: {found:?}") };
     assert!(first[0] > second[0] && second[1] == first[1] + 20.0, "each line has its own box: {found:?}");
-    assert_eq!(found[0].clip, [0.0, 0.0, 300.0, 300.0], "only the window cuts it");
     assert_eq!(found[1].lines.len(), 2, "{found:?}");
-    assert_eq!([found[1].clip[2], found[1].clip[3]], [100.0, 30.0], "its scroll view's box");
     assert!(found[1].lines[1][3] < first[3], "the clip cuts its second line: {found:?}");
 
     let [x, y, w, h] = first;

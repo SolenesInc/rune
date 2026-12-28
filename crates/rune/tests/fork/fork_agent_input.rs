@@ -1,7 +1,7 @@
 //! `Tx::point_in`, `Tx::press_in` and `Tx::drag_in` reach the handlers inside their element, past
 //! what covers it, and leave the pointer, hover and keyboard focus where the person left them.
 
-use rune::{Cx, Drag, El, Env, Phase, Runtime, TextEdit, TextStyle, Tx, col, el, input_tag, text_input};
+use rune::{Cx, Drag, El, Env, Phase, Runtime, TextEdit, TextStyle, Tx, col, el, text_input};
 
 #[derive(Default)]
 struct S {
@@ -95,7 +95,7 @@ fn an_agent_pointer_moves_inside_the_tile_alone_and_a_press_and_drag_move_it_fir
         tx.point_in("tile", [outside.0, outside.1]);
     });
     rt.frame(2.0 / 60.0);
-    assert_eq!(rt.state.heard, [("tile", 10.0, 20.0, false), ("canvas", 10.0, 20.0, false)], "the move reaches the canvas and the tile around it, under the cover, and nothing outside the tile");
+    assert_eq!(rt.state.heard, [("canvas", 10.0, 20.0, false), ("tile", 10.0, 20.0, false)], "the move reaches the canvas and the tile around it, under the cover, and nothing outside the tile");
     assert_eq!(rt.pointer(), pointer, "the pointer stays where the person left it");
     assert_eq!(rt.state.hovered, 0, "hover keeps following the person's pointer");
 
@@ -112,12 +112,12 @@ fn an_agent_pointer_moves_inside_the_tile_alone_and_a_press_and_drag_move_it_fir
         rt.state.heard,
         [
             ("tile", bx, by, false),
-            ("tile", 10.0, 20.0, false),
             ("canvas", 10.0, 20.0, false),
-            ("tile", 40.0, 25.0, true),
+            ("tile", 10.0, 20.0, false),
             ("canvas", 40.0, 25.0, true),
-            ("tile", 40.0, 25.0, false),
+            ("tile", 40.0, 25.0, true),
             ("canvas", 40.0, 25.0, false),
+            ("tile", 40.0, 25.0, false),
         ],
         "a press moves the pointer to its point; a drag moves it to its start, to its end with the button down, and lets go there",
     );
@@ -131,7 +131,7 @@ struct Tagged {
 
 fn tagged_view(_: &Tagged, _: &mut Cx<Tagged>) -> El {
     fn hear(at: &'static str) -> impl Fn(&mut Tagged, &mut Tx) + 'static {
-        move |s, tx| s.heard.push((at, input_tag::current().map(|tag| tag.to_string())))
+        move |s, tx| s.heard.push((at, tx.input_tag().map(str::to_owned)))
     }
     let (moved, dragged) = (hear("move"), hear("drag"));
     col().size(300.0, 300.0).child(
@@ -157,15 +157,13 @@ fn a_tag_reaches_the_handlers_of_the_input_sent_under_it_and_no_other() {
 
     press(&mut rt);
     rt.update(|_, tx| {
-        {
-            let _one = input_tag::scope(Some("one".into()));
-            tx.press_in("tile", button);
-        }
+        tx.set_input_tag(Some("one".into()));
         tx.press_in("tile", button);
-        let _two = input_tag::scope(Some("two".into()));
+        tx.set_input_tag(None);
+        tx.press_in("tile", button);
+        tx.set_input_tag(Some("two".into()));
         tx.drag_in("tile", card, [card[0] + 10.0, card[1]]);
     });
-    assert_eq!(input_tag::current(), None, "the tag ends with its scope");
     press(&mut rt);
     rt.frame(1.0 / 60.0);
 

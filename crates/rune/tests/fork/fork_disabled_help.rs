@@ -1,4 +1,4 @@
-//! A disabled control that is also `El::inert` keeps its tooltips.
+//! A disabled control keeps its tooltips.
 use rune::*;
 
 fn control(key: &str, x: f32) -> El {
@@ -9,9 +9,9 @@ fn control(key: &str, x: f32) -> El {
 
 fn view(_: &(), _: &mut Cx<()>) -> El {
     el().size(200.0, 40.0)
-        .child(control("disabled", 0.0).disabled(true).inert())
+        .child(control("disabled", 0.0).disabled(true))
         .child(control("inert", 50.0).inert())
-        .child(el().absolute(100.0, 0.0).size(40.0, 40.0).inert().child(control("inside", 0.0).disabled(true).inert()))
+        .child(el().absolute(100.0, 0.0).size(40.0, 40.0).inert().child(control("inside", 0.0).disabled(true)))
 }
 
 fn tooltip_at(x: f32, y: f32) -> Option<String> {
@@ -24,7 +24,7 @@ fn tooltip_at(x: f32, y: f32) -> Option<String> {
 }
 
 #[test]
-fn a_disabled_inert_control_shows_its_tooltip_and_those_inside_it() {
+fn a_disabled_control_shows_its_tooltip_and_those_inside_it() {
     assert_eq!(tooltip_at(20.0, 10.0).as_deref(), Some("disabled"));
     assert_eq!(tooltip_at(20.0, 30.0).as_deref(), Some("disabled's part"));
 }

@@ -52,7 +52,7 @@ fn fork_an_option_dead_key_runs_the_shortcut_on_its_key_and_types_nothing() {
 #[test]
 fn fork_a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_the_accent() {
     let mut rt = focused_field(true);
-    rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), composing());
+    rt.dead_key(KeyEvent { key: Key::Dead('´'), mods: option() }, PhysicalKeyCode::KeyE, Some('e'), composing());
     rt.frame(0.0);
     assert!(rt.state.opened, "the binding heard the press the input method composed");
     assert!(rt.state.field.preedit().is_none() && rt.state.field.text.is_empty(), "the field shows no accent");
@@ -62,7 +62,7 @@ fn fork_a_dead_key_that_opens_a_composition_runs_its_shortcut_first_and_drops_th
 #[test]
 fn fork_a_dead_key_no_handler_takes_composes_and_then_types_the_accented_letter() {
     let mut rt = focused_field(false);
-    rt.dead_key(PhysicalKeyCode::KeyE, option(), Some('e'), composing());
+    rt.dead_key(KeyEvent { key: Key::Dead('´'), mods: option() }, PhysicalKeyCode::KeyE, Some('e'), composing());
     rt.frame(0.0);
     assert_eq!(rt.state.field.preedit().map(|(s, _)| s), Some("´"), "the field shows the accent composing");
     assert!(!rt.core().edit.ime_reset);
