@@ -187,3 +187,5 @@ and removes the rows of the tests that pass again.
 | `scroll_bar::motion_tests::bars_that_keep_their_springs_draw_the_same_frames` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
 | `scroll_bar::tests::kept_prepend_projects_thumb_in_the_same_frame_without_retelling_observers` (rune-kit-core) | Linux | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
 | `scroll_bar::tests::kept_prepend_projects_thumb_in_the_same_frame_without_retelling_observers` (rune-kit-core) | macOS | `080b6271e` | [51454305993](https://github.com/SolenesInc/rune/actions/runs/51454305993) |
+| `layout::shape::append::tests::streamed_append_extends_trailing_span_and_handles_unclosed_lri` (rune-text) | Linux | `05f5d0096` | [52309233785](https://github.com/SolenesInc/rune/actions/runs/52309233785) |
+| `layout::shape::append::tests::streamed_append_extends_trailing_span_and_handles_unclosed_lri` (rune-text) | macOS | `05f5d0096` | [52309233785](https://github.com/SolenesInc/rune/actions/runs/52309233785) |

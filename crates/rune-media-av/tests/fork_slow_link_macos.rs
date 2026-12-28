@@ -186,12 +186,12 @@ fn main() {
         while !done() {
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "never {what}: state={:?} time={} presented={:?} seeking={} waiting={}",
+                "never {what}: state={:?} time={} presented={:?} seeking={} buffering={}",
                 clip.state(),
                 clip.time(),
                 clip.presented_time(),
                 clip.is_seeking(),
-                clip.is_waiting(),
+                clip.is_buffering(),
             );
             pump(0.005);
             let _ = clip.surface().pull_video(Clock::Display(rune_core::time::now()), wake, None);
@@ -234,10 +234,10 @@ fn main() {
     let clip = Player::url(&link.url);
     clip.seek(3.0);
     clip.play();
-    pull_until("ran out of bytes", &clip, &wake, &mut || clip.presented_time().is_some() && clip.is_waiting());
+    pull_until("ran out of bytes", &clip, &wake, &mut || clip.presented_time().is_some() && clip.is_buffering());
     assert_eq!(clip.state(), PlayerState::Playing);
     link.open();
-    pull_until("played on", &clip, &wake, &mut || !clip.is_waiting() && clip.presented_time().is_some_and(|shown| shown >= 5.0));
+    pull_until("played on", &clip, &wake, &mut || !clip.is_buffering() && clip.presented_time().is_some_and(|shown| shown >= 5.0));
     clip.pause();
-    assert!(!clip.is_waiting());
+    assert!(!clip.is_buffering());
 }
