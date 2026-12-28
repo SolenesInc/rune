@@ -297,7 +297,7 @@ impl RuntimeCore {
             && n.handlers.modal.is_none()
             && !self.is_line_widget_child(i)
             && n.text().is_some_and(|t| {
-                !t.selectable && !t.cold.links.is_empty() && t.cold.on_hover_offset.is_some()
+                !t.selectable && !t.cold.links.is_empty() && (t.cold.on_hover_offset.is_some() || !t.cold.span_hovers.is_empty())
             })
     }
 
@@ -513,7 +513,7 @@ impl RuntimeCore {
             let i = e.node_idx as usize;
             if i >= drawn_len
                 || (check_exit && self.subtree_exiting(i))
-                || (check_modal && !self.pointer_member(i))
+                || (check_modal && !self.kbd.modal_member(i))
                 || scope.is_some_and(|sc| !self.tree.contains_descendant(sc, i))
             {
                 return None;

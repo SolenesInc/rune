@@ -19,9 +19,7 @@ impl<S: 'static> Default for SharedWindowQueue<S> {
     #[doc(hidden)] pub core: Arc<SharedCore>,
     #[doc(hidden)] pub menus: crate::app::shell_hooks::MenusHub<S>,
     #[doc(hidden)] pub shortcuts: crate::app::shell_hooks::ShortcutsHub<S>,
-    updates: Mutex<Vec<Update<S>>>,
-    /// `AppHandle::inspect`, run after the updates (`app/fork_inspect.rs`).
-    inspections: Mutex<Vec<crate::app::fork_inspect::Inspection<S>>>,
+    updates: Mutex<Vec<QueuedUpdate<S>>>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     shared_windows: Mutex<SharedWindowQueue<S>>,
     #[cfg_attr(not(any(target_arch = "wasm32", test, feature = "test-hooks")), allow(dead_code))]
@@ -37,7 +35,6 @@ impl<S: 'static> Default for Shared<S> {
             menus: crate::app::shell_hooks::MenusHub::default(),
             shortcuts: crate::app::shell_hooks::ShortcutsHub::default(),
             updates: Mutex::default(),
-            inspections: Mutex::default(),
             shared_windows: Mutex::default(),
             web_islands: Mutex::default(),
             #[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
@@ -64,9 +61,52 @@ impl<S: 'static> Shared<S> {
         Requests { window_requests, updates }
     }
 
-    /// The queued updates alone; the other requests stay.
+    /// All queued updates and `AppHandle::inspect` closures in FIFO call order.
+    #[doc(hidden)] pub fn take_queued(&self) -> Vec<QueuedUpdate<S>> {
+        std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.updates))
+    }
+
+    /// The queued updates alone; the other requests stay. Any queued `AppHandle::inspect`
+    /// closures are dropped without running for hosts that cannot lend a `Runtime`.
     #[doc(hidden)] pub fn take_updates(&self) -> Vec<Update<S>> {
-        std::mem::take(&mut self.updates.lock().unwrap())
+        self.take_queued()
+            .into_iter()
+            .filter_map(|item| match item {
+                QueuedUpdate::Update(f) => Some(f),
+                QueuedUpdate::Inspect(_) => None,
+            })
+            .collect()
+    }
+
+    /// Drains queued updates and `AppHandle::inspect` closures in call order against `rt`.
+    /// Returns whether any entry changed the runtime.
+    #[doc(hidden)] pub fn drain_runtime(&self, rt: &mut crate::runtime::Runtime<S>) -> bool {
+        let mut changed = false;
+        for item in self.take_queued() {
+            match item {
+                QueuedUpdate::Update(f) => changed |= rt.update_if(f),
+                QueuedUpdate::Inspect(f) => {
+                    changed |= rt.in_turn_scope(|rt| run_inspect(rt, f));
+                }
+            }
+        }
+        changed
+    }
+
+    /// Drains pre-launch updates and `AppHandle::inspect` closures in call order on a native host.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)] pub fn drain_startup_queued(
+        &self,
+        rt: &mut crate::app::shared_runtime::HostRuntime<S>,
+        mut after: impl FnMut(),
+    ) {
+        for item in self.take_queued() {
+            match item {
+                QueuedUpdate::Update(f) => { let _ = rt.update_if(f); }
+                QueuedUpdate::Inspect(f) => { let _ = rt.inspect_runtime(f); }
+            }
+            after();
+        }
     }
 
     /// Runs the queued updates with `run`, then takes the other requests, so a window an update
@@ -138,9 +178,17 @@ impl<S: 'static> Shared<S> {
         // Only these updates’ minimizes, and only those that survive their pick callbacks, are
         // ordered here; a minimize a handler or nested callback latched is already in the machine.
         let mut minimize = None;
-        for f in self.take_updates() {
-            let (changed, ordered) = rt.update_if_ordered_dyn(OrderedDrainOp::Update(f));
-            drain_window_step(&mut minimize, after, changed, ordered);
+        for item in self.take_queued() {
+            match item {
+                QueuedUpdate::Update(f) => {
+                    let (changed, ordered) = rt.update_if_ordered_dyn(OrderedDrainOp::Update(f));
+                    drain_window_step(&mut minimize, after, changed, ordered);
+                }
+                QueuedUpdate::Inspect(f) => {
+                    let changed = rt.inspect_dyn(f);
+                    drain_window_step(&mut minimize, after, changed, None);
+                }
+            }
         }
         if let Some(hook) = on_open_args {
             for launch in self.core.take_open_args() {
@@ -172,8 +220,6 @@ impl<S: 'static> Shared<S> {
                 drain_window_step(&mut minimize, after, changed, ordered);
             }
         }
-        let inspections = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.inspections));
-        for f in inspections { after(rt.inspect_dyn(f)); }
         self.core.finish_drain_window(rt.core_mut_dyn(), minimize)
     }
 
@@ -207,26 +253,30 @@ impl<S: 'static> Shared<S> {
     #[doc(hidden)] pub fn close_host(&self) {
         self.core.close_host();
         let dropped_updates = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.updates));
-        let dropped_inspections = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.inspections));
         let dropped_islands = std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.web_islands));
         #[cfg(any(target_arch = "wasm32", test, feature = "test-hooks"))]
         self.purge_all_island_updates();
         #[cfg(not(target_arch = "wasm32"))]
         self.close_shared_windows();
-        drop((dropped_updates, dropped_inspections, dropped_islands));
+        drop((dropped_updates, dropped_islands));
+    }
+
+    #[inline(never)]
+    fn queue_item(&self, item: QueuedUpdate<S>) {
+        if self.core.is_closed() { return; }
+        let mut updates = crate::sync::lock_unpoisoned(&self.updates);
+        if self.core.is_closed() {
+            drop(updates);
+            drop(item);
+            return;
+        }
+        updates.push(item);
     }
 
     /// Queues `f` for the next `take`, as `AppHandle::update_if` does, without waking the loop.
     #[inline(never)]
     #[doc(hidden)] pub fn queue_update(&self, f: Update<S>) {
-        if self.core.is_closed() { return; }
-        let mut updates = crate::sync::lock_unpoisoned(&self.updates);
-        if self.core.is_closed() {
-            drop(updates);
-            drop(f);
-            return;
-        }
-        updates.push(f);
+        self.queue_item(QueuedUpdate::Update(f));
     }
 
     /// Queues `f` and wakes the event loop.
@@ -235,10 +285,9 @@ impl<S: 'static> Shared<S> {
         self.core.wake();
     }
 
-    /// Queues an `AppHandle::inspect` and wakes the event loop.
-    #[doc(hidden)] pub fn push_inspection(&self, f: crate::app::fork_inspect::Inspection<S>) {
-        if self.core.is_closed() { return; }
-        crate::sync::lock_unpoisoned(&self.inspections).push(f);
+    /// Queues an [`AppHandle::inspect`](crate::AppHandle::inspect) closure and wakes the event loop.
+    #[doc(hidden)] pub fn push_inspect(&self, f: Inspect<S>) {
+        self.queue_item(QueuedUpdate::Inspect(f));
         self.core.wake();
     }
 
@@ -404,9 +453,7 @@ impl<S: 'static> Shared<S> {
     /// to be drained.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub fn has_updates(&self) -> bool {
-        !self.updates.lock().unwrap().is_empty()
-            || !crate::sync::lock_unpoisoned(&self.inspections).is_empty()
-            || core_has_pending_payloads(&self.core)
+        !self.updates.lock().unwrap().is_empty() || core_has_pending_payloads(&self.core)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -520,8 +567,8 @@ trait DynDrainRuntime<S: 'static> {
         &mut self,
         op: OrderedDrainOp<'_, S>,
     ) -> (bool, Option<std::num::NonZeroU64>);
+    fn inspect_dyn(&mut self, f: Inspect<S>) -> bool;
     fn core_mut_dyn(&mut self) -> &mut crate::runtime::RuntimeCore;
-    fn inspect_dyn(&mut self, f: crate::app::fork_inspect::Inspection<S>) -> bool;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -537,13 +584,14 @@ impl<S: 'static, R: DrainRuntime<S>> DynDrainRuntime<S> for R {
         self.update_if_ordered_drain(move |s, tx| run_drain_op(op, s, tx))
     }
 
+    #[inline(never)]
+    fn inspect_dyn(&mut self, f: Inspect<S>) -> bool {
+        self.inspect_drain(f)
+    }
+
     #[inline]
     fn core_mut_dyn(&mut self) -> &mut crate::runtime::RuntimeCore {
         self.core_mut_drain()
-    }
-
-    fn inspect_dyn(&mut self, f: crate::app::fork_inspect::Inspection<S>) -> bool {
-        self.inspect_drain(f)
     }
 }
 

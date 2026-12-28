@@ -35,7 +35,7 @@ impl RuntimeCore {
         n.scroll.is_some()
             && n.scroll_axes.has(horizontal)
             && !self.subtree_exiting(i)
-            && self.pointer_allowed(i)
+            && self.allowed(i)
     }
 
     /// Configured [`crate::OverscrollBehavior`] for live node `i` on `horizontal`.
@@ -161,7 +161,7 @@ impl RuntimeCore {
                 .tree
                 .find_slot(|n| n.named(key) && within(&n.path, scope))
             {
-                return (!self.subtree_exiting(i) && self.pointer_allowed(i)).then_some(i);
+                return (!self.subtree_exiting(i) && self.allowed(i)).then_some(i);
             }
             at = self.tree.node(a).parent();
         }
@@ -282,7 +282,7 @@ impl RuntimeCore {
             let n = self.tree.node(i);
             if n.scroll.is_some()
                 && !self.subtree_exiting(i)
-                && self.pointer_allowed(i)
+                && self.allowed(i)
                 && let Some(st) = self.scroll.scrolls.get(&n.id)
             {
                 if n.scroll_axes == crate::el::ScrollAxes::X && n.scroll_edges.x_wheel {
@@ -619,7 +619,11 @@ impl RuntimeCore {
     #[doc(hidden)] pub fn set_trackpad_momentum(&mut self, on: bool) {
         let was = self.scroll.trackpad_momentum();
         self.scroll.set_trackpad_momentum(on);
-        if !on && was {
+        self.scroll.physics.set_trackpad_disabled(!on);
+        if !on {
+            self.scroll.web_wheel_phase.reset();
+        }
+        if !on && (was || self.scroll.trackpad_state().is_active()) {
             self.cancel_trackpad_pan_clamped();
         }
     }

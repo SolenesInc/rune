@@ -857,7 +857,7 @@ fn scoped_sticky_hold_allows_unrelated_subtree_shift_and_rejects_held_subtree() 
                         }),
                         fallbacks: Vec::new(),
                         explicit: false,
-                        on_screen: None,
+                        viewport_was: None,
                     },
                 ),
             ),
@@ -887,7 +887,7 @@ fn scoped_sticky_hold_allows_unrelated_subtree_shift_and_rejects_held_subtree() 
                     }),
                     fallbacks: Vec::new(),
                     explicit: false,
-                    on_screen: None,
+                    viewport_was: None,
                 },
             ),
         )

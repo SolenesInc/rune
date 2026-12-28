@@ -105,7 +105,7 @@ impl Host {
                     chrome::window_menu(&w.window, crate::runtime::WindowMenu::Keyboard, None);
                 }
             }
-            Some(crate::runtime::Unhandled::Compose(_)) | None => {}
+            None => {}
         }
     }
 }
@@ -149,6 +149,7 @@ impl Host {
         | WakeEvent::OuterFrame(_, _, _)
         | WakeEvent::Zoom(_)
         | WakeEvent::Place(_, _)
+        | WakeEvent::FullScreen(_, _)
         | WakeEvent::Level(_, _)
         | WakeEvent::ExcludeFromCapture(_, _)
         | WakeEvent::ClickThrough(_, _)

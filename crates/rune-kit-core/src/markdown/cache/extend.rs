@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::super::memo::{self, PreBlock, PreItem};
 use super::super::parser::{self, BlockMap, Cut, ParsedDoc, Source};
 use super::super::transform;
-use super::super::{Block, Dialect, InputTransform, QuoteKind, TaskState};
+use super::super::{Block, Dialect, InputTransform, TaskState};
 #[cfg(test)]
 use super::{PARSES, REPARSED_BLOCKS};
 use super::{Chunks, Meta, Parsed, bytes, code_tail, deep_tail, last_newline_after, rc_into_inner, rc_into_vec, ref_def, table_tail};
@@ -78,7 +78,7 @@ pub(super) fn plan_extend(
 /// untouched.
 #[inline(never)]
 fn replace_eof_deep_tail_last_meta(base_meta: &Meta, blocks: &[Block], maps: &[BlockMap]) -> Option<Rc<PreBlock>> {
-    enum Spine<'a> { Quote(QuoteKind, &'a PreBlock), List(Option<u64>, &'a PreBlock, &'a PreItem) }
+    enum Spine<'a> { Quote(&'a PreBlock), List(Option<u64>, &'a PreBlock, &'a PreItem) }
     if blocks.is_empty() || base_meta.len() != blocks.len() || maps.len() != blocks.len() { return None; }
     let last = blocks.len() - 1;
     let (mut b, mut m, mut pb) = (&blocks[last], &maps[last], base_meta[last].as_ref());
@@ -95,10 +95,10 @@ fn replace_eof_deep_tail_last_meta(base_meta: &Meta, blocks: &[Block], maps: &[B
                 m = item_maps.last()?;
                 pb = item_pb.inner.last()?.as_ref();
             }
-            (Block::Quote(inner), BlockMap::Quote(imaps)) => {
+            (Block::Quote(inner), BlockMap::Quote(imaps, _)) => {
                 let pb_inner = pb.inner();
                 if pb_inner.len() != inner.len() { return None; }
-                spine.push(Spine::Quote(inner.kind, pb));
+                spine.push(Spine::Quote(pb));
                 b = inner.last()?;
                 m = imaps.last()?;
                 pb = pb_inner.last()?.as_ref();
@@ -109,11 +109,11 @@ fn replace_eof_deep_tail_last_meta(base_meta: &Meta, blocks: &[Block], maps: &[B
     };
     while let Some(step) = spine.pop() {
         cur = match step {
-            Spine::Quote(kind, old_q) => {
+            Spine::Quote(old_q) => {
                 let old_inner = old_q.inner();
                 let mut children: Vec<_> = old_inner[..old_inner.len() - 1].to_vec();
                 children.push(cur);
-                memo::rebuild_quote_meta(kind, children.into_boxed_slice())
+                memo::rebuild_quote_meta(children.into_boxed_slice())
             }
             Spine::List(start, old_l, old_it) => {
                 let mut item_children: Vec<_> = old_it.inner[..old_it.inner.len() - 1].to_vec();
@@ -152,7 +152,7 @@ fn can_extend_eof_deep_tail(base: &Parsed, base_len: usize, src: &str) -> Option
     loop {
         match (b, m) {
             (Block::List { items, .. }, BlockMap::List(imaps)) => { b = items.last()?.last()?; m = imaps.last()?.last()?; }
-            (Block::Quote(inner), BlockMap::Quote(imaps)) => { b = inner.last()?; m = imaps.last()?; }
+            (Block::Quote(inner), BlockMap::Quote(imaps, _)) => { b = inner.last()?; m = imaps.last()?; }
             (Block::Para(_), BlockMap::DeepTail { .. }) => return Some((cut_start, min_cols)),
             _ => return None,
         }

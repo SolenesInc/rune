@@ -92,7 +92,6 @@ fn push_entries_front(
             press_activation: None,
             a11y_fence: None,
             mods_snapshot: entry.mods_snapshot,
-            tag: None,
         });
     }
 }
@@ -330,7 +329,6 @@ impl RuntimeCore {
                         press_activation: None,
                         a11y_fence: None,
                         mods_snapshot: entry.mods_snapshot,
-                        tag: None,
                     });
                 }
                 return Err(first_entry.action);

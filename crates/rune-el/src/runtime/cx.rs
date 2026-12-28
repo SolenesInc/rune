@@ -6,7 +6,7 @@ mod a11y_visual;
 mod clock;
 #[doc(hidden)] pub mod display_features;
 pub mod edr_headroom;
-#[doc(hidden)] pub mod keyboard_inset;
+#[doc(hidden)] pub mod input_source; #[doc(hidden)] pub mod keyboard_inset;
 mod keymap;
 mod locale;
 #[doc(hidden)] pub mod network_status;
@@ -34,7 +34,7 @@ impl Default for Env {
 /// `Cx::focus_ring`, `Cx::help_look`, `Cx::press_cursor`, `Cx::disabled_cursor`, `Cx::web_focus`,
 /// `Cx::press_on_return`, `Cx::press_on_space_release`, `Cx::tab_into_view`, `Cx::focus_into_popovers`, `Cx::option_tab`,
 /// `Cx::no_focus_rescue`, `Cx::keyboard_focus_only`, `Cx::force_focus_rings`, `Cx::mark_texts`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[doc(hidden)] pub struct ViewDefaults {
     pub foreground: Option<Color>,
     #[doc(hidden)] pub focus_ring: Option<crate::el::Outline>,
@@ -48,13 +48,9 @@ impl Default for Env {
     #[doc(hidden)] pub focus_into_popovers: bool,
     pub option_tab: bool,
     #[doc(hidden)] pub no_focus_rescue: bool,
-    /// `Cx::controls_keep_focus`.
-    pub controls_keep_focus: bool,
-    /// `Cx::labelled_buttons_keep_text`.
-    pub labelled_buttons_keep_text: bool,
-    pub keyboard_focus_only: bool, pub keyboard_shift: KeyboardShift,
+    pub keyboard_focus_only: bool, pub controls_preserve_focus_on_press: bool, pub labelled_buttons_keep_text: bool, pub keyboard_shift: KeyboardShift,
     #[doc(hidden)] pub force_focus_rings: bool,
-    pub marks: Rc<[super::TextMark]>,
+    pub marks: Rc<[super::TextMark]>, #[doc(hidden)] pub default_transition: Option<rune_motion::Transition>,
 }
 
 pub use rune_core::Waker;
@@ -138,6 +134,7 @@ impl PrimaryPointer {
     #[doc(hidden)] pub system_languages: Option<Rc<[String]>>,
     pub system_hour_cycle: Option<crate::HourCycle>,
     #[doc(hidden)] pub system_reduced_motion: bool,
+    #[doc(hidden)] pub natural_scrolling: Option<bool>,
     pub double_click_interval: f64,
     #[doc(hidden)] pub pointer_locked: bool,
     pub window_focused: bool, pub window_focused_read: std::cell::Cell<bool>,
@@ -168,7 +165,7 @@ impl PrimaryPointer {
     pub edr_headroom_read: std::cell::Cell<bool>,
     #[doc(hidden)] pub shader_statuses: shader_status::ShaderStatusCell,
     pub shader_status_reads: std::cell::RefCell<Vec<u64>>,
-    #[doc(hidden)] pub network_status: Rc<std::cell::Cell<crate::NetworkStatus>>, #[doc(hidden)] pub network_status_read: std::cell::Cell<bool>,
+    #[doc(hidden)] pub network_status: Rc<std::cell::Cell<crate::NetworkStatus>>, #[doc(hidden)] pub network_status_read: std::cell::Cell<bool>, #[doc(hidden)] pub input_source: Rc<crate::InputSource>, #[doc(hidden)] pub input_source_gen: Rc<std::cell::Cell<u64>>, #[doc(hidden)] pub input_source_read: std::cell::Cell<bool>,
     pub clock_generation: Rc<std::cell::Cell<u64>>, pub clock_generation_read: std::cell::Cell<bool>,
     #[doc(hidden)] pub shortcuts_inhibit_status: Rc<std::cell::Cell<crate::ShortcutsInhibitStatus>>, #[doc(hidden)] pub shortcuts_inhibit_status_read: std::cell::Cell<bool>, #[doc(hidden)] pub blur_allowed: Rc<std::cell::Cell<bool>>, #[doc(hidden)] pub blur_allowed_read: std::cell::Cell<bool>,
     pub wall_now_ns: Rc<std::cell::Cell<i128>>,
@@ -251,7 +248,7 @@ impl CxCore {
             (&self.wm_state_read, &other.wm_state_read), (&self.window_focused_read, &other.window_focused_read),
             (&self.primary_pointer_read, &other.primary_pointer_read),
             (&self.edr_headroom_read, &other.edr_headroom_read),
-            (&self.network_status_read, &other.network_status_read), (&self.clock_generation_read, &other.clock_generation_read), (&self.shortcuts_inhibit_status_read, &other.shortcuts_inhibit_status_read), (&self.blur_allowed_read, &other.blur_allowed_read), (&*self.keyboard_inset_read, &*other.keyboard_inset_read),
+            (&self.network_status_read, &other.network_status_read), (&self.input_source_read, &other.input_source_read), (&self.clock_generation_read, &other.clock_generation_read), (&self.shortcuts_inhibit_status_read, &other.shortcuts_inhibit_status_read), (&self.blur_allowed_read, &other.blur_allowed_read), (&*self.keyboard_inset_read, &*other.keyboard_inset_read),
         ] {
             dst.set(dst.get() || src.get());
         }
@@ -312,6 +309,7 @@ impl CxCore {
         system_increased_contrast -> bool => system_increased_contrast;
         system_reduced_transparency -> bool => system_reduced_transparency;
         system_reduced_motion -> bool => system_reduced_motion;
+        natural_scrolling -> Option<bool> => natural_scrolling;
         system_text_scale -> f32 => system_text_scale;
         large_content_viewer_enabled -> bool => large_content_viewer_enabled;
         pointer_locked -> bool => pointer_locked;
@@ -330,7 +328,6 @@ impl CxCore {
     cx_core_methods! { @flag
         force_focus_rings, web_focus, press_on_return, press_on_space_release, tab_into_view,
         focus_into_popovers, option_tab, no_focus_rescue, keyboard_focus_only,
-        controls_keep_focus, labelled_buttons_keep_text,
     }
     cx_core_methods! { @wm
         decoration_mode -> crate::DecorationMode => decoration_mode;
@@ -621,20 +618,6 @@ impl<S> Cx<S> {
         /// assert_eq!(focused.as_deref(), Some("list"));
         /// ```
         pub fn keyboard_focus_only();
-        /// A press on a control (an `on_press` element whose role is button, link, tab, checkbox,
-        /// switch, radio, combobox, tree item or grid cell) leaves focus where it was, a field
-        /// focused or nothing focused, as a macOS window's push buttons and WebKit's buttons on
-        /// macOS do. A focusable control stays in the Tab order; only a press passes it by. A press
-        /// on plain content still blurs, a text field still takes focus, and a control that owns
-        /// its keys ([`El::on_key`](crate::El::on_key) or
-        /// [`El::on_physical_input`](crate::El::on_physical_input)) still takes focus. Set it on
-        /// every run of the view.
-        pub fn controls_keep_focus();
-        /// Text inside a button that has its own label ([`El::label`](crate::El::label)) stays in the
-        /// accessibility tree unless the label already says it: a row that is one button still
-        /// reads its status and time. By default a labelled button reads as its label alone. Set it
-        /// on every run of the view.
-        pub fn labelled_buttons_keep_text();
         /// Override the host preference for this commit: travel jumps, opacity/colour briefly fade.
         pub fn reduced_motion(on: bool);
         /// Scale the window's animation clock (slow motion below 1, paused at 0). To slow or freeze
@@ -702,6 +685,10 @@ impl<S> Cx<S> {
         pub fn system_reduced_transparency() -> bool;
         /// The host's OS accessibility preference, independent of this commit's override.
         pub fn system_reduced_motion() -> bool;
+        /// Whether the OS's natural scrolling setting is on (`com.apple.swipescrolldirection` on
+        /// macOS, `None` where the platform does not expose it or headless unless set). A change
+        /// re-runs the view and its memos.
+        pub fn natural_scrolling() -> Option<bool>;
         /// The double-click interval (seconds) Rune uses to count consecutive presses
         /// ([`Tx::press_clicks`](crate::Tx::press_clicks), [`Drag::clicks`](crate::Drag::clicks))
         /// and trigger [`El::on_double_press`](crate::El::on_double_press): the OS setting on

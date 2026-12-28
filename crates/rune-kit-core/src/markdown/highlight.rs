@@ -1,9 +1,6 @@
 //! Highlighted source ranges: match and current-match paint.
 
-use super::render::Renderer;
 use super::*;
-
-pub(super) mod press;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::markdown) struct HighlightCustom {
@@ -14,7 +11,6 @@ pub(in crate::markdown) struct HighlightCustom {
     pub(in crate::markdown) radius: Option<f32>,
     pub(in crate::markdown) vpad: Option<f32>,
     pub(in crate::markdown) key: Option<String>,
-    /// See [`Highlight::strike`].
     pub(in crate::markdown) strike: bool,
 }
 
@@ -29,7 +25,7 @@ impl HighlightCustom {
             && radius.is_none()
             && vpad.is_none()
             && key.is_none()
-            && !strike
+            && !*strike
     }
 }
 
@@ -52,6 +48,18 @@ impl Highlight {
     #[inline]
     pub(in crate::markdown) fn custom(&self) -> Option<&HighlightCustom> {
         self.custom.as_deref()
+    }
+
+    #[inline]
+    pub(in crate::markdown) fn is_strike(&self) -> bool {
+        self.custom.as_deref().is_some_and(|c| c.strike)
+    }
+
+    pub(in crate::markdown) fn resolved_key_matches(&self, idx: usize, key: &str) -> bool {
+        match self.custom.as_deref().and_then(|c| c.key.as_deref()) {
+            Some(k) => k == key,
+            None => Markdown::highlight_key(idx) == key,
+        }
     }
 
     #[inline]
@@ -116,6 +124,11 @@ impl Highlight {
     /// Overrides the vertical padding above ascent and below descent on each line, in points.
     pub fn vpad(mut self, vpad: f32) -> Self {
         self.custom_mut().vpad = Some(vpad.max(0.0));
+        self
+    }
+    /// Draws a strikethrough line through the highlighted text.
+    pub fn strike(mut self) -> Self {
+        self.custom_mut().strike = true;
         self
     }
     /// Sets a key for [`Tx::scroll_into_view`](rune::Tx::scroll_into_view),
@@ -246,5 +259,16 @@ mod tests {
         assert_eq!(c.radius, Some(4.0));
         assert_eq!(c.vpad, Some(1.5));
         assert_eq!(c.key.as_deref(), Some("match-0"));
+        assert!(!c.strike);
+
+        // Strike changes equality and hash (so memoised blocks redraw) without growing Highlight.
+        let struck = Highlight::new().strike();
+        assert!(struck.is_strike());
+        assert!(!plain.is_strike());
+        assert_ne!(struck, plain);
+        assert_ne!(hl_hash(&struck), hl_hash(&plain));
+        assert!(struck.resolved_key_matches(3, &Markdown::highlight_key(3)));
+        assert!(full.resolved_key_matches(3, "match-0"));
+        assert!(!full.resolved_key_matches(3, &Markdown::highlight_key(3)));
     }
 }

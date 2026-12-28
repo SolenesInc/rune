@@ -45,7 +45,6 @@ pub struct InlineTextCtx<'a> {
     images_disjoint: bool,
     list_depth: u32,
     quoted: bool,
-    quote_ink: bool,
     streaming: bool,
     selectable: bool,
 }
@@ -100,12 +99,6 @@ impl<'a> InlineTextCtx<'a> {
     /// Whether this block sits inside a block quote.
     pub fn in_quote(&self) -> bool {
         self.quoted
-    }
-
-    /// Whether this block takes a block quote's own text colour, where the style sets one. A GFM
-    /// alert and a `<details>` block are quotes that keep the text's.
-    pub fn in_quote_ink(&self) -> bool {
-        self.quote_ink
     }
 
     /// Whether [`Markdown::streaming`] is enabled on this render.
@@ -592,11 +585,9 @@ impl Renderer<'_> {
     /// Whether settled blocks, list items, table rows, and streaming chunks may stay memoised
     /// under the active [`Markdown::on_inline_text`] configuration.
     pub(in crate::markdown) fn can_memo_inline_text(&self) -> bool {
-        !self.presses_highlights()
-            && self
-                .inline_text
-                .as_ref()
-                .is_none_or(|w| w.memo_key(self.inline_text_key).is_some())
+        self.inline_text
+            .as_ref()
+            .is_none_or(|w| w.memo_key(self.inline_text_key).is_some())
     }
 
     /// Hashes [`Markdown::on_inline_text`] identity and explicit key into a memo digest.
@@ -637,7 +628,6 @@ impl Renderer<'_> {
             images_disjoint,
             list_depth: flow.lists,
             quoted: flow.quoted,
-            quote_ink: flow.ink.is_some(),
             streaming: self.streaming,
             selectable: self.selectable,
         };

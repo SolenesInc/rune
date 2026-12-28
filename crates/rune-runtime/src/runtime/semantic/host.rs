@@ -106,6 +106,7 @@ impl<'a> SemanticHost<'a> {
         self.core
             .set_differentiate_without_color(crate::runtime::host_hooks::differentiate_without_color());
         self.core.set_invert_colors(crate::runtime::host_hooks::invert_colors());
+        self.core.set_natural_scrolling(crate::runtime::host_hooks::natural_scrolling());
         !was_dirty && self.core.commit.dirty
     }
 
@@ -116,6 +117,7 @@ impl<'a> SemanticHost<'a> {
 
     #[inline(always)]
     #[doc(hidden)] pub fn queue_a11y_press(&mut self, path: String, fence: QueuedActionFence) {
+        self.core.queue_press_finish_ime();
         self.core.queue_a11y_press_fenced(path, fence);
     }
 
@@ -131,6 +133,7 @@ impl<'a> SemanticHost<'a> {
 
     #[inline(always)]
     #[doc(hidden)] pub fn queue_a11y_link(&mut self, path: String, link: usize, fence: QueuedActionFence) {
+        self.core.queue_press_finish_ime();
         self.core.queue_a11y_link_fenced(path, link, fence);
     }
 
@@ -206,10 +209,13 @@ impl<'a> SemanticHost<'a> {
         self.core.with_focused(app, cause, f, tx)
     }
 
-    /// Shows the element at `path` through every scroll viewport around it on the next frame, as
-    /// focus moving to it does (`scroll/fork_focus_reveal.rs`).
-    #[doc(hidden)] pub fn reveal_through_viewports(&mut self, path: &str) {
-        self.core.kbd.focus_reveal = Some(path.to_owned());
+    #[doc(hidden)] pub fn copy_or_cut_focused(
+        &mut self,
+        app: &mut dyn AppDriver,
+        cut: bool,
+        tx: &mut Tx,
+    ) -> bool {
+        self.core.copy_or_cut_focused(app, cut, tx)
     }
 
     #[inline(always)]

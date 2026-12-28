@@ -9,12 +9,14 @@ use super::{Decoded, Native};
 use crate::native_surface::{ByteFrame, ColorInfo, Format, Orient};
 #[cfg(feature = "ogg-audio")]
 use crate::video::foreign;
+use crate::video::source::looks_like_hls_url;
 use crate::video::thumbnails::{DecodedFrame, ThumbnailPrecision};
 use crate::video::{DEFAULT_FRAME, Kind, MediaSource, Meta, VirtualFrameRequest, VirtualPicture};
 #[cfg(target_os = "macos")]
 use rune_objc::av_foundation::AVURLAssetShouldSupportAliasDataReferencesKey;
 use rune_objc::av_foundation::{
-    AVAsset, AVAssetImageGenerator, AVAssetReferenceRestrictions, AVAssetTrack, AVMediaTypeAudio,
+    AVAsset, AVAssetImageGenerator, AVAssetReferenceRestrictions, AVAssetTrack,
+    AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio,
     AVMediaTypeVideo, AVURLAsset, AVURLAssetReferenceRestrictionsKey,
 };
 use rune_objc::core_graphics::{
@@ -112,7 +114,8 @@ fn url(source: &MediaSource) -> Result<Retained<NSURL>, String> {
                 return Err(format!("not a file: {}", path.display()));
             }
             let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-            Ok(NSURL::file_url_with_path(&NSString::from_str(&path.to_string_lossy())))
+            NSURL::file_url_with_path(&NSString::from_str(&path.to_string_lossy()))
+                .ok_or_else(|| format!("invalid file path: {}", path.display()))
         }
         MediaSource::Stream(stream) => {
             Err(format!("in-memory {} media is opened by its stream loader", stream.ext()))
@@ -192,10 +195,22 @@ pub(super) fn asset(source: &MediaSource, headers: &[(String, String)]) -> Resul
     Ok(StreamAsset::plain(unsafe { AVURLAsset::with_url_options(&url, Some(&options)) }))
 }
 
+/// Whether `source` is an HLS playlist URL whose tracks AVFoundation populates only once an
+/// `AVPlayerItem` loads it.
+pub(super) fn is_hls_source(source: &MediaSource) -> bool {
+    matches!(source, MediaSource::Url(url) if looks_like_hls_url(url))
+}
+
 /// Opens a clip and reads its facts, blocking. Audio AVFoundation can't read plays from a WAV
 /// decoded from it: up front for a foreign extension, or when its own asset has no audio track
 /// and its bytes are Ogg or WebM.
 pub(super) fn open(source: &MediaSource, headers: &[(String, String)], kind: Kind, decoded: &Decoded) -> Result<(StreamAsset, Meta), String> {
+    // AVFoundation lists an HLS playlist's tracks only after an AVPlayerItem loads it, so skip the
+    // eager track check and let the ready player item report duration, size, or the load error.
+    if is_hls_source(source) {
+        let meta = Meta { duration: f64::NAN, size: None, frame: None, sound: kind == Kind::Audio };
+        return Ok((asset(source, headers)?, meta));
+    }
     let opened = |asset: StreamAsset| meta(&asset, kind).map(|meta| (asset, meta));
     #[cfg(feature = "ogg-audio")]
     {
@@ -404,6 +419,43 @@ pub(super) fn has_sound(asset: &AVAsset) -> bool {
     unsafe { first_track(asset, AVMediaTypeAudio) }.is_some()
 }
 
+/// Whether the first video track carries an alpha channel (such as HEVC-with-Alpha `.mov`).
+/// Blocks until tracks load; free once an item using the asset is ready to play.
+pub(super) fn has_alpha(asset: &AVAsset) -> bool {
+    // SAFETY: `AVMediaTypeVideo` is an immutable static AVFoundation `NSString *` constant.
+    let Some(track) = (unsafe { first_track(asset, AVMediaTypeVideo) }) else {
+        return false;
+    };
+    // SAFETY: `AVMediaCharacteristicContainsAlphaChannel` is an immutable static AVFoundation
+    // `NSString *` constant (macOS 10.15+ / iOS 13+).
+    let Some(alpha) = (unsafe { NSString::retain_ptr(AVMediaCharacteristicContainsAlphaChannel) }) else {
+        return false;
+    };
+    track.has_media_characteristic(&alpha)
+}
+
+/// Converts premultiplied 8-bit BGRA bytes to straight alpha in place, matching `ByteFrame`'s
+/// `Format::Bgra` contract in `video.wgsl`. Opaque pixels (`a == 255`) are untouched.
+pub(super) fn unpremultiply_bgra(bytes: &mut [u8]) {
+    for px in bytes.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a == 255 {
+            continue;
+        }
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            continue;
+        }
+        let a_u32 = u32::from(a);
+        for c in &mut px[..3] {
+            let v = (u32::from(*c) * 255 + a_u32 / 2) / a_u32;
+            *c = v.min(255) as u8;
+        }
+    }
+}
+
 /// How the first video track's buffers turn upright. Blocks until tracks load; free once an
 /// item using the asset is ready to play.
 pub(super) fn orient(asset: &AVAsset) -> Orient {
@@ -461,11 +513,13 @@ fn draw_cgimage(image: &CGImage, info: u32) -> Result<(u32, u32, Vec<u8>, ColorG
     Ok((w as u32, h as u32, bytes, gamut))
 }
 
-/// Draws a decoded image into BGRA bytes (opaque, so premultiplied equals straight), preserving
-/// Display P3 primaries for wide-gamut sources.
+/// Draws a decoded image into straight-alpha BGRA bytes (unpremultiplying any translucent pixels
+/// to match `ByteFrame`'s `Format::Bgra` contract), preserving Display P3 primaries for wide-gamut
+/// sources.
 pub(super) fn bgra(image: &CGImage) -> Result<ByteFrame, String> {
     let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
-    let (width, height, bytes, gamut) = draw_cgimage(image, info)?;
+    let (width, height, mut bytes, gamut) = draw_cgimage(image, info)?;
+    unpremultiply_bgra(&mut bytes);
     Ok(ByteFrame {
         width,
         height,

@@ -6,7 +6,6 @@
 #[doc(hidden)] pub mod element_path;
 #[doc(hidden)] pub mod elements;
 #[doc(hidden)] pub mod field_lines;
-#[doc(hidden)] pub mod fork_shown_link;
 #[doc(hidden)] pub mod help_look;
 #[doc(hidden)] pub mod highlight_reads;
 #[doc(hidden)] pub mod image_menu;
@@ -42,10 +41,9 @@ pub use cx::{
     note_shader_read, safe_area_insets, with_provided,
 };
 pub use element_path::{child_path, path_segment};
-pub use elements::{ElementInfo, LayoutNode, ResolvedTextStyle};
+pub use elements::{ElementInfo, LayoutNode, ResolvedTextStyle, ShownLink};
 pub use elements::text_hit::TextHit;
-pub use field_lines::TextLine;
-pub use fork_shown_link::ShownLink;
+pub use field_lines::{TextCaretGeometry, TextLine};
 pub use help_look::HelpLook;
 pub use highlight_reads::{HighlightAnchor, HighlightLayout, HighlightLayoutBatch, HighlightLayoutQuery};
 #[doc(hidden)] pub use highlight_reads::{HighlightReadFn, HighlightReadRequest};

@@ -82,7 +82,7 @@ const TERMINATE_LATER: usize = 2;
 
 /// Captures the quit reason synchronously from
 /// `NSAppleEventManager.sharedAppleEventManager().currentAppleEvent`.
-pub(super) fn current_quit_reason() -> QuitReason {
+fn current_quit_reason() -> QuitReason {
     // SAFETY: called on the main thread inside `applicationShouldTerminate:`;
     // `sharedAppleEventManager` and `currentAppleEvent` are standard Foundation selectors.
     autoreleasepool(|| unsafe {
@@ -106,6 +106,9 @@ fn should_terminate() -> usize {
 
 fn terminate_reply() -> usize {
     let reason = current_quit_reason();
+    if let Some(code) = super::nested::on_should_terminate(reason) {
+        return code;
+    }
     let effects = request::send(ConsentEvent::OsQuitRequested {
         has_hooks: request::has_mac_terminate_hooks(),
         quitting: super::quitting(),

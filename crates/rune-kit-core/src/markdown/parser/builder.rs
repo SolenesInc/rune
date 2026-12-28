@@ -2,8 +2,6 @@
 //! runs, and image lifting.
 
 use super::super::*;
-use super::footnote::Footnote;
-use super::html::HtmlBlock;
 use super::{BlockMap, Cut, Source, SpanMap, Tail};
 
 /// Maximum open HTML elements under `<body>` in Blink's HTML parser (`kMaximumHTMLParserDOMTreeDepth`
@@ -75,10 +73,7 @@ pub(super) struct TableContainer {
 
 pub(super) enum Container {
     Root,
-    Quote(QuoteKind),
-    /// A `<details>` block, whether its tag says `open`, and the tag's source bytes.
-    Details { open: bool, tag: Range<usize> },
-    Footnote(Box<Footnote>),
+    Quote(super::map::QuoteMeta),
     List {
         ordered: bool,
         start: u64,
@@ -135,15 +130,8 @@ pub(super) struct Builder {
     pub(super) image_dests: Vec<(String, String)>,
     pub(super) skip_cell: bool,
     pub(super) tail: Tail,
-    /// The HTML block being read.
-    pub(super) html: Option<HtmlBlock>,
-    /// `<details>` blocks opened past the nesting bounds, which read as their parent's blocks.
-    pub(super) merged_details: usize,
-    /// The footnotes defined so far, in the source's order.
-    pub(super) footnotes: Vec<Footnote>,
-    /// The labels of the footnotes marked so far, in the order of their first marks: a
-    /// footnote's number is its place here.
-    pub(super) noted: Vec<String>,
+    pub(super) next_details: usize,
+    pub(super) in_summary: Option<String>,
 }
 
 impl Builder {
@@ -170,10 +158,8 @@ impl Builder {
             image_dests: Vec::new(),
             skip_cell: false,
             tail: Tail::None,
-            html: None,
-            merged_details: 0,
-            footnotes: Vec::new(),
-            noted: Vec::new(),
+            next_details: 0,
+            in_summary: None,
         }
     }
 
@@ -212,7 +198,7 @@ impl Builder {
                 .iter()
                 .enumerate()
                 .map(|(idx, (c, _, _))| match c {
-                    Container::Quote(_) | Container::Details { .. } | Container::Footnote(_) => 2,
+                    Container::Quote(_) => 2,
                     // A top-level streaming list (> 32 items) adds `g{}` + `c{}` chunk wrappers.
                     Container::List { .. } => if idx == 0 { 3 } else { 1 },
                     Container::Item(_) => 2,
@@ -397,9 +383,7 @@ impl Builder {
             Container::List { ordered, start, items, item_maps } => {
                 self.push(Block::List { start: ordered.then_some(start), items }, BlockMap::List(item_maps));
             }
-            Container::Quote(kind) => self.push(Block::Quote(Quote { kind, blocks }), BlockMap::Quote(maps)),
-            Container::Details { open, tag } => self.push_details(open, tag, blocks, maps),
-            Container::Footnote(note) => self.push_footnote(*note, blocks, maps),
+            Container::Quote(alert) => self.push(Block::Quote(blocks), BlockMap::Quote(maps, alert)),
             Container::Table(tc) => {
                 let TableContainer { table: mut t, mut cells, head, mut rows, mut cell_maps, .. } = *tc;
                 if !cells.is_empty() {

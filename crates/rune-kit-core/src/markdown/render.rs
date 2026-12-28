@@ -11,17 +11,16 @@ mod inline;
 mod source_copy;
 
 pub(crate) use blocks::WINDOW_BLOCKS_MIN;
-pub(in crate::markdown) use blocks::math as window_math;
+pub(in crate::markdown) use blocks::{ProseCap, math as window_math};
 #[cfg(test)]
 pub(in crate::markdown) use blocks::{estimate_top_block_height, style_estimates_digest};
-pub(in crate::markdown) use blocks::{Place, SPAN_KEY};
 pub(super) use chunks::{ChunkIndex, GROUP_BLOCKS, LEAF_SIZE};
 #[cfg(test)]
 pub(super) use chunks::{memo_lookups, reset_memo_lookups};
-pub(super) use code::{VerifiedCodeStream, VerifiedStream, code_overflows, tab_pads};
+pub(super) use code::{VerifiedCodeStream, VerifiedStream, code_overflows};
 #[cfg(test)]
 pub(super) use code::{diff_line_builds, reset_diff_line_builds};
-pub use hyphens::code_hyphens;
+pub(super) use hyphens::apply_inline_code_hyphens;
 pub(super) use inline::{clear_streamed_greedy_doc, doc_tail_para_closed, greedy_doc_id, has_streamed_greedy_doc};
 #[cfg(test)]
 pub(super) use inline::{ParaJustify, atoms as atoms_of, capture_para_justifies, tail_para_closed};
@@ -92,6 +91,9 @@ pub(super) struct Renderer<'a> {
     pub(super) task_base: usize,
     /// The next of `tasks`, advanced at each list item in document order.
     pub(super) next_task: Cell<usize>,
+    /// Written ordered-list item numbers indexed by document-wide `task_idx`, populated only when
+    /// [`Markdown::preserve_list_numbers`] is enabled and an ordered list is present.
+    pub(super) list_numbers: Option<Rc<Vec<Option<u64>>>>,
     pub(super) current_block_key: RefCell<Rc<str>>,
     /// Current top-level block index being rendered (used to key streaming tail paragraphs).
     pub(super) current_top_block: Cell<usize>,
@@ -142,6 +144,17 @@ impl Renderer<'_> {
     }
 
     #[inline]
+    pub(super) fn list_item_number(&self, start: Option<u64>, k: usize, task_idx: usize) -> Option<u64> {
+        let base = start?;
+        if let Some(nums) = &self.list_numbers
+            && let Some(Some(written)) = nums.get(task_idx)
+        {
+            return Some(*written);
+        }
+        Some(base.saturating_add(k as u64))
+    }
+
+    #[inline]
     pub(super) fn sources_slice(&self, at: usize, len: usize) -> Option<&[Source]> {
         let rel = at.checked_sub(self.source_base)?;
         self.sources.get(rel..rel.checked_add(len)?)
@@ -173,8 +186,6 @@ pub(super) struct Flow {
     pub(super) quoted: bool,
     /// How much narrower than the text column they are: list indents and quote rules.
     pub(super) inset: f32,
-    /// Where the prose measure ends, from the column's start, in a block that keeps one.
-    pub(super) measure_end: Option<f32>,
     /// The columns a nested list's copied markers are indented by (`"  - "` under `"- "`).
     pub(super) cols: usize,
     /// The marker a copy puts before the paragraph that opens a list item, its indent, and the
@@ -271,7 +282,7 @@ pub(super) fn margins(b: &Block, s: &MarkdownStyle) -> (f32, f32) {
         }
         Block::Code { .. } | Block::Diff(_) | Block::Mermaid(_) => (s.code_margin[0], s.code_margin[1]),
         Block::List { .. } => (s.block_margin[0][0], s.block_margin[0][1]),
-        Block::Quote(quote) => quote::margins(quote, s),
+        Block::Quote(_) => (s.block_margin[1][0], s.block_margin[1][1]),
         Block::Rule => (s.block_margin[2][0], s.block_margin[2][1]),
         Block::Table(_) => (s.table_margin[0], s.table_margin[1]),
         Block::Image { .. } => (s.image_margin[0], s.image_margin[1]),
@@ -291,7 +302,7 @@ pub(super) fn collapsed(b: &Block, s: &MarkdownStyle, i: usize, in_item: bool) -
 fn own_margins(b: &Block, s: &MarkdownStyle, i: usize, in_item: bool) -> (f32, f32) {
     match b {
         Block::Para(_) if in_item => (if i == 0 { 0.0 } else { 8.0 }, if i == 0 { 0.0 } else { 12.0 }),
-        Block::List { .. } if in_item => (4.0, 4.0),
+        Block::List { .. } if in_item => (s.list_nested_margin[0], s.list_nested_margin[1]),
         _ => margins(b, s),
     }
 }
@@ -301,7 +312,7 @@ fn collapsed_top(mut b: &Block, s: &MarkdownStyle, mut i: usize, mut in_item: bo
     loop {
         top = top.max(own_margins(b, s, i, in_item).0);
         match b {
-            Block::Quote(inner) if inner.kind == QuoteKind::Plain => match inner.first() {
+            Block::Quote(inner) => match inner.first() {
                 Some(f) => (b, i, in_item) = (f, 0, false),
                 None => return top,
             },
@@ -319,7 +330,7 @@ fn collapsed_bottom(mut b: &Block, s: &MarkdownStyle, mut i: usize, mut in_item:
     loop {
         bot = bot.max(own_margins(b, s, i, in_item).1);
         match b {
-            Block::Quote(inner) if inner.kind == QuoteKind::Plain => match inner.last() {
+            Block::Quote(inner) => match inner.last() {
                 Some(l) => (b, i, in_item) = (l, inner.len() - 1, false),
                 None => return bot,
             },
@@ -430,6 +441,7 @@ pub(super) fn test_renderer<'a>(
         tasks,
         task_base: 0,
         next_task: Cell::new(0),
+        list_numbers: None,
         current_block_key: RefCell::new("b0".into()),
         current_top_block: Cell::new(0),
         doc_id: None,

@@ -101,14 +101,6 @@ impl AVPlayerItem {
         unsafe { msg_send![self.as_objc_ptr(), duration] }
     }
 
-    /// Returns whether playback has consumed all the buffered media
-    /// (`-[AVPlayerItem isPlaybackBufferEmpty]`).
-    #[inline]
-    pub fn is_playback_buffer_empty(&self) -> bool {
-        // SAFETY: `self` is a valid `AVPlayerItem`.
-        from_objc_bool(unsafe { msg_send![self.as_objc_ptr(), isPlaybackBufferEmpty] })
-    }
-
     /// Returns the item's current time (`-[AVPlayerItem currentTime]`; requires `core-media`).
     #[cfg(feature = "core-media")]
     #[inline]
@@ -122,6 +114,15 @@ impl AVPlayerItem {
     pub fn presentation_size(&self) -> CGSize {
         // SAFETY: `self` is a valid `AVPlayerItem`.
         unsafe { msg_send![self.as_objc_ptr(), presentationSize] }
+    }
+
+    /// Returns `true` if playback has consumed all buffered media and will stall
+    /// or end (`-[AVPlayerItem isPlaybackBufferEmpty]`).
+    #[inline]
+    pub fn is_playback_buffer_empty(&self) -> bool {
+        // SAFETY: `self` is a valid `AVPlayerItem`.
+        let ok: BOOL = unsafe { msg_send![self.as_objc_ptr(), isPlaybackBufferEmpty] };
+        from_objc_bool(ok)
     }
 
     /// Returns `true` if stepping forward is supported (`-[AVPlayerItem canStepForward]`).

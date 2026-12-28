@@ -1,197 +1,503 @@
-//! Where each text a [`Markdown`] draws sits in its document, and which text and bytes a
-//! selection covers.
+//! Document-place tracking and [`SelectedText`](rune::SelectedText) resolution for [`Rendered`].
 
 use std::ops::Range;
 
-use rune::SelectedText;
+use super::super::{Block, BlockMap, Source, SpanMap};
+use super::{RenderedBlock, visible};
 
-use super::{Rendered, Shown};
-use crate::markdown::render::{rendered_keys, tab_pads};
-use crate::markdown::{Markdown, SpanMap, bidi};
-
-/// One step down a document to a text: a block among its siblings, or the list item or table
-/// cell that holds it. A quote's blocks follow its own block, and so do a `<details>` block's,
-/// whose first is its summary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// One step from a Markdown document's root down to a [`Rendered::texts`](super::Rendered::texts)
+/// entry, returned by [`Rendered::place`](super::Rendered::place).
+///
+/// Block quotes nest [`TextStep::Block`] directly inside the outer block's [`TextStep::Block`].
 #[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextStep {
+    /// Zero-based block index inside the document root, a list item, or a block quote.
     Block(usize),
+    /// Zero-based item index inside a list block.
     Item(usize),
-    /// A table's header row.
+    /// The header row of a table block.
     Head,
-    /// A table's body row.
+    /// Zero-based body row index inside a table block.
     Row(usize),
+    /// Zero-based cell index inside a table header or body row.
     Cell(usize),
 }
 
-/// What [`Rendered`] knows of the document that was drawn.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Document {
-    /// The keys of the top-level blocks, when the app sets some.
-    names: Vec<String>,
-    sources: Vec<Range<usize>>,
+/// `(shown_pad_start, pad_len, cumulative_pad_including_this)` for non-monospace 4-column tab
+/// expansion, matching `render/code.rs::prepare_code_spans`.
+type TabPad = (u32, u32, u32);
+
+/// `(raw_start, raw_end, vis_start)` mapping bytes of a parsed `Inline::text` / code string (which
+/// may contain unmapped inline-code padding or BiDi isolate marks) into `RenderedBlock::text`.
+type RawSpan = (u32, u32, u32);
+
+#[derive(Clone, Debug)]
+pub(super) struct DiffLine {
+    raw_start: u32,
+    raw_len: u32,
+    expanded_len: u32,
+    tabs: Box<[TabPad]>,
 }
 
-/// Where a text sits, and how its drawn bytes differ from its visible ones.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Placed {
-    at: Vec<TextStep>,
-    /// Drawn bytes the document doesn't have: direction marks, and spaces that pad a tab.
-    added: Vec<Range<usize>>,
-    /// Bytes that are drawn but come from no source, such as the room around inline code.
-    unsourced: Vec<Range<usize>>,
-    /// Where each line of a diff starts, and one past its end. Each line draws as its own text.
-    lines: Vec<usize>,
+#[derive(Clone, Debug)]
+pub(super) enum DrawnMap {
+    /// Drawn bytes equal `RenderedBlock::text` bytes 1:1.
+    Identity,
+    /// Drawn bytes contain unmapped gaps (inline-code padding, isolate marks) omitted from `vis`.
+    Spans(Box<[RawSpan]>),
+    /// Code block (or fallback Mermaid fence) that may have non-monospace tab padding.
+    Code {
+        raw_len: u32,
+        expanded_len: u32,
+        tabs: Box<[TabPad]>,
+        spans: Box<[RawSpan]>,
+    },
+    /// Diff block drawn as one selectable text element per line (`l0`, `l1`, ...).
+    Diff {
+        lines: Box<[DiffLine]>,
+        spans: Box<[RawSpan]>,
+    },
 }
 
-/// `at` without the bytes of `ranges` before it.
-fn without(at: usize, ranges: &[Range<usize>]) -> usize {
-    at - ranges.iter().map(|r| r.end.min(at).saturating_sub(r.start)).sum::<usize>()
+#[derive(Clone, Debug)]
+pub(super) enum PlaceNode {
+    None,
+    Leaf(usize),
+    Diff(usize),
+    Quote(Vec<PlaceNode>),
+    List(Vec<Vec<PlaceNode>>),
+    Table {
+        head: Vec<Option<usize>>,
+        rows: Vec<Vec<Option<usize>>>,
+    },
 }
 
-impl Placed {
-    /// `font` is the code blocks'.
-    pub(super) fn new(at: &[TextStep], text: &str, map: &SpanMap, shown: Shown<'_>, font: rune::TextStyle) -> Self {
-        let added = match shown {
-            Shown::Inline(inl) => {
-                let mut marks: Vec<usize> = bidi::inline_dir_and_units(inl).1.into_iter().flat_map(|r| [r.start, r.end]).collect();
-                marks.sort_unstable();
-                // Each mark is three bytes.
-                marks.into_iter().enumerate().map(|(n, at)| at + 3 * n..at + 3 * n + 3).collect()
+/// Computes non-overlapping, document-order top-level block source byte ranges from `starts`.
+pub(super) fn build_block_sources(starts: &[usize], src_len: usize) -> Vec<Range<usize>> {
+    let mut out = Vec::with_capacity(starts.len());
+    let mut prev_end = 0usize;
+    for (i, &raw_start) in starts.iter().enumerate() {
+        let start = raw_start.min(src_len).max(prev_end);
+        let end = starts
+            .get(i + 1)
+            .copied()
+            .unwrap_or(src_len)
+            .min(src_len)
+            .max(start);
+        out.push(start..end);
+        prev_end = end;
+    }
+    out
+}
+
+fn compute_tab_pads(text: &str) -> (u32, Box<[TabPad]>) {
+    if !text.contains('\t') {
+        return (text.len() as u32, Box::new([]));
+    }
+    let mut tabs = Vec::new();
+    let mut shown_len = 0usize;
+    let mut total_pad = 0usize;
+    let mut col = 0usize;
+    for c in text.chars() {
+        if c == '\t' {
+            let pad = 3 - col % 4;
+            if pad > 0 {
+                total_pad += pad;
+                tabs.push(((shown_len + 1) as u32, pad as u32, total_pad as u32));
             }
-            Shown::Alt => Vec::new(),
-            Shown::Code | Shown::Diff | Shown::Mermaid => tab_pads(text, font),
-        };
-        let mut unsourced = Vec::new();
-        let mut end = 0;
-        for out in map.0.iter().map(|e| e.out()) {
-            if out.start > end {
-                unsourced.push(end..out.start);
-            }
-            end = end.max(out.end);
-        }
-        let lines = if shown == Shown::Diff {
-            std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).chain([text.len() + 1]).collect()
+            shown_len += 1 + pad;
+            col += 1 + pad;
         } else {
-            Vec::new()
-        };
-        Placed { at: at.to_vec(), added, unsourced, lines }
+            col = if c == '\n' { 0 } else { col + 1 };
+            shown_len += c.len_utf8();
+        }
     }
+    (shown_len as u32, tabs.into_boxed_slice())
+}
 
-    /// The visible bytes under `drawn`, bytes of the drawn text or of its line `line`.
-    fn visible(&self, line: Option<usize>, drawn: Range<usize>) -> Option<Range<usize>> {
-        let (start, end) = match line.filter(|_| !self.lines.is_empty()) {
-            Some(n) => (*self.lines.get(n)?, *self.lines.get(n + 1)? - 1),
-            None if self.lines.is_empty() => (0, usize::MAX),
-            None => return None,
-        };
-        // The line's start with the padding of the lines before it.
-        let before = self.added.iter().take_while(|r| without(r.start, &self.added) <= start).map(Range::len).sum::<usize>();
-        let visible = |at: usize| without(without(start + before + at, &self.added).min(end), &self.unsourced);
-        Some(visible(drawn.start)..visible(drawn.end))
+fn unexpand_tab_offset(drawn: usize, tabs: &[TabPad]) -> usize {
+    let idx = tabs.partition_point(|&(pad_start, _, _)| (pad_start as usize) <= drawn);
+    if idx == 0 {
+        return drawn;
+    }
+    let (pad_start, pad_len, total) = tabs[idx - 1];
+    let (ps, pl, tot) = (pad_start as usize, pad_len as usize, total as usize);
+    let prev_total = tot - pl;
+    if drawn < ps + pl {
+        ps - prev_total
+    } else {
+        drawn - tot
     }
 }
 
-impl Markdown {
-    /// The texts this draws, as [`Rendered::new`] reads them, that also know where they sit:
-    /// [`Rendered::text_at`] finds the text and bytes a selected piece covers, and
-    /// [`Rendered::source_ranges`] the source of those bytes, which [`Self::highlights`] takes
-    /// back. It reads the document as drawing does, with this one's dialect, transform, text
-    /// links, block keys and streaming. A [`Self::link_pill`] draws bytes this can't see, so
-    /// offsets after one are off.
-    ///
-    /// ```
-    /// # use rune_kit_core::{Markdown, markdown::TextStep};
-    /// let drawn = Markdown::new("# Title\n\n- one\n- two").rendered();
-    /// assert_eq!(drawn.texts().collect::<Vec<_>>(), ["Title", "one", "two"]);
-    /// assert_eq!(drawn.place(2), [TextStep::Block(1), TextStep::Item(1), TextStep::Block(0)]);
-    /// ```
-    pub fn rendered(&self) -> Rendered {
-        let src = self.src.as_str();
-        let ((blocks, sources, _, starts, maps), _, _, _, keys) = self.prepare_document(src, false, self.text_links.is_some());
-        // The kit's own code font is monospaced, which pads no tab.
-        let font = self.style.as_ref().map_or_else(|| rune::TextStyle::new(1.0, 400.0).family(rune::Family::Mono), |s| s.code_block);
-        let ends = starts.iter().skip(1).copied().chain([src.len()]);
-        Rendered {
-            document: Document {
-                names: if keys.is_empty() { Vec::new() } else { rendered_keys(blocks.len(), &keys) },
-                sources: starts.iter().zip(ends).map(|(&a, b)| a..a + src.get(a..b).map_or(0, |s| s.trim_end().len())).collect(),
-            },
-            ..Rendered::read(src, &blocks, &sources, &maps, Some(font))
+fn build_raw_spans(text: &str, map: &SpanMap) -> Box<[RawSpan]> {
+    let contiguous = !map.0.is_empty()
+        && map.0[0].out_start == 0
+        && map.0[map.0.len() - 1].out_end as usize == text.len()
+        && map.0.windows(2).all(|w| w[0].out_end == w[1].out_start);
+    if contiguous {
+        return Box::new([]);
+    }
+    let mut spans = Vec::with_capacity(map.0.len());
+    let mut vis_pos = 0u32;
+    for e in &map.0 {
+        let out_r = e.out();
+        if let Some(slice) = text.get(out_r.clone()) && !slice.is_empty() {
+            spans.push((out_r.start as u32, out_r.end as u32, vis_pos));
+            vis_pos += slice.len() as u32;
+        }
+    }
+    spans.into_boxed_slice()
+}
+
+fn map_raw_to_vis(vis: &str, spans: &[RawSpan], raw: Range<usize>) -> Range<usize> {
+    let (mut v0, mut v1) = if spans.is_empty() {
+        (raw.start.min(vis.len()), raw.end.min(vis.len()))
+    } else {
+        let si = spans.partition_point(|&(_, re, _)| (re as usize) <= raw.start);
+        let v0 = match spans.get(si) {
+            Some(&(rs, _, vs)) => {
+                let (rs, vs) = (rs as usize, vs as usize);
+                if raw.start <= rs { vs } else { vs + (raw.start - rs) }
+            }
+            None => vis.len(),
+        };
+        let ei = spans.partition_point(|&(rs, _, _)| (rs as usize) < raw.end);
+        let v1 = if ei == 0 {
+            0
+        } else {
+            let (rs, re, vs) = spans[ei - 1];
+            let (rs, re, vs) = (rs as usize, re as usize, vs as usize);
+            if raw.end >= re { vs + (re - rs) } else { vs + (raw.end - rs) }
+        };
+        (v0.min(vis.len()), v1.min(vis.len()))
+    };
+    v0 = vis.floor_char_boundary(v0);
+    v1 = vis.ceil_char_boundary(v1);
+    if v1 < v0 {
+        v1 = v0;
+    }
+    v0..v1
+}
+
+#[derive(Clone, Copy)]
+enum LeafKind {
+    Inline,
+    Code,
+    Diff,
+}
+
+fn push_leaf(
+    src: &str,
+    text: &str,
+    map: &SpanMap,
+    kind: LeafKind,
+    is_mermaid: bool,
+    place: &[TextStep],
+    out: &mut Vec<RenderedBlock>,
+) -> Option<usize> {
+    #[cfg(not(feature = "mermaid"))]
+    let _ = is_mermaid;
+    let (vis, segments) = visible(src, text, map)?;
+    let spans = build_raw_spans(text, map);
+    let drawn = match kind {
+        LeafKind::Inline => {
+            if spans.is_empty() { DrawnMap::Identity } else { DrawnMap::Spans(spans) }
+        }
+        LeafKind::Code => {
+            let (expanded_len, tabs) = compute_tab_pads(text);
+            if tabs.is_empty() && spans.is_empty() {
+                DrawnMap::Identity
+            } else {
+                DrawnMap::Code { raw_len: text.len() as u32, expanded_len, tabs, spans }
+            }
+        }
+        LeafKind::Diff => {
+            let mut lines = Vec::new();
+            let mut line_start = 0usize;
+            for raw_line in text.split('\n') {
+                let raw_len = raw_line.len();
+                let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                let (expanded_len, tabs) = compute_tab_pads(line);
+                lines.push(DiffLine {
+                    raw_start: line_start as u32,
+                    raw_len: line.len() as u32,
+                    expanded_len,
+                    tabs,
+                });
+                line_start += raw_len + 1;
+            }
+            DrawnMap::Diff { lines: lines.into_boxed_slice(), spans }
+        }
+    };
+    let idx = out.len();
+    out.push(RenderedBlock {
+        text: vis.into_owned(),
+        segments,
+        place: place.to_vec().into_boxed_slice(),
+        drawn,
+        #[cfg(feature = "mermaid")]
+        is_mermaid,
+    });
+    Some(idx)
+}
+
+pub(super) fn collect_blocks(
+    src: &str,
+    blocks: &[Block],
+    sources: &[Source],
+    next_source: &mut usize,
+    maps: &[BlockMap],
+    place: &mut Vec<TextStep>,
+    out: &mut Vec<RenderedBlock>,
+) -> Vec<PlaceNode> {
+    let empty = &BlockMap::None;
+    let mut nodes = Vec::with_capacity(blocks.len());
+    for (bi, (b, map)) in blocks.iter().zip(maps.iter().chain(std::iter::repeat(empty))).enumerate() {
+        place.push(TextStep::Block(bi));
+        let node = match (b, map) {
+            (Block::Para(inl) | Block::Heading(_, inl), BlockMap::Inline(m)) => {
+                push_leaf(src, &inl.text, m, LeafKind::Inline, false, place, out)
+                    .map_or(PlaceNode::None, PlaceNode::Leaf)
+            }
+            (Block::Para(inl), BlockMap::DeepTail { map, .. }) => {
+                push_leaf(src, &inl.text, map, LeafKind::Code, false, place, out)
+                    .map_or(PlaceNode::None, PlaceNode::Leaf)
+            }
+            (Block::Image { alt, .. }, BlockMap::Inline(m)) => {
+                push_leaf(src, alt, m, LeafKind::Inline, false, place, out)
+                    .map_or(PlaceNode::None, PlaceNode::Leaf)
+            }
+            (Block::Code(code), BlockMap::Code(m)) => {
+                let n = *next_source;
+                *next_source += 1;
+                if super::skip_math_code(sources, n, code) {
+                    PlaceNode::None
+                } else {
+                    push_leaf(src, code, m, LeafKind::Code, false, place, out)
+                        .map_or(PlaceNode::None, PlaceNode::Leaf)
+                }
+            }
+            (Block::Diff(code), BlockMap::Diff { map: m, .. } | BlockMap::Code(m)) => {
+                push_leaf(src, code, m, LeafKind::Diff, false, place, out)
+                    .map_or(PlaceNode::None, PlaceNode::Diff)
+            }
+            (Block::Mermaid(code), BlockMap::Code(m)) => {
+                *next_source += 1;
+                if super::skip_mermaid_code(code) {
+                    PlaceNode::None
+                } else {
+                    push_leaf(src, code, m, LeafKind::Code, true, place, out)
+                        .map_or(PlaceNode::None, PlaceNode::Leaf)
+                }
+            }
+            (Block::Table(t), BlockMap::Table(tm)) => {
+                let mut head = Vec::with_capacity(t.head.len());
+                place.push(TextStep::Head);
+                for (ci, (cell, cm)) in t.head.iter().zip(&tm.head).enumerate() {
+                    place.push(TextStep::Cell(ci));
+                    head.push(push_leaf(src, &cell.text, cm, LeafKind::Inline, false, place, out));
+                    place.pop();
+                }
+                place.pop();
+                let mut rows = Vec::with_capacity(t.rows.len());
+                for (ri, (row, rmaps)) in t.rows.iter().zip(&tm.rows).enumerate() {
+                    place.push(TextStep::Row(ri));
+                    let mut r_out = Vec::with_capacity(row.len());
+                    for (ci, (cell, cm)) in row.iter().zip(rmaps).enumerate() {
+                        place.push(TextStep::Cell(ci));
+                        r_out.push(push_leaf(src, &cell.text, cm, LeafKind::Inline, false, place, out));
+                        place.pop();
+                    }
+                    place.pop();
+                    rows.push(r_out);
+                }
+                PlaceNode::Table { head, rows }
+            }
+            (Block::List { items, .. }, BlockMap::List(item_maps)) => {
+                let mut list_nodes = Vec::with_capacity(items.len());
+                for (ii, (item, imap)) in items.iter().zip(item_maps).enumerate() {
+                    place.push(TextStep::Item(ii));
+                    list_nodes.push(collect_blocks(src, item, sources, next_source, imap, place, out));
+                    place.pop();
+                }
+                PlaceNode::List(list_nodes)
+            }
+            (Block::Quote(inner), BlockMap::Quote(inner_maps, _)) => {
+                PlaceNode::Quote(collect_blocks(src, inner, sources, next_source, inner_maps, place, out))
+            }
+            (Block::Code(_) | Block::Mermaid(_), _) => {
+                *next_source += 1;
+                PlaceNode::None
+            }
+            _ => PlaceNode::None,
+        };
+        place.pop();
+        nodes.push(node);
+    }
+    nodes
+}
+
+fn parse_prefixed(seg: &str, prefix: &str) -> Option<usize> {
+    let digits = seg.strip_prefix(prefix)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn strip_chunk_prefix(path: &str) -> &str {
+    let Some((g, rest)) = path.split_once('/') else { return path };
+    if parse_prefixed(g, "g").is_none() {
+        return path;
+    }
+    let Some((c, tail)) = rest.split_once('/') else { return path };
+    if parse_prefixed(c, "c").is_none() {
+        return path;
+    }
+    tail
+}
+
+fn match_named_block<'a>(names: &[String], rel: &'a str) -> Option<(usize, &'a str)> {
+    let (idx, key) = names
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| {
+            rel == k.as_str() || rel.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('/'))
+        })
+        .max_by_key(|(_, k)| k.len())?;
+    let tail = rel.strip_prefix(key.as_str()).unwrap_or("");
+    Some((idx, tail.strip_prefix('/').unwrap_or(tail)))
+}
+
+fn resolve_top_block<'a>(names: &[String], rel: &'a str) -> Option<(usize, &'a str)> {
+    if !names.is_empty() {
+        if let Some(hit) = match_named_block(names, rel) {
+            return Some(hit);
+        }
+        if let Some(after_win) = rel.strip_prefix("vblocks/")
+            && let Some(hit) = match_named_block(names, after_win)
+        {
+            return Some(hit);
+        }
+        let after_win = rel.strip_prefix("vblocks/").unwrap_or(rel);
+        let stripped = strip_chunk_prefix(after_win);
+        if stripped.len() != after_win.len() {
+            return match_named_block(names, stripped);
+        }
+        return None;
+    }
+    let after_win = rel.strip_prefix("vblocks/").unwrap_or(rel);
+    let stripped = strip_chunk_prefix(after_win);
+    let (head, tail) = stripped.split_once('/').unwrap_or((stripped, ""));
+    Some((parse_prefixed(head, "b")?, tail))
+}
+
+fn resolve_node(mut cur: &PlaceNode, rest: &str) -> Option<(usize, Option<usize>)> {
+    let mut segs = rest.split('/').filter(|s| !s.is_empty());
+    loop {
+        match cur {
+            PlaceNode::None => return None,
+            PlaceNode::Leaf(idx) => {
+                if segs.any(|s| s == "more" || s == "placeholder") {
+                    return None;
+                }
+                return Some((*idx, None));
+            }
+            PlaceNode::Diff(idx) => {
+                let line = segs.find_map(|s| parse_prefixed(s, "l"));
+                return Some((*idx, line));
+            }
+            PlaceNode::Quote(children) => {
+                let idx = loop {
+                    let seg = segs.next()?;
+                    if matches!(seg, "alert-title" | "details-summary" | "details-title" | "details-mark") {
+                        return None;
+                    }
+                    if let Some(b) = parse_prefixed(seg, "b") {
+                        break b;
+                    }
+                };
+                cur = children.get(idx)?;
+            }
+            PlaceNode::List(items) => {
+                let item_idx = segs.find_map(|s| parse_prefixed(s, "i"))?;
+                let blk_idx = segs.find_map(|s| parse_prefixed(s, "b"))?;
+                cur = items.get(item_idx)?.get(blk_idx)?;
+            }
+            PlaceNode::Table { head, rows } => {
+                let cells = loop {
+                    let seg = segs.next()?;
+                    if seg == "trunc" {
+                        return None;
+                    }
+                    if seg == "th" {
+                        break head.as_slice();
+                    }
+                    if let Some(r) = parse_prefixed(seg, "r").or_else(|| parse_prefixed(seg, "vr")) {
+                        break rows.get(r)?.as_slice();
+                    }
+                };
+                let col_idx = segs.find_map(|s| parse_prefixed(s, "c"))?;
+                return cells.get(col_idx).copied().flatten().map(|idx| (idx, None));
+            }
         }
     }
 }
 
-impl Rendered {
-    /// Where the text at `index` in [`Self::texts`] sits, from its top-level block down. Empty
-    /// unless [`Markdown::rendered`] made this.
-    pub fn place(&self, index: usize) -> &[TextStep] {
-        self.blocks.get(index).map_or(&[], |b| &b.placed.at)
-    }
-
-    /// The source bytes of each top-level block, from the start of its first line to the end of
-    /// its last, fences and markers included. Empty unless [`Markdown::rendered`] made this.
-    pub fn block_sources(&self) -> &[Range<usize>] {
-        &self.document.sources
-    }
-
-    /// The text that `piece` of a selection is in, by its index in [`Self::texts`], and the
-    /// bytes of it that are selected. `root` is the path of the element
-    /// [`Markdown::build`](crate::Markdown::build) made, or empty when `piece`'s path is
-    /// relative to it, as in [`El::selection_copy`](rune::El::selection_copy). A line of a diff
-    /// is bytes of the diff's one text. `None` for a piece outside `root`, for text the document
-    /// has no source for, and unless [`Markdown::rendered`] made this.
-    pub fn text_at(&self, root: &str, piece: &SelectedText) -> Option<(usize, Range<usize>)> {
-        let path = if root.is_empty() { piece.path() } else { piece.path().strip_prefix(root)?.strip_prefix('/')? };
-        let (top, rest) = self.top_block(path)?;
-        let (mut at, mut line) = (vec![TextStep::Block(top)], None);
-        for seg in rest.split('/') {
-            let number = |prefix: char| seg.strip_prefix(prefix).and_then(|n| n.parse().ok());
-            let in_row = matches!(at.last(), Some(TextStep::Head | TextStep::Row(_)));
-            if seg == "th" {
-                at.push(TextStep::Head);
-            } else if let Some(n) = number('b') {
-                at.push(TextStep::Block(n));
-            } else if let Some(n) = number('i') {
-                at.push(TextStep::Item(n));
-            } else if let Some(n) = number('r') {
-                at.push(TextStep::Row(n));
-            } else if let Some(n) = number('c').filter(|_| in_row) {
-                at.push(TextStep::Cell(n));
-            } else if let Some(n) = number('l') {
-                line = Some(n);
-            } else if seg == "deep-tail" {
-                // Blocks nested too deep to draw show as pieces of one text.
-                return None;
-            }
+pub(super) fn resolve_text_at(
+    blocks: &[RenderedBlock],
+    tree: &[PlaceNode],
+    names: &[String],
+    root: &str,
+    piece: &rune::SelectedText,
+) -> Option<(usize, Range<usize>)> {
+    let path = piece.path();
+    let rel = if root.is_empty() {
+        path
+    } else {
+        let prefix = root.strip_suffix('/').unwrap_or(root);
+        let after = path.strip_prefix(prefix)?;
+        after.strip_prefix('/')?
+    };
+    let (block_idx, tail) = resolve_top_block(names, rel)?;
+    let (text_idx, diff_line) = resolve_node(tree.get(block_idx)?, tail)?;
+    let entry = blocks.get(text_idx)?;
+    let drawn_range = piece.range();
+    let piece_len = piece.len();
+    let vis_range = match &entry.drawn {
+        DrawnMap::Identity => map_raw_to_vis(&entry.text, &[], drawn_range),
+        DrawnMap::Spans(spans) => map_raw_to_vis(&entry.text, spans, drawn_range),
+        DrawnMap::Code { raw_len, expanded_len, tabs, spans } => {
+            let expanded = *expanded_len > *raw_len && piece_len == *expanded_len as usize;
+            let raw = if expanded {
+                unexpand_tab_offset(drawn_range.start, tabs)..unexpand_tab_offset(drawn_range.end, tabs)
+            } else {
+                drawn_range
+            };
+            map_raw_to_vis(&entry.text, spans, raw)
         }
-        let index = self.blocks.iter().position(|b| b.placed.at == at)?;
-        let block = &self.blocks[index];
-        let range = block.placed.visible(line, piece.range())?;
-        block.text.get(range.clone())?;
-        Some((index, range))
-    }
-
-    /// The top-level block `path` is in, and the rest of the path.
-    fn top_block<'a>(&self, path: &'a str) -> Option<(usize, &'a str)> {
-        let mut path = path.strip_prefix("vblocks/").unwrap_or(path);
-        if !self.document.names.is_empty() {
-            // The longest key that is the path or its first segments: an app's key may hold a `/`.
-            let names = self.document.names.iter().enumerate();
-            return names
-                .filter_map(|(i, name)| Some((i, name.len(), path.strip_prefix(name.as_str())?)))
-                .filter(|(_, _, rest)| rest.is_empty() || rest.starts_with('/'))
-                .max_by_key(|(_, len, _)| *len)
-                .map(|(i, _, rest)| (i, rest));
+        DrawnMap::Diff { lines, spans } => {
+            let line = lines.get(diff_line?)?;
+            let base = line.raw_start as usize;
+            let rlen = line.raw_len as usize;
+            let raw = if rlen == 0 {
+                base..base
+            } else {
+                let expanded = line.expanded_len > line.raw_len && piece_len == line.expanded_len as usize;
+                let (a, b) = if expanded {
+                    (
+                        unexpand_tab_offset(drawn_range.start, &line.tabs),
+                        unexpand_tab_offset(drawn_range.end, &line.tabs),
+                    )
+                } else {
+                    (drawn_range.start, drawn_range.end)
+                };
+                (base + a.min(rlen))..(base + b.min(rlen))
+            };
+            map_raw_to_vis(&entry.text, spans, raw)
         }
-        loop {
-            let (seg, rest) = path.split_once('/').unwrap_or((path, ""));
-            if let Some(i) = seg.strip_prefix('b').and_then(|n| n.parse().ok()) {
-                return Some((i, rest));
-            }
-            // A long document's blocks sit in chunks: `g0/c1/b40`.
-            seg.strip_prefix(['g', 'c'])?.parse::<usize>().ok()?;
-            path = rest;
-        }
-    }
+    };
+    Some((text_idx, vis_range))
 }

@@ -79,9 +79,7 @@ pub(super) fn emit<'a>(
                     }
                     NodeKind::BlockQuote => {
                         collect_children(&arena, first_child, &mut children);
-                        let alert = if options.contains(Options::ENABLE_GFM)
-                            || options.contains(Options::ENABLE_ALERTS)
-                        {
+                        let alert = if options.contains(Options::ENABLE_GFM) || options.contains(Options::ENABLE_ALERTS) {
                             children
                                 .iter()
                                 .copied()
