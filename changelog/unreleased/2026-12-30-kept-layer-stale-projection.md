@@ -1,0 +1,1 @@
+- Fixed translated uncached isolated layers rendering blank after a kept-layer re-render (`trim_unused` or glyph atlas invalidation): `sync_kept_layer_reuse` now refreshes the slab projection to the layer's current rect before re-encoding.

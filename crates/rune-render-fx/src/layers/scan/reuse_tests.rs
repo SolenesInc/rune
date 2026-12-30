@@ -794,3 +794,161 @@ fn spatial_id_layer_reuses_unchanged_and_invalidates_on_slot_chain_or_shrink() {
     renderer.prepare(&device, &queue, &mut atlas, &tagged_marker, size);
     assert!(renderer.layers_fx().targets[0].as_ref().unwrap().rendered_sig.is_none());
 }
+
+#[test]
+fn kept_layer_rerender_refreshes_stale_projection_after_relative_scroll_and_donor_swap() {
+    crate::install_fx_bootstrap();
+    let Some((device, queue)) = test_device_and_queue() else {
+        return;
+    };
+    crate::layers::register_layer_effects();
+    let can_readback = device.adapter_info().backend != rune_gpu::Backend::Noop;
+    let vp = (256u32, 256u32);
+    let clear = [0.0, 0.0, 0.0, 0.0];
+    let mut renderer = Renderer::new(&device, OFFSCREEN_FORMAT);
+    renderer.set_host_hooks(Some(std::sync::Arc::new(LiveHostHooks)));
+    let target = Offscreen::new(&device, vp.0, vp.1);
+    let mut atlas = rune_text::Atlas::new();
+    let images = rune_image::pixels::ImageAtlas::default();
+    let mut resident = rune_core::HashMap::default();
+
+    let render_frame = |r: &mut Renderer, atlas: &mut rune_text::Atlas, scene_id: u64, insts: &[Instance]| -> Option<Vec<u8>> {
+        r.next_instances(scene_id, None, insts);
+        r.prepare_ui(&device, &queue, atlas, insts, vp);
+        let mut enc = device.create_command_encoder(&Default::default());
+        r.draw(&mut enc, &target.view, clear);
+        if can_readback {
+            target.copy(&mut enc);
+        }
+        r.submit(&queue, enc);
+        rune_gpu::health::poll(&device, rune_gpu::PollType::wait_indefinitely()).expect("poll");
+        can_readback.then(|| target.read(&device))
+    };
+
+    let px_at = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let off = ((y * vp.0 + x) * 4) as usize;
+        [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+    };
+
+    let layer_at = |x: f32, y: f32, fill: [f32; 4], with_glyph: bool| -> Vec<Instance> {
+        let mut out = vec![
+            Instance::begin_layer(
+                [x, y, 60.0, 40.0],
+                [0.0, 0.0, vp.0 as f32, vp.1 as f32],
+                LayerSpec { opacity: 0.75, ..Default::default() },
+            ),
+            rect_inst([x, y, 60.0, 40.0], fill),
+        ];
+        if with_glyph {
+            out.push(glyph_inst([x + 6.0, y + 6.0, 12.0, 12.0]));
+        }
+        out.push(Instance::end_layer());
+        out
+    };
+
+    let green = [0.1, 0.85, 0.2, 1.0];
+    let red = [0.85, 0.15, 0.15, 1.0];
+
+    // Part 1: RELATIVE_BIT vertical scroll by dy >= layer.height, then kept-layer re-renders via
+    // `trim_unused()` and `bump_atlas_content_gen()`.
+    let scene_y0 = layer_at(20.0, 20.0, green, true);
+    let px_y0 = render_frame(&mut renderer, &mut atlas, 1, &scene_y0);
+    let sig0 = renderer.layers_fx().targets[0].as_ref().unwrap().rendered_sig.unwrap();
+    assert_ne!(sig0.flags.get() & super::LayerRenderSig::RELATIVE_BIT, 0, "layer must enter RELATIVE_BIT");
+    assert_ne!(sig0.atlas_gen, 0, "glyph-bearing layer must track atlas_gen");
+    let baseline = px_y0.as_ref().map(|buf| px_at(buf, 50, 40));
+    if let Some(base) = baseline {
+        assert!(base[1] > 100 && base[3] > 100, "initial render must draw visible green pixels, got {base:?}");
+    }
+
+    let scene_y1 = layer_at(20.0, 100.0, green, true);
+    let px_y1 = render_frame(&mut renderer, &mut atlas, 2, &scene_y1);
+    assert!(renderer.layers_fx().targets[0].as_ref().unwrap().skip_render, "scroll must reuse via RELATIVE_BIT");
+    assert_eq!(renderer.layer_stats().extra_passes, 0);
+    if let (Some(buf), Some(base)) = (px_y1.as_ref(), baseline) {
+        assert_eq!(px_at(buf, 50, 120), base, "scrolled layer must composite at y1");
+    }
+    let prepares_at_y1 = renderer.layers_fx().prepares;
+
+    renderer.trim_unused(&mut resident, &images);
+    let px_after_trim = render_frame(&mut renderer, &mut atlas, 3, &scene_y1);
+    assert_eq!(renderer.layers_fx().prepares, prepares_at_y1, "stationary frame after trim_unused stays on kept-layer path");
+    assert!(!renderer.layers_fx().targets[0].as_ref().unwrap().skip_render, "trim_unused must re-render unconfirmed target");
+    assert_eq!(renderer.layer_stats().extra_passes, 1);
+    if let (Some(buf), Some(base)) = (px_after_trim.as_ref(), baseline) {
+        assert_eq!(
+            px_at(buf, 50, 120),
+            base,
+            "kept-layer re-render after trim_unused must refresh stale slab projection to y1",
+        );
+    }
+
+    let px_after_trim_settle = render_frame(&mut renderer, &mut atlas, 4, &scene_y1);
+    assert_eq!(renderer.layers_fx().prepares, prepares_at_y1);
+    assert!(renderer.layers_fx().targets[0].as_ref().unwrap().skip_render, "settled stationary frame must stop repainting");
+    assert_eq!(renderer.layer_stats().extra_passes, 0);
+    if let (Some(buf), Some(base)) = (px_after_trim_settle.as_ref(), baseline) {
+        assert_eq!(px_at(buf, 50, 120), base);
+    }
+
+    let scene_y2 = layer_at(20.0, 180.0, green, true);
+    let px_y2 = render_frame(&mut renderer, &mut atlas, 5, &scene_y2);
+    assert!(renderer.layers_fx().targets[0].as_ref().unwrap().skip_render, "second scroll must reuse via RELATIVE_BIT");
+    assert_eq!(renderer.layer_stats().extra_passes, 0);
+    if let (Some(buf), Some(base)) = (px_y2.as_ref(), baseline) {
+        assert_eq!(px_at(buf, 50, 200), base);
+    }
+    let prepares_at_y2 = renderer.layers_fx().prepares;
+
+    renderer.layers.bump_atlas_content_gen();
+    let px_after_atlas = render_frame(&mut renderer, &mut atlas, 6, &scene_y2);
+    assert_eq!(renderer.layers_fx().prepares, prepares_at_y2, "stationary frame after atlas bump stays on kept-layer path");
+    assert!(!renderer.layers_fx().targets[0].as_ref().unwrap().skip_render, "atlas bump must re-render glyph-bearing target");
+    assert_eq!(renderer.layer_stats().extra_passes, 1);
+    if let (Some(buf), Some(base)) = (px_after_atlas.as_ref(), baseline) {
+        assert_eq!(
+            px_at(buf, 50, 200),
+            base,
+            "kept-layer re-render after atlas_content_gen bump must refresh stale slab projection to y2",
+        );
+    }
+
+    let px_after_atlas_settle = render_frame(&mut renderer, &mut atlas, 7, &scene_y2);
+    assert_eq!(renderer.layers_fx().prepares, prepares_at_y2);
+    assert!(renderer.layers_fx().targets[0].as_ref().unwrap().skip_render);
+    assert_eq!(renderer.layer_stats().extra_passes, 0);
+    if let (Some(buf), Some(base)) = (px_after_atlas_settle.as_ref(), baseline) {
+        assert_eq!(px_at(buf, 50, 200), base);
+    }
+
+    // Part 2: Pass 2 donor swap translating a glyph-bearing layer into another ordinal slot,
+    // followed by a kept-layer re-render after `bump_atlas_content_gen()`.
+    let mut pair_initial = layer_at(20.0, 20.0, red, false);
+    pair_initial.extend(layer_at(120.0, 20.0, green, true));
+    let _ = render_frame(&mut renderer, &mut atlas, 8, &pair_initial);
+    let donor_b_id = renderer.layers_fx().targets[1].as_ref().unwrap().identity;
+
+    let mut pair_swapped = layer_at(120.0, 140.0, green, true);
+    pair_swapped.extend(layer_at(20.0, 20.0, red, false));
+    let px_swapped = render_frame(&mut renderer, &mut atlas, 9, &pair_swapped);
+    assert_eq!(renderer.layers_fx().targets[0].as_ref().unwrap().identity, donor_b_id, "slot 0 must salvage donor B via Pass 2 swap");
+    assert!(renderer.layers_fx().targets[0].as_ref().unwrap().skip_render);
+    assert_eq!(renderer.layer_stats().extra_passes, 1);
+    if let (Some(buf), Some(base)) = (px_swapped.as_ref(), baseline) {
+        assert_eq!(px_at(buf, 150, 160), base);
+    }
+    let prepares_swapped = renderer.layers_fx().prepares;
+
+    renderer.layers.bump_atlas_content_gen();
+    let px_swapped_after_atlas = render_frame(&mut renderer, &mut atlas, 10, &pair_swapped);
+    assert_eq!(renderer.layers_fx().prepares, prepares_swapped);
+    assert!(!renderer.layers_fx().targets[0].as_ref().unwrap().skip_render);
+    assert!(renderer.layers_fx().targets[1].as_ref().unwrap().skip_render);
+    if let (Some(buf), Some(base)) = (px_swapped_after_atlas.as_ref(), baseline) {
+        assert_eq!(
+            px_at(buf, 150, 160),
+            base,
+            "kept-layer re-render after Pass 2 donor swap must refresh stale slab projection to swapped rect",
+        );
+    }
+}

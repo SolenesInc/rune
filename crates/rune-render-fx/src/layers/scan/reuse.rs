@@ -526,7 +526,7 @@ impl LayersScanReuseFxExt for crate::Renderer {
                         }
                     }
                     if !t.skip_render {
-                        layers.slabs.reupload_projection_if_unconfirmed(slot, ctx, &mut core.descriptor_commit);
+                        layers.slabs.write_projection_cached(slot, rect, ctx, &mut core.descriptor_commit);
                     }
                     layers.slabs.reupload_quad_if_unconfirmed(slot, ctx, &mut core.descriptor_commit);
                     if reseed {
