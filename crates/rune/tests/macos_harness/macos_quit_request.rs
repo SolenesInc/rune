@@ -21,7 +21,7 @@ mod mac {
     use rune_objc::app_kit::{NSApplication, NSApplicationActivationPolicy};
     use rune_objc::foundation::NSThread;
     use rune_objc::runtime::object_getClass;
-    use rune_objc::{AnyObject, BOOL, Class, Imp, Method, RcBlock, Retained, Sel, msg_send, sel};
+    use rune_objc::{AnyObject, BOOL, Class, Imp, Method, RcBlock, Retained, Sel, class, msg_send, sel};
     use rune::{App, AppSpec, QuitResponse, RunOptions, Tx, WindowOptions, WindowSpec, el};
 
     const CASE: &str = "RUNE_MACOS_QUIT_REQUEST_CASE";
@@ -150,6 +150,10 @@ mod mac {
             Some("open_windows_tx_quit_fast") => case_open_windows_tx_quit(false),
             Some("open_windows_terminate_now") => case_open_windows_terminate(false),
             Some("open_windows_terminate_later_allow") => case_open_windows_terminate(true),
+            Some("session_end_in_nested_loop") => case_quit_event_in_nested_loop("send_session_end"),
+            Some("user_quit_in_nested_loop") => case_quit_event_in_nested_loop("send_user_quit"),
+            Some("send_session_end") => send_quit_event(Some(b"rlgo")),
+            Some("send_user_quit") => send_quit_event(None),
             _ => parent(),
         }
     }
@@ -206,6 +210,14 @@ mod mac {
                     "QUIT_REASON=Some(Update)",
                     "MAC_REPLIES_FINAL=0",
                 ][..],
+            ),
+            (
+                "session_end_in_nested_loop",
+                &["EVENT_ANSWERED=false", "NESTED_LOOP_RETURNED", "QUIT_REASON=Some(SessionEnd)", "QUIT_RAN=1"][..],
+            ),
+            (
+                "user_quit_in_nested_loop",
+                &["EVENT_ANSWERED=true", "NESTED_LOOP_RETURNED", "QUIT_REASON=Some(User)", "QUIT_RAN=1"][..],
             ),
         ] {
             let (status, log) = run_child(case);
@@ -295,6 +307,93 @@ mod mac {
             let ns = check_hidden_app();
             eprintln!("BEFORE_TERMINATE");
             trigger_real_terminate(&ns);
+        });
+        app.run();
+    }
+
+    const TARGET_PID: &str = "RUNE_MACOS_QUIT_REQUEST_TARGET_PID";
+
+    /// Asks this process to quit with a real Apple Event from another process, as macOS does. The
+    /// sender ends once the event is answered.
+    fn spawn_quit_event_sender(case: &str) -> std::process::Child {
+        Command::new(std::env::current_exe().expect("current_exe"))
+            .env("RUNE_HARNESS_SUITE", "macos_quit_request")
+            .env(CASE, case)
+            .env(TARGET_PID, std::process::id().to_string())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn quit event sender")
+    }
+
+    fn send_quit_event(why: Option<&[u8; 4]>) {
+        const WAIT_FOR_REPLY: usize = 3;
+        let code = |code: &[u8; 4]| u32::from_be_bytes(*code);
+        let pid: i32 = std::env::var(TARGET_PID).expect(TARGET_PID).parse().expect("target pid");
+        // SAFETY: standard Foundation selectors on descriptors that live for this call; a null
+        // `error:` is allowed.
+        rune_objc::autoreleasepool(|| unsafe {
+            let target: *mut AnyObject =
+                msg_send![class!(NSAppleEventDescriptor), descriptorWithProcessIdentifier: pid];
+            let event: *mut AnyObject = msg_send![class!(NSAppleEventDescriptor),
+                appleEventWithEventClass: code(b"aevt"),
+                eventID: code(b"quit"),
+                targetDescriptor: target,
+                returnID: -1i16,
+                transactionID: 0i32
+            ];
+            if let Some(why) = why {
+                let reason: *mut AnyObject =
+                    msg_send![class!(NSAppleEventDescriptor), descriptorWithEnumCode: code(why)];
+                let _: () = msg_send![event, setAttributeDescriptor: reason, forKeyword: code(b"why?")];
+            }
+            let error: *mut *mut AnyObject = std::ptr::null_mut();
+            let _reply: *mut AnyObject =
+                msg_send![event, sendEventWithOptions: WAIT_FOR_REPLY, timeout: 10.0f64, error: error];
+        });
+    }
+
+    /// Handles events in the default mode alone, as Chromium's message loop does, until the app
+    /// quits, and then for `ANSWER_WINDOW` more so that an answer to the quit event would arrive.
+    fn run_events_until_quitting(app: &NSApplication) {
+        const ANSWER_WINDOW: Duration = Duration::from_millis(500);
+        let mode = rune_objc::foundation::NSString::from_str("kCFRunLoopDefaultMode");
+        let mut quitting_since = None;
+        while quitting_since.is_none_or(|since: std::time::Instant| since.elapsed() < ANSWER_WINDOW) {
+            // SAFETY: main-thread AppKit event loop calls with valid arguments.
+            rune_objc::autoreleasepool(|| unsafe {
+                let until: *mut AnyObject = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.02f64];
+                let event: *mut AnyObject = msg_send![app, nextEventMatchingMask: u64::MAX,
+                    untilDate: until, inMode: mode.as_objc_ptr(), dequeue: rune_objc::objc_bool(true)];
+                if !event.is_null() {
+                    let _: () = msg_send![app, sendEvent: event];
+                }
+            });
+            if rune::quitting() {
+                quitting_since.get_or_insert_with(std::time::Instant::now);
+            }
+        }
+    }
+
+    fn case_quit_event_in_nested_loop(sender: &'static str) {
+        let app = App::new(AppSpec::new("nested-quit", (120.0, 80.0), || (), |_, _| el()))
+            .args(Vec::<String>::new())
+            .accessory()
+            .windowless()
+            .on_quit(|_, _| {
+                let n = QUIT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+                eprintln!("QUIT_REASON={:?}", rune::quit_reason());
+                eprintln!("QUIT_RAN={n}");
+            });
+        let handle = app.handle();
+        after_resumed(&handle, move || {
+            let ns = check_hidden_app();
+            rune::nested_loop(|| {
+                let mut sender = spawn_quit_event_sender(sender);
+                run_events_until_quitting(&ns);
+                let answered = sender.try_wait().expect("sender status").is_some();
+                eprintln!("EVENT_ANSWERED={answered}");
+                eprintln!("NESTED_LOOP_RETURNED");
+            });
         });
         app.run();
     }
