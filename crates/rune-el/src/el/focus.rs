@@ -57,6 +57,8 @@ use crate::states::downcast;
     pub landmark_entry: bool,
     /// [`crate::El::tab_always`]: stay in `Tab` order even when Full Keyboard Access is off.
     pub tab_always: bool, pub claims_menu_keys: bool,
+    /// [`crate::El::focus_skips_links`]: which links a focus asked for by key passes over.
+    pub skips_links: Option<Rc<dyn Fn(&str) -> bool>>,
     pub order: i32,
     pub group: bool,
     /// [`crate::El::focus_group_item`]: opt out of an enclosing roving [`crate::El::focus_group`].
@@ -150,6 +152,7 @@ impl crate::cold::Empty for FocusSpec {
         autofocus: false,
         landmark_entry: false,
         tab_always: false, claims_menu_keys: false,
+        skips_links: None,
         order: 0,
         group: false,
         group_opt_out: false,
@@ -653,6 +656,16 @@ impl El {
         /// `SetValue` calls `on_set_value` while `Increment`, `Decrement` and keyboard stepping still
         /// call `on_step`.
     #[inline] pub fn on_set_value<S: 'static>(self, f: impl Fn(&mut S, f64, &mut Tx) + 'static) -> Self { self.on_set_value_handler(ValueHandler(cached_set_value::<OnSetValue, S, _>(f))) }
+    /// Pass over the inline [`Link`](crate::Link)s whose id `skips` picks when [`Tx::focus`] or one
+    /// of its variants asks for the key of this element or of one inside it: the first focusable
+    /// element that isn't a text with only such links takes focus, or none does. For a pane that
+    /// links words its content didn't make pressable, so that focusing the pane still reaches its
+    /// first control. `Tab`, a press and a focus asked for by a link's own id still reach them.
+    pub fn focus_skips_links(mut self, skips: impl Fn(&str) -> bool + 'static) -> Self {
+        self.cold_mut().focus.skips_links = Some(Rc::new(skips));
+        self
+    }
+
         /// Return focus to this keyed trigger (or its first focusable child) when removed. With
         /// [`Cx::focus_into_popovers`](crate::Cx::focus_into_popovers) set, a non-modal dialog (role
         /// `"dialog"`, a popover's content) with it that mounts while the keyboard has focus on the

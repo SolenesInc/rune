@@ -19,6 +19,7 @@ use super::*;
         autofocus,
         landmark_entry,
         tab_always, claims_menu_keys,
+        skips_links,
         order,
         group,
         group_opt_out,
@@ -69,6 +70,7 @@ use super::*;
         && a.autofocus == *autofocus
         && a.landmark_entry == *landmark_entry
         && a.tab_always == *tab_always && a.claims_menu_keys == *claims_menu_keys
+        && a.skips_links.is_some() == skips_links.is_some()
         && a.order == *order
         && a.group == *group
         && a.group_opt_out == *group_opt_out

@@ -66,6 +66,15 @@ fn first_link_in(node: &Node) -> Option<usize> {
     (node.input.is_none() && links::link_count(node) > 0).then_some(0)
 }
 
+/// The inline link a focus asked for by key enters `node` at, `None` inside when it has focus as a
+/// whole, or `None` outside when `skips` ([`crate::El::focus_skips_links`]) leaves nothing to focus.
+fn entry_link(node: &Node, skips: Option<&dyn Fn(&str) -> bool>) -> Option<Option<usize>> {
+    let first = first_link_in(node);
+    let (Some(skips), Some(_)) = (skips, first) else { return Some(first) };
+    let kept = node.text().and_then(|t| t.cold.links.iter().position(|l| !skips(&l.id)));
+    (kept.is_some() || node.handlers.on_press.is_some()).then_some(kept)
+}
+
 /// Collects ascending present slot indices of `r.input.is_some()` nodes in `tree`, updating
 /// incrementally from `prev_inputs` and `delta` when the previous summary is valid, or scanning
 /// `tree.walk_present_nodes()` otherwise.
@@ -560,16 +569,19 @@ impl RuntimeCore {
         let by_key = self.tree.walk_present_nodes()
             .find(|&(j, n)| n.key.as_deref() == Some(key.as_str()) && node_shown_tree(&self.tree, new_geom, j) && in_scope(n))
             .and_then(|(anchor, anchor_node)| {
+                let skips = ancestor_indices(&self.tree, Some(anchor)).find_map(|i| self.tree.node(i).focus.skips_links.as_deref());
                 let mut picked = None;
                 visit_present_subtree(&self.tree, anchor, |j| {
                     let jn = self.tree.node(j);
-                    if path_within(&jn.path, &anchor_node.path) && self.locally_focusable(jn) && node_shown_tree(&self.tree, new_geom, j) && !ancestor_disabled_tree(&self.tree, j) {
-                        picked = Some(j);
+                    if path_within(&jn.path, &anchor_node.path) && self.locally_focusable(jn) && node_shown_tree(&self.tree, new_geom, j) && !ancestor_disabled_tree(&self.tree, j)
+                        && let Some(link) = entry_link(jn, skips)
+                    {
+                        picked = Some((j, link));
                         return ControlFlow::Break(());
                     }
                     ControlFlow::Continue(())
                 });
-                picked.map(|j| (j, first_link_in(self.tree.node(j))))
+                picked
             });
         let (j, link) = by_key.or_else(|| self.find_link_focus_target(new_geom, scope_ref, key.as_str(), ask).map(|(j, k)| (j, Some(k))))?;
         let jn = self.tree.node(j);
